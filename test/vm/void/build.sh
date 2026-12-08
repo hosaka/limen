@@ -32,14 +32,17 @@ if [ -f "$image/manifest" ]; then
   exit 0
 fi
 
-for tool in truncate sfdisk losetup mknod blkid mount umount mountpoint chroot timeout mkfs.vfat mkfs.btrfs btrfs \
-  xbps-install xbps-query xbps-rindex ssh-keygen qemu-system-x86_64 qemu-img; do
+for tool in truncate sfdisk losetup mknod blkid mount umount mountpoint chroot timeout flock unshare mkfs.vfat \
+  mkfs.btrfs btrfs xbps-install xbps-query xbps-rindex ssh-keygen qemu-system-x86_64 qemu-img; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
 [ -w /dev/kvm ] || die "/dev/kvm is not writable"
 for firmware in OVMF_CODE.4m.fd OVMF_VARS.4m.fd; do
   [ -f "$ovmf/$firmware" ] || die "no $firmware in $ovmf, install edk2-ovmf or set OVMF_DIR"
 done
+# The mounts of a private mount namespace go away with the build however it ends, SIGKILL included, so the binds
+# of the host's /dev, /proc and /sys never stay behind under out/ for an rm -rf to recurse into.
+[ -n "${LIMEN_BUILD_NS:-}" ] || LIMEN_BUILD_NS=1 exec unshare --mount --propagation private -- "$recipe/build.sh" "$@"
 if mountpoint -q "$mnt"; then
   die "$mnt is still mounted by an earlier build, unmount it first"
 fi
@@ -62,8 +65,14 @@ step() {
 }
 
 cleanup() {
-  local status=$?
+  local status=$? pid
+  # A second Ctrl-C must not cut the cleanup short and leave the loop device attached.
+  trap '' INT TERM
   set +e
+  # A pid can be reused once its QEMU is gone: only a process started with this build's pid file counts.
+  if pid=$(cat "$work/qemu.pid" 2>/dev/null) && grep -qaF "$work/qemu.pid" "/proc/$pid/cmdline" 2>/dev/null; then
+    kill "$pid"
+  fi
   if [ -n "$loop" ]; then
     if mountpoint -q "$mnt"; then
       umount -R "$mnt" || echo "build.sh: could not unmount $mnt, unmount it before the next build" >&2
@@ -120,7 +129,6 @@ xbps_install() {
   xbps-install -S -y -r "$mnt" -C "$conf" "$@"
 }
 
-step "building $image (recipe revision $revision)"
 if [ -n "$owner" ]; then
   missing=()
   dir=$out
@@ -132,9 +140,15 @@ if [ -n "$owner" ]; then
     install -d -o "$owner_uid" -g "$owner_gid" "${missing[@]}"
   fi
 fi
+mkdir -p "$out"
+exec {lock}>"$image.lock"
+flock -n "$lock" || die "another build of void-$hash is running"
+step "building $image (recipe revision $revision)"
 rm -rf --one-file-system "$work"
 mkdir -p "$mnt"
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 step "partitioning the disk"
 truncate -s 8G "$work/disk.raw"
@@ -244,14 +258,16 @@ cp "$mnt/boot/initramfs-$kernel.img" "$work/initramfs.img"
 detach
 cp "$ovmf/OVMF_VARS.4m.fd" "$work/ovmf-vars.fd"
 qemu_status=0
-timeout 900 qemu-system-x86_64 \
+# --foreground leaves QEMU in the terminal's process group, so that Ctrl-C stops it. rd.emergency=poweroff and
+# panic=10, with -no-reboot, end a boot that cannot mount its root within seconds instead of at the timeout.
+timeout --foreground 900 qemu-system-x86_64 \
   -machine q35 -accel kvm -cpu host -smp 2 -m 2048 \
   -drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE.4m.fd" \
   -drive "if=pflash,format=raw,file=$work/ovmf-vars.fd" \
   -drive "if=virtio,format=raw,file=$work/disk.raw" \
   -kernel "$work/vmlinuz" -initrd "$work/initramfs.img" \
-  -append "root=UUID=$root_uuid rootflags=subvol=@ rw console=ttyS0,115200" \
-  -nic none -display none -no-reboot \
+  -append "root=UUID=$root_uuid rootflags=subvol=@ rw console=ttyS0,115200 rd.emergency=poweroff panic=10" \
+  -nic none -display none -no-reboot -pidfile "$work/qemu.pid" \
   -serial "file:$work/firstboot.log" || qemu_status=$?
 [ "$qemu_status" -ne 124 ] || die "the first boot did not power off within 900 seconds, see $work/firstboot.log"
 [ "$qemu_status" -eq 0 ] || die "QEMU failed during the first boot (exit $qemu_status), see $work/firstboot.log"
@@ -275,6 +291,7 @@ rm "$work/disk.raw"
 rmdir "$mnt"
 rm -r "$conf" "$cache"
 rm "$work/vmlinuz" "$work/initramfs.img" "$work/firstboot.log"
+rm -f "$work/qemu.pid"
 edk2=$(xbps-query -p pkgver edk2-ovmf 2>/dev/null) || true
 cat >"$work/manifest" <<EOF
 image=void

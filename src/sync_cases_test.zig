@@ -11,6 +11,9 @@ const cases_dir = build_options.testdata_dir ++ "/sync";
 const conf_path = "boot/EFI/limine/limine.conf";
 const section_prefix = "--- ";
 
+// A case file is a list of sections, each started by a "--- name" line: tree (files, one per line, "path <<< content"
+// or a trailing "/" for a directory), config, limine.conf (input), expected (final limine.conf) or error (stderr of a
+// failing run), stdout and stderr of the first run, and log (the first run's log line without its timestamp).
 const Case = struct {
     tree: []const u8 = "",
     config: ?[]const u8 = null,
@@ -19,6 +22,7 @@ const Case = struct {
     @"error": ?[]const u8 = null,
     stdout: ?[]const u8 = null,
     stderr: ?[]const u8 = null,
+    log: ?[]const u8 = null,
 };
 
 fn parseCase(text: []const u8) !Case {
@@ -27,7 +31,7 @@ fn parseCase(text: []const u8) !Case {
     var start: usize = 0;
     var offset: usize = 0;
     while (offset <= text.len) {
-        const end = std.mem.indexOfScalarPos(u8, text, offset, '\n') orelse text.len;
+        const end = std.mem.findScalarPos(u8, text, offset, '\n') orelse text.len;
         const line = text[offset..end];
         const next = @min(end + 1, text.len + 1);
         if (std.mem.startsWith(u8, line, section_prefix)) {
@@ -56,6 +60,8 @@ fn setSection(result: *Case, name: []const u8, content: []const u8) !void {
         result.stdout = content;
     } else if (std.mem.eql(u8, name, "stderr")) {
         result.stderr = content;
+    } else if (std.mem.eql(u8, name, "log")) {
+        result.log = content;
     } else {
         return error.UnknownSection;
     }
@@ -64,7 +70,7 @@ fn setSection(result: *Case, name: []const u8, content: []const u8) !void {
 fn buildTree(dir: Dir, tree: []const u8) !void {
     var lines = std.mem.tokenizeScalar(u8, tree, '\n');
     while (lines.next()) |line| {
-        if (std.mem.indexOf(u8, line, " <<< ")) |marker| {
+        if (std.mem.find(u8, line, " <<< ")) |marker| {
             const path = line[0..marker];
             const content = try std.fmt.allocPrint(testing.allocator, "{s}\n", .{line[marker + " <<< ".len ..]});
             defer testing.allocator.free(content);
@@ -115,7 +121,7 @@ fn run(arena: Allocator, root: Dir, config: config_file.Config) !Run {
 
 fn lastLine(text: []const u8) []const u8 {
     const trimmed = std.mem.trimEnd(u8, text, "\n");
-    return trimmed[(std.mem.lastIndexOfScalar(u8, trimmed, '\n') orelse return trimmed) + 1 ..];
+    return trimmed[(std.mem.findScalarLast(u8, trimmed, '\n') orelse return trimmed) + 1 ..];
 }
 
 fn runCase(arena: Allocator, case: Case) !void {
@@ -130,6 +136,8 @@ fn runCase(arena: Allocator, case: Case) !void {
         .ok => |parsed| parsed,
         .invalid => return error.InvalidCaseConfig,
     } else config_file.Config{};
+
+    if (case.expected != null and case.@"error" != null) return error.ExpectedAndError;
 
     const first = try run(arena, root, config);
     const final_conf = try readAll(arena, root, conf_path);
@@ -150,11 +158,18 @@ fn runCase(arena: Allocator, case: Case) !void {
     }
     if (case.stdout) |stdout| try testing.expectEqualStrings(stdout, first.out);
     try testing.expectEqualStrings(case.stderr orelse "", first.err);
+    if (case.log) |expected_log| {
+        const log_text = try readAll(arena, root, "var/log/limen.log");
+        const first_line = log_text[0 .. std.mem.findScalar(u8, log_text, '\n') orelse log_text.len];
+        const after_timestamp = std.mem.findScalar(u8, first_line, ' ') orelse return error.MalformedLogLine;
+        try testing.expectEqualStrings(std.mem.trimEnd(u8, expected_log, "\n"), first_line[after_timestamp + 1 ..]);
+    }
 
     const second = try run(arena, root, config);
     try testing.expectEqual(commands.Exit.ok, second.exit);
     try testing.expectEqualStrings(expected, try readAll(arena, root, conf_path));
     try testing.expect(std.mem.endsWith(u8, lastLine(second.out), "unchanged"));
+    try testing.expect(std.mem.find(u8, second.out, "from the limine package") == null);
     if (try exists(root, "var/log")) {
         const log_text = try readAll(arena, root, "var/log/limen.log");
         try testing.expectEqual(@as(usize, 2), std.mem.count(u8, log_text, "\n"));

@@ -36,6 +36,13 @@ sudo install -m 755 zig-out/bin/limen /usr/local/bin/limen
 
 Build as a regular user and install only the result, so the build cache is not owned by root.
 
+## Install from a release
+
+Each release on the releases page has an archive, `limen-<version>-x86_64-linux.tar.gz`, with a static binary.
+Unpack it into `/usr/local` (`sudo tar -xzf limen-<version>-x86_64-linux.tar.gz -C /usr/local --strip-components=1`)
+to get `/usr/local/bin/limen`, then copy the files under `/usr/local/share/limen/` as described in
+[Files in dist/](#files-in-dist).
+
 ## Files in dist/
 
 The build does not install anything outside the binary. Deploy these files yourself:

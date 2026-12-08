@@ -1,0 +1,4 @@
+#!/bin/sh
+# Keeps limine.conf in sync with the installed kernels.
+[ -x /usr/local/bin/limen ] || exit 0
+exec /usr/local/bin/limen --root "${ROOTDIR:-/}" kernel-hook "$@"

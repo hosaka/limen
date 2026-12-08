@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unit:
+    runs-on: linux-amd64
+
+    container:
+      image: ghcr.io/void-linux/void-glibc-full:latest
+      options: --platform linux/amd64
+      env:
+        FORGEJO_URL: ${{ forgejo.server_url }}
+        VM_IMAGE_OWNER: ${{ forgejo.repository_owner }}
+        XBPS_MIRROR_URL: ${{ vars.XBPS_MIRROR_URL }}
+        ZIG: zig0.17
+
+    steps:
+      - name: Prepare container
+        run: |
+          if [ -n "$XBPS_MIRROR_URL" ]; then
+            mkdir -p /etc/xbps.d
+            echo "repository=$XBPS_MIRROR_URL/current" > /etc/xbps.d/00-repository-main.conf
+          fi
+          xbps-install -Syu xbps && xbps-install -yu
+          xbps-install -y git
+
+      - name: Checkout repository
+        run: |
+          git clone --no-checkout --filter=tree:0 "$FORGEJO_URL/$FORGEJO_REPOSITORY.git" .
+          git config --global --add safe.directory "$PWD"
+          git checkout "$FORGEJO_SHA"
+
+      - name: Install packages
+        run: |
+          # zig0.17 is only in the vast-packages repository, which is public
+          echo "repository=https://hosaka.cc/void/current" > /etc/xbps.d/20-vast-packages.conf
+          mkdir -p /var/db/xbps/keys
+          cp .forgejo/keys/*.plist /var/db/xbps/keys/
+          # python3 keeps fetch_test.sh from skipping, openssh provides ssh-keygen for lib_test.sh
+          xbps-install -Sy bash zig0.17 shellcheck shfmt util-linux python3 openssh
+
+      - name: Unit tests
+        run: zig0.17 build test --summary all
+
+      - name: Format
+        run: zig0.17 fmt --check src build.zig
+
+      - name: No distro names in the binary
+        run: "! grep -rn \"Void\\|VOID\\|xbps\" src/"
+
+      - name: Make checkout usable by other users
+        # build_test.sh runs build.sh as nobody, which must reach the script and its recipe
+        run: |
+          chmod -R a+rX .
+          dir=$PWD
+          while [ "$dir" != / ]; do
+            chmod a+x "$dir"
+            dir=$(dirname "$dir")
+          done
+
+      - name: Shell self-test
+        run: test/vm/selftest.sh
+
+  vm:
+    runs-on: linux-amd64-privileged
+    needs: unit
+
+    container:
+      image: ghcr.io/void-linux/void-glibc-full:latest
+      # /dev from the host so the container sees /dev/kvm
+      options: --privileged --platform linux/amd64 -v /dev:/dev
+      env:
+        FORGEJO_URL: ${{ forgejo.server_url }}
+        VM_IMAGE_OWNER: ${{ forgejo.repository_owner }}
+        XBPS_MIRROR_URL: ${{ vars.XBPS_MIRROR_URL }}
+        ZIG: zig0.17
+        VM_IMAGE_TOKEN: ${{ secrets.VM_IMAGE_TOKEN }}
+
+    steps:
+      - name: Prepare container
+        run: |
+          if [ -n "$XBPS_MIRROR_URL" ]; then
+            mkdir -p /etc/xbps.d
+            echo "repository=$XBPS_MIRROR_URL/current" > /etc/xbps.d/00-repository-main.conf
+          fi
+          xbps-install -Syu xbps && xbps-install -yu
+          xbps-install -y git
+
+      - name: Checkout repository
+        run: |
+          git clone --no-checkout --filter=tree:0 "$FORGEJO_URL/$FORGEJO_REPOSITORY.git" .
+          git config --global --add safe.directory "$PWD"
+          git checkout "$FORGEJO_SHA"
+
+      - name: Install packages
+        run: |
+          # zig0.17 is only in the vast-packages repository, which is public
+          echo "repository=https://hosaka.cc/void/current" > /etc/xbps.d/20-vast-packages.conf
+          mkdir -p /var/db/xbps/keys
+          cp .forgejo/keys/*.plist /var/db/xbps/keys/
+          xbps-install -Sy bash zig0.17 qemu-system-amd64 qemu-img edk2-ovmf openssh curl jq btrfs-progs dosfstools util-linux nodejs
+
+      - name: Check KVM
+        run: |
+          if [ ! -w /dev/kvm ]; then
+            echo "/dev/kvm is not writable: the runner must expose KVM to the container" >&2
+            exit 1
+          fi
+
+      - name: Fetch or build the image
+        id: image
+        run: |
+          status=0
+          test/vm/fetch.sh void || status=$?
+          if [ "$status" -eq 3 ]; then
+            test/vm/void/build.sh
+            echo "built=true" >> "$FORGEJO_OUTPUT"
+          elif [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+
+      - name: Run scenarios
+        run: test/vm/run.sh void
+
+      - name: Publish image
+        if: success() && steps.image.outputs.built == 'true' && forgejo.event_name == 'push' && forgejo.ref == 'refs/heads/main'
+        run: test/vm/publish.sh void
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v3
+        with:
+          name: vm-logs
+          path: |
+            out/vm/runs/
+            out/vm/void-*.tmp/firstboot.log

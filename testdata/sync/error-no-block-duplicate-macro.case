@@ -1,0 +1,15 @@
+--- tree
+boot/vmlinuz-6.18.67_1
+boot/initramfs-6.18.67_1.img
+usr/lib/modules/6.18.67_1/modules.builtin
+run/
+var/log/
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rw
+${CMDLINE}=root=UUID=abc rw
+
+/Windows
+    protocol: efi
+--- error
+limen: the ${CMDLINE}= line appears more than once in /boot/EFI/limine/limine.conf, nothing was changed

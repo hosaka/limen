@@ -396,8 +396,9 @@ and for snapshot entries (expanded and rewritten, see [section 8.6](#86-snapshot
 
 When neither kernels marker is present, `sync` and `kernel-hook` fail with a message that names `limen init`
 and shows the lines it would add. `limen init [--cmdline VALUE]` adds the macro line (if missing) and the
-two kernels markers right before the first menu entry, or at the end of the file, and leaves the rest
-byte for byte; see the [limen init design](superpowers/specs/2026-12-08-limen-init-design.md).
+two kernels markers right before the first menu entry (comment lines directly above that entry stay with it,
+so the lines go above them), or at the end of the file; when only the macro is missing it goes directly
+above `# BEGIN limen kernels`. The rest stays byte for byte; see the [limen init design](superpowers/specs/2026-12-08-limen-init-design.md).
 
 The blocks hold only entries, with no header comment: the marker lines already say who owns them.
 Indentation inside entries is 4 spaces. Line endings are LF.
@@ -835,7 +836,7 @@ The executor must preserve these. Tests should assert them.
 
 1. limine.conf is only written when its content changes, always atomically, always after copying the old one to
    `limine.conf.old`.
-2. The kernels block is never written empty.
+2. `sync` never writes the kernels block empty; only `init` writes it empty, when it adds the marker lines.
 3. limine.conf never references a file that doesn't exist. Order of execution: copy store files and write
    records, then write limine.conf, then delete records and store files that are no longer referenced.
 4. Live kernel paths never get a hash suffix; store paths always do.
@@ -843,7 +844,8 @@ The executor must preserve these. Tests should assert them.
 6. In snapshot mode, nothing on the ESP changes except through `restore-kernels`.
 7. limen never runs snapper, btrfs or any other external program.
 8. A second run with no state change in between plans no actions.
-9. limen only writes under `<esp>/limen/`, the two marker blocks of limine.conf, `limine.conf.old`,
+9. limen only writes under `<esp>/limen/`, the two marker blocks of limine.conf (and, for `init`, the
+   `${<cmdline_macro>}=` line and the kernels marker lines), `limine.conf.old`,
    `BOOT*.EFI` next to limine.conf, `<esp>/vmlinuz-*` and `<esp>/initramfs-*.img` (`restore-kernels` only),
    `/var/log/limen.log` and the lock file.
 10. Leftover temporary files in `<esp>/limen/` from an interrupted run are deleted by the next mutating run

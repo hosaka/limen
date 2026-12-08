@@ -91,27 +91,32 @@ pub fn parse(text: []const u8, macro_name: []const u8) ParseResult {
         }
     }
 
-    if (k_begin.count == 0 and k_end.count == 0) return .{ .problem = .no_kernels_block };
-    if (firstMarkerProblem(k_begin, k_end)) |problem| return .{ .problem = problem };
+    const has_kernels = k_begin.count != 0 or k_end.count != 0;
+    if (has_kernels) {
+        if (firstMarkerProblem(k_begin, k_end)) |problem| return .{ .problem = problem };
+    }
+    const kernels: ?Span = if (has_kernels) spanOf(k_begin, k_end) else null;
 
-    const kernels = spanOf(k_begin, k_end);
     var snapshots: ?Span = null;
     if (s_begin.count != 0 or s_end.count != 0) {
         if (firstMarkerProblem(s_begin, s_end)) |problem| return .{ .problem = problem };
         snapshots = spanOf(s_begin, s_end);
-        if (kernels.start < snapshots.?.end and snapshots.?.start < kernels.end) return .{ .problem = .blocks_overlap };
+        if (kernels) |k| {
+            if (k.start < snapshots.?.end and snapshots.?.start < k.end) return .{ .problem = .blocks_overlap };
+        }
     }
 
     var found: ?[]const u8 = null;
     lines = .{ .text = text };
     while (lines.next()) |line| {
-        if (insideBlock(line.start, kernels) or (snapshots != null and insideBlock(line.start, snapshots.?))) continue;
+        if (kernels != null and insideBlock(line.start, kernels.?)) continue;
+        if (snapshots != null and insideBlock(line.start, snapshots.?)) continue;
         const value = macroValue(line, macro_name) orelse continue;
         if (found != null) return .{ .problem = .duplicate_macro };
         found = value;
     }
     return .{ .ok = .{
-        .kernels = kernels,
+        .kernels = kernels orelse return .{ .problem = .no_kernels_block },
         .snapshots = snapshots,
         .macro_value = found orelse return .{ .problem = .missing_macro },
     } };
@@ -227,6 +232,9 @@ test "problems" {
     try expectProblem(.blocks_overlap, m ++ "# BEGIN limen kernels\n# BEGIN limen snapshots\n# END limen kernels\n# END limen snapshots\n");
     try expectProblem(.{ .missing_line = snapshots_end }, m ++ "# BEGIN limen kernels\n# END limen kernels\n# BEGIN limen snapshots\n");
     try expectProblem(.no_kernels_block, "timeout: 3\n${CMDLINE}=x\n/Windows\n");
+    try expectProblem(.{ .missing_line = snapshots_end }, "timeout: 3\n# BEGIN limen snapshots\n/Windows\n");
+    try expectProblem(.{ .missing_line = snapshots_begin }, "timeout: 3\n# END limen snapshots\n/Windows\n");
+    try expectProblem(.duplicate_macro, m ++ m ++ "/Windows\n");
     try expectProblem(.no_kernels_block, "timeout: 3\n/Windows\n");
     try expectProblem(.missing_macro, "# BEGIN limen kernels\n${CMDLINE}=x\n# END limen kernels\n");
     try expectProblem(.duplicate_macro, m ++ m ++ "# BEGIN limen kernels\n# END limen kernels\n");

@@ -30,6 +30,15 @@ pub fn displayPath(arena: Allocator, root_display: []const u8, path: []const u8)
     return std.mem.concat(arena, u8, &.{ root_display, path });
 }
 
+// procfs files report a size of 0, so only a streaming read returns their content.
+pub fn readProcfs(io: Io, arena: Allocator, path: []const u8, limit: usize) ?[]const u8 {
+    const file = Dir.openFileAbsolute(io, path, .{}) catch return null;
+    defer file.close(io);
+    var buffer: [4096]u8 = undefined;
+    var reader: Io.File.Reader = .initStreaming(file, io, &buffer);
+    return reader.interface.allocRemaining(arena, .limited(limit)) catch null;
+}
+
 fn relative(path: []const u8) []const u8 {
     const trimmed = std.mem.trimStart(u8, path, "/");
     return if (trimmed.len == 0) "." else trimmed;

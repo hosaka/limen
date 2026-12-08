@@ -4,6 +4,7 @@ const cli = @import("cli.zig");
 const commands = @import("commands.zig");
 const config = @import("config.zig");
 const init_mod = @import("init.zig");
+const state = @import("state.zig");
 const reason = @import("reason.zig").reason;
 
 const config_limit = 64 * 1024;
@@ -67,7 +68,8 @@ pub fn main(init: std.process.Init) !void {
             const command_name = switch (command) {
                 .sync => "sync",
                 .init => "init",
-                else => "kernel-hook",
+                .list => "list",
+                .kernel_hook => "kernel-hook",
             };
             if (command != .list and !options.dry_run and std.os.linux.geteuid() != 0) {
                 try stderr.print("limen: {s} changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", .{command_name});
@@ -99,13 +101,8 @@ pub fn main(init: std.process.Init) !void {
     std.process.exit(if (stdout_flushed) exit_code else 1);
 }
 
-// procfs files report a size of 0, so only a streaming read returns their content.
 fn readRunningCmdline(io: std.Io, arena: std.mem.Allocator) ?[]const u8 {
-    const file = std.Io.Dir.openFileAbsolute(io, "/proc/cmdline", .{}) catch return null;
-    defer file.close(io);
-    var buffer: [4096]u8 = undefined;
-    var reader: std.Io.File.Reader = .initStreaming(file, io, &buffer);
-    const text = reader.interface.allocRemaining(arena, .limited(65536)) catch return null;
+    const text = state.readProcfs(io, arena, "/proc/cmdline", 65536) orelse return null;
     return init_mod.kernelCmdline(arena, text) catch null;
 }
 

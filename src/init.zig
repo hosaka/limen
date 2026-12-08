@@ -26,9 +26,8 @@ pub fn prepare(arena: Allocator, text: []const u8, macro_name: []const u8, cmdli
                 } };
             },
             .no_kernels_block => {
-                const macros = limine_conf.countMacroLines(text, macro_name);
-                if (macros > 1) return .{ .problem = .duplicate_macro };
-                const value: ?[]const u8 = if (macros == 0) cmdline orelse return .needs_cmdline else null;
+                const has_macro = limine_conf.countMacroLines(text, macro_name) > 0;
+                const value: ?[]const u8 = if (has_macro) null else cmdline orelse return .needs_cmdline;
                 return .{ .change = .{
                     .new_text = try insertBlock(arena, text, try setupLines(arena, macro_name, value, true)),
                     .added_macro = value != null,
@@ -80,17 +79,26 @@ pub fn setupLines(arena: Allocator, macro_name: []const u8, macro_value: ?[]cons
     return out.written();
 }
 
-pub fn hasDefaultEntry(text: []const u8) bool {
+pub fn globalOption(text: []const u8, key: []const u8) ?[]const u8 {
     var lines: limine_conf.LineIterator = .{ .text = text };
     while (lines.next()) |line| {
-        if (firstNonBlank(line) == '/') return false;
+        if (firstNonBlank(line) == '/') return null;
         const trimmed = std.mem.trimStart(u8, line.content, " \t");
-        if (std.ascii.startsWithIgnoreCase(trimmed, "default_entry:")) return true;
+        if (!std.ascii.startsWithIgnoreCase(trimmed, key)) continue;
+        const rest = trimmed[key.len..];
+        if (rest.len == 0 or rest[0] != ':') continue;
+        return std.mem.trim(u8, rest[1..], " \t\r");
     }
-    return false;
+    return null;
 }
 
-pub fn kernelCmdline(arena: Allocator, proc_text: []const u8) Allocator.Error!?[]const u8 {
+pub fn setsRememberLastEntry(text: []const u8) bool {
+    const value = globalOption(text, "remember_last_entry") orelse return false;
+    return std.ascii.eqlIgnoreCase(value, "yes");
+}
+
+pub fn kernelCmdline(arena: Allocator, proc_text_raw: []const u8) Allocator.Error!?[]const u8 {
+    const proc_text = proc_text_raw[0 .. std.mem.findScalar(u8, proc_text_raw, '\n') orelse proc_text_raw.len];
     var out: std.Io.Writer.Allocating = .init(arena);
     var i: usize = 0;
     while (i < proc_text.len) {
@@ -111,7 +119,7 @@ pub fn kernelCmdline(arena: Allocator, proc_text: []const u8) Allocator.Error!?[
 }
 
 fn isSeparator(c: u8) bool {
-    return c == ' ' or c == '\t' or c == '\n';
+    return c == ' ' or c == '\t';
 }
 
 fn expectChange(text: []const u8, cmdline: ?[]const u8, expected_text: []const u8, added_macro: bool, added_block: bool) !void {
@@ -171,6 +179,7 @@ test "half-set-up files are problems" {
     const arena = arena_state.allocator();
     try testing.expectEqualDeep(limine_conf.Problem{ .missing_line = limine_conf.kernels_begin }, (try prepare(arena, "${CMDLINE}=x\n# END limen kernels\n", "CMDLINE", "v")).problem);
     try testing.expectEqualDeep(limine_conf.Problem.duplicate_macro, (try prepare(arena, "${CMDLINE}=a\n${CMDLINE}=b\n/Windows\n", "CMDLINE", "v")).problem);
+    try testing.expectEqualDeep(limine_conf.Problem{ .missing_line = limine_conf.snapshots_end }, (try prepare(arena, "${CMDLINE}=x\n# BEGIN limen snapshots\n/Windows\n", "CMDLINE", "v")).problem);
 }
 
 test "setupLines" {
@@ -182,10 +191,17 @@ test "setupLines" {
     try testing.expectEqualStrings("${X}=v\n", try setupLines(arena, "X", "v", false));
 }
 
-test "hasDefaultEntry" {
-    try testing.expect(hasDefaultEntry("timeout: 3\n  DEFAULT_ENTRY: 2\n/Linux\n"));
-    try testing.expect(!hasDefaultEntry("timeout: 3\n/Linux\n    default_entry: 2\n"));
-    try testing.expect(!hasDefaultEntry("timeout: 3\n"));
+test "globalOption" {
+    try testing.expectEqualStrings("2", globalOption("timeout: 3\n  DEFAULT_ENTRY: 2 \n/Linux\n", "default_entry").?);
+    try testing.expect(globalOption("timeout: 3\n/Linux\n    default_entry: 2\n", "default_entry") == null);
+    try testing.expect(globalOption("timeout: 3\n", "default_entry") == null);
+    try testing.expect(globalOption("default_entry_x: 1\n", "default_entry") == null);
+}
+
+test "setsRememberLastEntry" {
+    try testing.expect(setsRememberLastEntry("remember_last_entry: YES\n/Linux\n"));
+    try testing.expect(!setsRememberLastEntry("remember_last_entry: no\n/Linux\n"));
+    try testing.expect(!setsRememberLastEntry("/Linux\n"));
 }
 
 test "kernelCmdline drops loader parameters and normalizes spaces" {
@@ -198,6 +214,12 @@ test "kernelCmdline keeps quoted values" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     try testing.expectEqualStrings("root=UUID=x foo=\"a  b\" rw", (try kernelCmdline(arena_state.allocator(), "root=UUID=x foo=\"a  b\" rw\n")).?);
+}
+
+test "kernelCmdline stops at the first newline" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.expectEqualStrings("root=x foo=\"a", (try kernelCmdline(arena_state.allocator(), "root=x foo=\"a\nb\" rw\n")).?);
 }
 
 test "kernelCmdline with nothing left" {

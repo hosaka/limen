@@ -77,7 +77,7 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
 
         for (value_options) |spec| {
             var value: []const u8 = undefined;
-            if (spec.short != null and std.mem.eql(u8, arg, spec.short.?) or std.mem.eql(u8, arg, spec.long)) {
+            if ((spec.short != null and std.mem.eql(u8, arg, spec.short.?)) or std.mem.eql(u8, arg, spec.long)) {
                 if (i + 1 >= args.len) return usageError(arena, "option '{s}' needs a value", .{arg});
                 i += 1;
                 value = args[i];
@@ -85,7 +85,10 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
                 value = arg[spec.long.len + 1 ..];
             } else continue;
 
-            if (spec.option == .cmdline and value.len == 0) return usageError(arena, "option '{s}' needs a value", .{spec.long});
+            if (spec.option == .cmdline) {
+                if (std.mem.trim(u8, value, " \t").len == 0) return usageError(arena, "option '{s}' needs a value", .{spec.long});
+                if (std.mem.findAny(u8, value, "\r\n") != null) return usageError(arena, "option '{s}' must be a single line", .{spec.long});
+            }
             switch (spec.option) {
                 .config => options.config_path = value,
                 .root => options.root = value,
@@ -166,6 +169,9 @@ test "usage errors" {
         .{ .args = &.{ "sync", "extra" }, .message = "'sync' takes no arguments" },
         .{ .args = &.{ "sync", "--cmdline", "x" }, .message = "'--cmdline' only applies to init" },
         .{ .args = &.{ "init", "--cmdline=" }, .message = "option '--cmdline' needs a value" },
+        .{ .args = &.{ "init", "--cmdline", " \t" }, .message = "option '--cmdline' needs a value" },
+        .{ .args = &.{ "init", "--cmdline=a\nb" }, .message = "option '--cmdline' must be a single line" },
+        .{ .args = &.{ "init", "--cmdline", "a\rb" }, .message = "option '--cmdline' must be a single line" },
         .{ .args = &.{ "init", "extra" }, .message = "'init' takes no arguments" },
     };
     for (cases) |c| try testing.expectEqualStrings(c.message, (try parse(arena, c.args)).usage_error);

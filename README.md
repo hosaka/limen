@@ -93,7 +93,7 @@ existing limine.conf, run
 sudo limen init
 ```
 
-`init` adds two things right before the first menu entry, or at the end of the file when there is none:
+`init` adds two things right before the first menu entry, or at the end of the file when there is none. Comment lines directly above the first entry stay with it, so the new lines go above them. When only the macro is missing, it goes directly above `# BEGIN limen kernels`:
 
 - the command line macro, `${CMDLINE}=...`, set to the running kernel's command line (without the
   `BOOT_IMAGE=` and `initrd=` parameters other bootloaders add), or to the value given with `--cmdline`;
@@ -103,9 +103,9 @@ It adds only what is missing, keeps the previous file as `limine.conf.old`, and 
 already set up. Under `--root`, the running kernel's command line is not the target's, so pass `--cmdline`.
 Then run `limen sync --dry-run` to see the entries, and `sudo limen sync` to write them.
 
-Existing entries stay as they are. limen's entry comes first in the menu, so once the block is filled it is
-the default; delete the old entries for this system once limen's boot. If limine.conf sets `default_entry`,
-`init` warns, because the new first entry can change which entry it selects.
+Existing entries stay as they are. limen's entry comes first in the menu, so Limine boots it by default once
+the block is filled, unless limine.conf sets `default_entry` or `remember_last_entry`; `init` warns about both.
+Delete the old entries for this system once limen's boot.
 
 To do it by hand instead, limine.conf needs:
 

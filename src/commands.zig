@@ -66,13 +66,8 @@ fn printConfLookupFailure(ctx: *const Context, target: state.Target) void {
 
 const osrelease_path = "/proc/sys/kernel/osrelease";
 
-// procfs files report a size of 0, so only a streaming read returns their content.
 fn readBootedKernel(ctx: *const Context) ?[]const u8 {
-    const file = Io.Dir.openFileAbsolute(ctx.io, osrelease_path, .{}) catch return null;
-    defer file.close(ctx.io);
-    var buffer: [256]u8 = undefined;
-    var reader: Io.File.Reader = .initStreaming(file, ctx.io, &buffer);
-    const text = reader.interface.allocRemaining(ctx.arena, .limited(256)) catch return null;
+    const text = state.readProcfs(ctx.io, ctx.arena, osrelease_path, 256) orelse return null;
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
     return if (trimmed.len == 0) null else trimmed;
 }
@@ -92,8 +87,7 @@ pub fn list(ctx: *const Context) Exit {
         printListReadFailure(ctx, err, read_failure);
         return .failure;
     } orelse {
-        const esp_display = state.displayPath(ctx.arena, ctx.root_display, ctx.config.esp) catch ctx.config.esp;
-        ctx.err.print("limen: the ESP {s} does not exist\n", .{esp_display}) catch {};
+        printMissingEsp(ctx);
         return .failure;
     };
     defer target.esp.close(io);
@@ -126,8 +120,7 @@ pub fn sync(ctx: *const Context, mode: Mode) Exit {
         return .failure;
     } orelse {
         if (mode == .hook) return .ok;
-        const esp_display = state.displayPath(ctx.arena, ctx.root_display, ctx.config.esp) catch ctx.config.esp;
-        ctx.err.print("limen: the ESP {s} does not exist\n", .{esp_display}) catch {};
+        printMissingEsp(ctx);
         return .failure;
     };
     defer target.esp.close(io);
@@ -154,6 +147,11 @@ fn readFailureMessage(ctx: *const Context, err: anyerror, failure: state.ReadFai
 
 fn printOpenFailure(ctx: *const Context, err: anyerror, failure: state.ReadFailure) void {
     ctx.err.print("limen: {s}\n", .{readFailureMessage(ctx, err, failure)}) catch {};
+}
+
+fn printMissingEsp(ctx: *const Context) void {
+    const esp_display = state.displayPath(ctx.arena, ctx.root_display, ctx.config.esp) catch ctx.config.esp;
+    ctx.err.print("limen: the ESP {s} does not exist\n", .{esp_display}) catch {};
 }
 
 fn failRead(ctx: *const Context, outcome: *Outcome, err: anyerror, failure: state.ReadFailure) Exit {
@@ -196,8 +194,7 @@ pub fn init(ctx: *const Context, cmdline_arg: ?[]const u8) Exit {
         printOpenFailure(ctx, err, read_failure);
         return .failure;
     } orelse {
-        const esp_display = state.displayPath(ctx.arena, ctx.root_display, ctx.config.esp) catch ctx.config.esp;
-        ctx.err.print("limen: the ESP {s} does not exist\n", .{esp_display}) catch {};
+        printMissingEsp(ctx);
         return .failure;
     };
     defer target.esp.close(io);
@@ -235,8 +232,13 @@ fn initLocked(ctx: *const Context, conf: state.Conf, cmdline_arg: ?[]const u8, o
         .change => |change| change,
     };
 
-    if (change.added_block and init_mod.hasDefaultEntry(text)) {
-        ctx.err.print("limen: warning: {s} sets default_entry; the new first entry can change which entry it selects\n", .{conf.display}) catch {};
+    if (change.added_block) {
+        if (init_mod.globalOption(text, "default_entry") != null) {
+            ctx.err.print("limen: warning: {s} sets default_entry; the new first entry can change which entry it selects\n", .{conf.display}) catch {};
+        }
+        if (init_mod.setsRememberLastEntry(text)) {
+            ctx.err.print("limen: warning: {s} sets remember_last_entry, so Limine boots the last chosen entry until limen's is picked once\n", .{conf.display}) catch {};
+        }
     }
     if (ctx.dry_run) {
         ctx.out.print("limen: {s} would change to:\n{s}", .{ conf.display, change.new_text }) catch {};
@@ -249,17 +251,17 @@ fn initLocked(ctx: *const Context, conf: state.Conf, cmdline_arg: ?[]const u8, o
         return failWrite(ctx, outcome, conf, failure);
     };
 
-    const what = if (change.added_macro and change.added_block)
-        std.fmt.allocPrint(ctx.arena, "the ${{{s}}}= line and the limen kernels block", .{macro_name})
-    else if (change.added_block)
-        ctx.arena.dupe(u8, "the limen kernels block")
-    else
-        std.fmt.allocPrint(ctx.arena, "the ${{{s}}}= line", .{macro_name});
-    const added = what catch "the missing lines";
+    const added = describeAdded(ctx.arena, macro_name, change) catch "the missing lines";
     ctx.out.print("limen: added {s} to {s}, previous version in {s}.old\n", .{ added, conf.display, conf.name }) catch {};
     ctx.out.writeAll("limen: next, run 'limen sync --dry-run' to see the entries, then 'limen sync'\n") catch {};
     outcome.text = std.fmt.allocPrint(ctx.arena, "added {s}", .{added}) catch "";
     return .ok;
+}
+
+fn describeAdded(arena: Allocator, macro_name: []const u8, change: init_mod.Change) Allocator.Error![]const u8 {
+    if (!change.added_block) return std.fmt.allocPrint(arena, "the ${{{s}}}= line", .{macro_name});
+    if (!change.added_macro) return "the limen kernels block";
+    return std.fmt.allocPrint(arena, "the ${{{s}}}= line and the limen kernels block", .{macro_name});
 }
 
 fn printInitHint(ctx: *const Context, conf_text: []const u8) void {
@@ -786,4 +788,70 @@ test "init without limine.conf" {
     const result = try runInit(arena, tmp.dir, false, null, "root=UUID=x rw");
     try testing.expectEqual(Exit.failure, result.exit);
     try testing.expect(std.mem.startsWith(u8, result.err, "limen: no limine.conf found in /boot"));
+}
+
+fn expectInitWarnings(conf_text: []const u8, expected_err: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+    try writeFile(tmp.dir, conf_path, conf_text);
+
+    const result = try runInit(arena, tmp.dir, false, null, "root=UUID=x rw");
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings(expected_err, result.err);
+}
+
+test "init warns about remember_last_entry" {
+    try expectInitWarnings(
+        "remember_last_entry: yes\n\n/Windows\n",
+        "limen: warning: /boot/EFI/limine/limine.conf sets remember_last_entry, so Limine boots the last chosen entry until limen's is picked once\n",
+    );
+    try expectInitWarnings("remember_last_entry: no\n\n/Windows\n", "");
+}
+
+test "init warns about both default_entry and remember_last_entry" {
+    try expectInitWarnings(
+        "default_entry: 2\nremember_last_entry: yes\n\n/Windows\n",
+        "limen: warning: /boot/EFI/limine/limine.conf sets default_entry; the new first entry can change which entry it selects\n" ++
+            "limen: warning: /boot/EFI/limine/limine.conf sets remember_last_entry, so Limine boots the last chosen entry until limen's is picked once\n",
+    );
+}
+
+test "init that only adds the macro does not warn about default_entry" {
+    try expectInitWarnings("default_entry: 2\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n", "");
+}
+
+fn expectInitAdded(conf_text: []const u8, added: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+    try writeFile(tmp.dir, conf_path, conf_text);
+
+    const result = try runInit(arena, tmp.dir, false, null, "root=UUID=x rw");
+    try testing.expectEqual(Exit.ok, result.exit);
+    const expected_out = try std.fmt.allocPrint(arena, "limen: added {s} to /boot/EFI/limine/limine.conf, previous version in limine.conf.old\n", .{added});
+    try testing.expect(std.mem.startsWith(u8, result.out, expected_out));
+    var buf: [1024]u8 = undefined;
+    const logged = try tmp.dir.readFile(testing.io, "var/log/limen.log", &buf);
+    try testing.expect(std.mem.endsWith(u8, logged, try std.fmt.allocPrint(arena, "init: added {s}\n", .{added})));
+}
+
+test "init reports a macro-only addition" {
+    try expectInitAdded(
+        "# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n",
+        "the ${CMDLINE}= line",
+    );
+}
+
+test "init reports a block-only addition" {
+    try expectInitAdded(
+        "${CMDLINE}=root=x\n\n/Windows\n",
+        "the limen kernels block",
+    );
 }

@@ -42,11 +42,17 @@ pub fn largestFiles(input: Input) Sizes {
     };
 }
 
+fn hasModules(versions_with_modules: []const []const u8, ver: []const u8) bool {
+    return switch (active) {
+        .versioned => versioned.hasModules(versions_with_modules, ver),
+    };
+}
+
 pub fn newestCapturable(kernels: []const Kernel, versions_with_modules: []const []const u8) ?Kernel {
     var newest: ?Kernel = null;
     for (kernels) |kernel| {
         if (kernel.initramfs == null) continue;
-        if (!versioned.hasModules(versions_with_modules, kernel.version)) continue;
+        if (!hasModules(versions_with_modules, kernel.version)) continue;
         if (newest == null or version.order(kernel.version, newest.?.version) == .gt) newest = kernel;
     }
     return newest;

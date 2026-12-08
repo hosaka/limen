@@ -42,6 +42,14 @@ done
 if mountpoint -q "$mnt"; then
   die "$mnt is still mounted by an earlier build, unmount it first"
 fi
+# Through doas or sudo the image goes to the user who asked for it: run.sh runs as that user and reads its key.
+owner=${DOAS_USER:-${SUDO_USER:-}}
+[ "$owner" != root ] || owner=
+if [ -n "$owner" ]; then
+  owner_ids=$(id -u "$owner"):$(id -g "$owner") || die "no user $owner, named by DOAS_USER or SUDO_USER"
+fi
+created_out=
+[ -d "$out" ] || created_out=yes
 
 export XBPS_ARCH=x86_64
 loop=
@@ -64,7 +72,10 @@ cleanup() {
     rm -f "${made_nodes[@]}"
   fi
   if [ "$status" -ne 0 ]; then
-    echo "build.sh: failed while $current_step, kept $work" >&2
+    echo "build.sh: failed while $current_step" >&2
+    if [ -d "$work" ]; then
+      echo "build.sh: kept $work" >&2
+    fi
     exit 1
   fi
 }
@@ -169,6 +180,11 @@ for fs in dev proc sys; do
   mount --rbind "/$fs" "$mnt/$fs"
   mount --make-rslave "$mnt/$fs"
 done
+# The host's EFI variables are visible through /sys: hide them, so that no kernel hook in the image, however it
+# is configured, can change the host's boot entries.
+if [ -d "$mnt/sys/firmware/efi/efivars" ]; then
+  mount -t tmpfs -o ro tmpfs "$mnt/sys/firmware/efi/efivars"
+fi
 xbps_install -c "$cache" linux6.18
 mapfile -t kernels < <(find "$mnt/boot" -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n')
 [ "${#kernels[@]}" -eq 1 ] || die "expected one vmlinuz-* in /boot of the image, found ${#kernels[@]}"
@@ -255,4 +271,11 @@ initramfs_bytes=$initramfs_bytes
 EOF
 rm -rf --one-file-system "$image"
 mv -T "$work" "$image"
+if [ -n "$owner" ]; then
+  step "handing $image to $owner"
+  chown -R "$owner_ids" "$image"
+  if [ -n "$created_out" ]; then
+    chown "$owner_ids" "$out"
+  fi
+fi
 echo "build.sh: built $image"

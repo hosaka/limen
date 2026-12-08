@@ -7,6 +7,7 @@ const Config = @import("config.zig").Config;
 const state = @import("state.zig");
 const plan_mod = @import("plan.zig");
 const limine_conf = @import("limine_conf.zig");
+const init = @import("init.zig");
 const execute_mod = @import("execute.zig");
 const lock = @import("lock.zig");
 const log = @import("log.zig");
@@ -30,6 +31,7 @@ pub const Context = struct {
     out: *Io.Writer,
     err: *Io.Writer,
     lock_timeout: Io.Duration = .fromSeconds(60),
+    running_cmdline: ?[]const u8 = null,
 };
 
 const Outcome = struct {
@@ -170,6 +172,14 @@ fn appendLog(ctx: *const Context, mode: Mode, outcome: []const u8) void {
     };
 }
 
+fn printInitHint(ctx: *const Context, conf_text: []const u8) void {
+    const macro_name = ctx.config.cmdline_macro;
+    const has_macro = limine_conf.countMacroLines(conf_text, macro_name) > 0;
+    const value: ?[]const u8 = if (has_macro) null else ctx.running_cmdline orelse "<kernel command line>";
+    const lines = init.setupLines(ctx.arena, macro_name, value, true) catch return;
+    ctx.err.print("Run 'limen init' to add it, or add these lines before the first entry:\n{s}", .{lines}) catch {};
+}
+
 fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, outcome: *Outcome) Exit {
     const io = ctx.io;
     var read_failure: state.ReadFailure = undefined;
@@ -192,7 +202,11 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, outco
     const plan = switch (result) {
         .ok => |plan| plan,
         .problem => |problem| return switch (problem) {
-            .conf => |conf_problem| outcome.fail(ctx, "{s}, nothing was changed", .{describeProblem(ctx, conf_problem, conf.display)}),
+            .conf => |conf_problem| {
+                const exit = outcome.fail(ctx, "{s}, nothing was changed", .{describeProblem(ctx, conf_problem, conf.display)});
+                if (conf_problem == .no_kernels_block) printInitHint(ctx, input.conf_text);
+                return exit;
+            },
             .no_kernels => outcome.fail(ctx, "no kernels with modules in {s}, nothing was changed", .{target.esp_display}),
         },
     };
@@ -293,7 +307,7 @@ fn populate(dir: Dir, with_run: bool, with_log: bool) !void {
 
 const Captured = struct { exit: Exit, out: []const u8, err: []const u8 };
 
-fn runSync(arena: Allocator, root: Dir, mode: Mode, dry_run: bool, lock_timeout: Io.Duration) !Captured {
+fn runSync(arena: Allocator, root: Dir, mode: Mode, dry_run: bool, lock_timeout: Io.Duration, running_cmdline: ?[]const u8) !Captured {
     var out: Io.Writer.Allocating = .init(arena);
     var err: Io.Writer.Allocating = .init(arena);
     const ctx: Context = .{
@@ -307,6 +321,7 @@ fn runSync(arena: Allocator, root: Dir, mode: Mode, dry_run: bool, lock_timeout:
         .out = &out.writer,
         .err = &err.writer,
         .lock_timeout = lock_timeout,
+        .running_cmdline = running_cmdline,
     };
     return .{ .exit = sync(&ctx, mode), .out = out.written(), .err = err.written() };
 }
@@ -361,20 +376,20 @@ test "kernel-hook exits 0 silently without an ESP or limine.conf" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
 
-    var hook = try runSync(arena, tmp.dir, .hook, false, .fromSeconds(1));
+    var hook = try runSync(arena, tmp.dir, .hook, false, .fromSeconds(1), null);
     try testing.expectEqual(Exit.ok, hook.exit);
     try testing.expectEqualStrings("", hook.out);
     try testing.expectEqualStrings("", hook.err);
-    const interactive = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1));
+    const interactive = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), null);
     try testing.expectEqual(Exit.failure, interactive.exit);
     try testing.expectEqualStrings("limen: the ESP /boot does not exist\n", interactive.err);
 
     try tmp.dir.createDirPath(testing.io, "boot");
-    hook = try runSync(arena, tmp.dir, .hook, false, .fromSeconds(1));
+    hook = try runSync(arena, tmp.dir, .hook, false, .fromSeconds(1), null);
     try testing.expectEqual(Exit.ok, hook.exit);
     try testing.expectEqualStrings("", hook.out);
     try testing.expectEqualStrings("", hook.err);
-    const no_conf = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1));
+    const no_conf = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), null);
     try testing.expectEqual(Exit.failure, no_conf.exit);
     try testing.expectEqualStrings(
         "limen: no limine.conf found in /boot (looked for EFI/limine/limine.conf, EFI/BOOT/limine.conf, limine/limine.conf, limine.conf)\n",
@@ -416,12 +431,26 @@ test "an unreadable limine.conf names the file and logs the outcome" {
     try tmp.dir.deleteFile(testing.io, conf_path);
     try tmp.dir.createDirPath(testing.io, conf_path);
 
-    const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1));
+    const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), null);
     try testing.expectEqual(Exit.failure, result.exit);
     try testing.expectEqualStrings("limen: could not read /boot/EFI/limine/limine.conf: is a directory, nothing was changed\n", result.err);
     var buf: [1024]u8 = undefined;
     const logged = try tmp.dir.readFile(testing.io, "var/log/limen.log", &buf);
     try testing.expect(std.mem.endsWith(u8, logged, "sync: error: could not read /boot/EFI/limine/limine.conf: is a directory, nothing was changed\n"));
+}
+
+test "the missing-block hint uses the running command line" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+    try writeFile(tmp.dir, conf_path, "timeout: 3\n/Windows\n");
+
+    const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), "root=UUID=y rw");
+    try testing.expectEqual(Exit.failure, result.exit);
+    try testing.expect(std.mem.find(u8, result.err, "${CMDLINE}=root=UUID=y rw\n") != null);
 }
 
 test "list names the file it could not read" {
@@ -459,7 +488,7 @@ test "dry-run changes nothing and prints the new limine.conf" {
     defer tmp.cleanup();
     try populate(tmp.dir, false, false);
 
-    const result = try runSync(arena, tmp.dir, .interactive, true, .fromSeconds(1));
+    const result = try runSync(arena, tmp.dir, .interactive, true, .fromSeconds(1), null);
     try testing.expectEqual(Exit.ok, result.exit);
     try testing.expectEqualStrings(
         "limen: kernel 6.18.67_1 is the default, no older kernels\nlimen: /boot/EFI/limine/limine.conf would change to:\n" ++ synced_conf,
@@ -479,7 +508,7 @@ test "a missing log directory is only a warning" {
     defer tmp.cleanup();
     try populate(tmp.dir, true, false);
 
-    const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1));
+    const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), null);
     try testing.expectEqual(Exit.ok, result.exit);
     try testing.expectEqualStrings("limen: warning: could not write /var/log/limen.log: no such file or directory\n", result.err);
 }
@@ -494,7 +523,7 @@ test "a held lock fails the run" {
     const held = try lock.acquire(testing.io, tmp.dir, .fromSeconds(1));
     defer held.close(testing.io);
 
-    const result = try runSync(arena, tmp.dir, .interactive, false, .fromMilliseconds(200));
+    const result = try runSync(arena, tmp.dir, .interactive, false, .fromMilliseconds(200), null);
     try testing.expectEqual(Exit.failure, result.exit);
     try testing.expectEqualStrings("limen: another limen run holds /run/limen.lock, nothing was changed\n", result.err);
 }
@@ -507,7 +536,7 @@ test "a root without run/ fails clearly" {
     defer tmp.cleanup();
     try populate(tmp.dir, false, true);
 
-    const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1));
+    const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), null);
     try testing.expectEqual(Exit.failure, result.exit);
     try testing.expectEqualStrings("limen: could not lock /run/limen.lock: no such file or directory, nothing was changed\n", result.err);
 }

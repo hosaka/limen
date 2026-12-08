@@ -1,0 +1,17 @@
+--- tree
+boot/vmlinuz-6.18.67_1
+boot/initramfs-6.18.67_1.img
+usr/lib/modules/6.18.67_1/modules.builtin
+run/
+var/log/
+--- limine.conf
+timeout: 3
+
+/Windows
+    protocol: efi
+--- error
+limen: /boot/EFI/limine/limine.conf has no limen kernels block, nothing was changed
+Run 'limen init' to add it, or add these lines before the first entry:
+${CMDLINE}=<kernel command line>
+# BEGIN limen kernels
+# END limen kernels

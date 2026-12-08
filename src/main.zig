@@ -3,6 +3,7 @@ const build_options = @import("build_options");
 const cli = @import("cli.zig");
 const commands = @import("commands.zig");
 const config = @import("config.zig");
+const init_mod = @import("init.zig");
 const reason = @import("reason.zig").reason;
 
 const config_limit = 64 * 1024;
@@ -78,6 +79,7 @@ pub fn main(init: std.process.Init) !void {
                 .verbose = options.verbose,
                 .out = stdout,
                 .err = stderr,
+                .running_cmdline = if (root_display.len == 0) readRunningCmdline(io, arena) else null,
             };
             break :blk @backingInt(switch (command) {
                 .list => commands.list(&ctx),
@@ -90,6 +92,16 @@ pub fn main(init: std.process.Init) !void {
     const stdout_flushed = if (stdout.flush()) true else |_| false;
     stderr.flush() catch {};
     std.process.exit(if (stdout_flushed) exit_code else 1);
+}
+
+// procfs files report a size of 0, so only a streaming read returns their content.
+fn readRunningCmdline(io: std.Io, arena: std.mem.Allocator) ?[]const u8 {
+    const file = std.Io.Dir.openFileAbsolute(io, "/proc/cmdline", .{}) catch return null;
+    defer file.close(io);
+    var buffer: [4096]u8 = undefined;
+    var reader: std.Io.File.Reader = .initStreaming(file, io, &buffer);
+    const text = reader.interface.allocRemaining(arena, .limited(65536)) catch return null;
+    return init_mod.kernelCmdline(arena, text) catch null;
 }
 
 test "build options carry the version" {

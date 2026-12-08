@@ -16,10 +16,28 @@ pub const Input = struct {
 };
 
 pub fn formatSize(w: *std.Io.Writer, bytes: u64) std.Io.Writer.Error!void {
+    try formatSizeRounded(w, bytes, .nearest);
+}
+
+/// For a shortfall: rounding to the nearest unit would understate it, down to 0 below half a MiB.
+pub fn formatSizeRoundedUp(w: *std.Io.Writer, bytes: u64) std.Io.Writer.Error!void {
+    try formatSizeRounded(w, bytes, .up);
+}
+
+const Rounding = enum { nearest, up };
+
+fn divide(dividend: u128, divisor: u128, rounding: Rounding) u128 {
+    return switch (rounding) {
+        .nearest => (dividend + divisor / 2) / divisor,
+        .up => (dividend + divisor - 1) / divisor,
+    };
+}
+
+fn formatSizeRounded(w: *std.Io.Writer, bytes: u64, rounding: Rounding) std.Io.Writer.Error!void {
     if (bytes < gib) {
-        return w.print("{d} MiB", .{(bytes + mib / 2) / mib});
+        return w.print("{d} MiB", .{divide(bytes, mib, rounding)});
     }
-    const hundredths = (@as(u128, bytes) * 100 + gib / 2) / gib;
+    const hundredths = divide(@as(u128, bytes) * 100, gib, rounding);
     try w.print("{d}.{d:0>2} GiB", .{ hundredths / 100, hundredths % 100 });
 }
 
@@ -89,10 +107,10 @@ const full_input: Input = .{
     },
 };
 
-fn expectSize(expected: []const u8, bytes: u64) !void {
+fn expectSize(comptime format: fn (*std.Io.Writer, u64) std.Io.Writer.Error!void, expected: []const u8, bytes: u64) !void {
     var buffer: [32]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buffer);
-    try formatSize(&w, bytes);
+    try format(&w, bytes);
     try testing.expectEqualStrings(expected, w.buffered());
 }
 
@@ -104,10 +122,20 @@ fn expectList(expected: []const u8, input: Input) !void {
 }
 
 test "formatSize" {
-    try expectSize("3.62 GiB", 3886945403);
-    try expectSize("4.00 GiB", 4 << 30);
-    try expectSize("262 MiB", 262 << 20);
-    try expectSize("0 MiB", 0);
+    try expectSize(formatSize, "3.62 GiB", 3886945403);
+    try expectSize(formatSize, "4.00 GiB", 4 << 30);
+    try expectSize(formatSize, "262 MiB", 262 << 20);
+    try expectSize(formatSize, "1 MiB", (1 << 20) + (1 << 20) * 4 / 10);
+    try expectSize(formatSize, "0 MiB", 0);
+}
+
+test "formatSizeRoundedUp never shows less than the size" {
+    try expectSize(formatSizeRoundedUp, "1 MiB", 1000);
+    try expectSize(formatSizeRoundedUp, "2 MiB", (1 << 20) + (1 << 20) * 4 / 10);
+    try expectSize(formatSizeRoundedUp, "262 MiB", 262 << 20);
+    try expectSize(formatSizeRoundedUp, "1.01 GiB", (1 << 30) + 1);
+    try expectSize(formatSizeRoundedUp, "4.00 GiB", 4 << 30);
+    try expectSize(formatSizeRoundedUp, "0 MiB", 0);
 }
 
 test "render" {

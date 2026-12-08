@@ -414,7 +414,7 @@ fn describeRefusal(w: *Io.Writer, config: Config, target: state.Target, refused:
     switch (refused.reason) {
         .reserve => {
             try w.print("not enough space on {s} for snapshot {d}: ", .{ target.esp_display, refused.num });
-            try list_mod.formatSize(w, refused.missing);
+            try list_mod.formatSizeRoundedUp(w, refused.missing);
             try w.writeAll(" short of the reserve of ");
             try list_mod.formatSize(w, reserve_bytes);
         },

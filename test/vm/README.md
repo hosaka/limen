@@ -118,7 +118,7 @@ The image defaults to `void`.
 | `VM_OUT` | all scripts | `<repo>/out/vm` |
 | `OVMF_DIR` | `run.sh`, `shell.sh`, `build.sh` | `/usr/share/edk2/x64` |
 | `ZIG` | `run.sh` | `zig` |
-| `XBPS_MIRROR_URL` | `build.sh` | `https://repo-default.voidlinux.org`; the repository is `$XBPS_MIRROR_URL/current` |
+| `XBPS_MIRROR_URL` | `build.sh` | `https://repo-default.voidlinux.org`; a URL, or `host/path` without a scheme for `https://host/path`. The repository is `<mirror>/current` |
 | `QEMU_DISPLAY` | `shell.sh` | `gtk` |
 | `VM_IMAGE_TOKEN` | `fetch.sh`, `publish.sh` | none; sent as an API token, required to publish |
 | `FORGEJO_URL`, `VM_IMAGE_OWNER` | `fetch.sh`, `publish.sh` | none; the Forgejo server and the owner of its generic package registry that holds the images. Required by `publish.sh` and by `fetch.sh` unless `FETCH_BASE_URL` is set; both exit 1 with a message when they are missing |

@@ -22,8 +22,12 @@ jobs:
       - name: Prepare container
         run: |
           if [ -n "$XBPS_MIRROR_URL" ]; then
+            case $XBPS_MIRROR_URL in
+              *://*) mirror=$XBPS_MIRROR_URL ;;
+              *) mirror=https://$XBPS_MIRROR_URL ;;
+            esac
             mkdir -p /etc/xbps.d
-            echo "repository=$XBPS_MIRROR_URL/current" > /etc/xbps.d/00-repository-main.conf
+            echo "repository=${mirror%/}/current" > /etc/xbps.d/00-repository-main.conf
           fi
           xbps-install -Syu xbps && xbps-install -yu
           xbps-install -y git
@@ -84,8 +88,12 @@ jobs:
       - name: Prepare container
         run: |
           if [ -n "$XBPS_MIRROR_URL" ]; then
+            case $XBPS_MIRROR_URL in
+              *://*) mirror=$XBPS_MIRROR_URL ;;
+              *) mirror=https://$XBPS_MIRROR_URL ;;
+            esac
             mkdir -p /etc/xbps.d
-            echo "repository=$XBPS_MIRROR_URL/current" > /etc/xbps.d/00-repository-main.conf
+            echo "repository=${mirror%/}/current" > /etc/xbps.d/00-repository-main.conf
           fi
           xbps-install -Syu xbps && xbps-install -yu
           xbps-install -y git

@@ -8,12 +8,11 @@ timed='^\[t\]\[[0-9]{2}:[0-9]{2}:[0-9]{2}\] msg$'
 esc=$'\e'
 unset CI
 
-# run <script>: a script that sources log.sh, stderr merged into stdout, the status in $status
-# t_match <name> <text> <extended regex>
 t_match() {
   if [[ $2 =~ $3 ]]; then t_pass; else t_fail "$1: $2"; fi
 }
 
+# run <script>: a script that sources log.sh, stderr merged into stdout, the status in $status
 run() {
   status=0
   out=$(bash -c ". '$log'; $1" 2>&1) || status=$?
@@ -28,6 +27,10 @@ t_eq "[named.sh] hi" "$(CI=true bash "$tmp/named.sh" 2>&1)" "a script's own name
 
 run 'tag=before; info one'
 t_match "a tag set before the call wins" "$out" "^\[before\]\["
+out=$(CI=true bash -c "tag=pre; . '$log'; info x" 2>&1)
+t_eq "[pre] x" "$out" "a tag set before sourcing wins"
+out=$(CI=true bash -c "set -u; . '$log'; info x" 2>&1)
+t_eq "[bash] x" "$out" "sourcing works under set -u"
 run 'info one; tag=after; info two'
 t_match "a tag set after sourcing wins" "$out" $'\n\\[after\\]\\['
 run 'tag=; info one'
@@ -63,10 +66,13 @@ t_eq "[bash] a"$'\n'"[bash] b"$'\n'"[bash] c"$'\n'"[bash] d"$'\n'"[bash] e"$'\no
 CI=true run 'set -u; unset tag; info a'
 t_eq "[bash] a" "$out" "an unset tag works under set -u"
 
-CI=true run 'tag=t; error x' || true
+CI=true run 'tag=t; error x'
 t_ok "no escape codes when stderr is not a terminal" test "${out//$'\e'/}" = "$out"
 if command -v script >/dev/null; then
   colored=$(CI=true TERM=xterm script -qec "bash -c \". '$log'; tag=t; info x; warning y\"" /dev/null || true)
   t_match "escape codes on a terminal" "$colored" "$esc"
+  # run.sh sources log.sh on the terminal and later redirects stderr to a file
+  CI=true TERM=xterm script -qec "bash -c \". '$log'; tag=t; fail x 2>'$tmp/redirected'\" || true" /dev/null >/dev/null
+  t_eq "[t] x" "$(cat "$tmp/redirected")" "no escape codes in a file stderr is redirected to after sourcing"
 fi
 t_done

@@ -52,7 +52,7 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
     } };
 }
 
-const block_head = "# BEGIN limen kernels\n# written by limen, edits are overwritten\n";
+const block_head = "# BEGIN limen kernels\n";
 const entry_6_18_67 =
     "/Linux\n    comment: kernel 6.18.67_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.67_1\n" ++
     "    module_path: boot():/initramfs-6.18.67_1.img\n    cmdline: ${CMDLINE}\n";

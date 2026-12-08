@@ -9,11 +9,9 @@ timeout: 3
 ${CMDLINE}=root=UUID=abc rw
 
 # BEGIN limen kernels
-# written by limen, edits are overwritten
 stale
 # END limen kernels
 # BEGIN limen snapshots
-# written by limen, edits are overwritten
 /Snapshots
     //hand written
         protocol: linux
@@ -25,7 +23,6 @@ timeout: 3
 ${CMDLINE}=root=UUID=abc rw
 
 # BEGIN limen kernels
-# written by limen, edits are overwritten
 /Linux
     comment: kernel 6.18.67_1
     protocol: linux
@@ -34,7 +31,6 @@ ${CMDLINE}=root=UUID=abc rw
     cmdline: ${CMDLINE}
 # END limen kernels
 # BEGIN limen snapshots
-# written by limen, edits are overwritten
 /Snapshots
     //hand written
         protocol: linux

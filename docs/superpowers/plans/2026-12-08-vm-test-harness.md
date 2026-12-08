@@ -229,7 +229,6 @@ t_done
 . test/vm/lib.sh; . test/vm/void/lib.sh
 t_eq "$(cat <<'EOF'
 # BEGIN limen kernels
-# written by limen, edits are overwritten
 /Void Linux
     comment: kernel 6.18.67_1
     protocol: linux

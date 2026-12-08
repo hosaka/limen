@@ -394,8 +394,8 @@ The macro line must exist exactly once (limine expands an undefined macro to an 
 without `root=`). Its value is the base command line for kernel entries (used by reference, `${CMDLINE}`)
 and for snapshot entries (expanded and rewritten, see [section 8.6](#86-snapshot-command-line)).
 
-Both blocks start with the line `# written by limen, edits are overwritten`. Indentation inside entries is
-4 spaces. Line endings are LF.
+The blocks hold only entries, with no header comment: the marker lines already say who owns them.
+Indentation inside entries is 4 spaces. Line endings are LF.
 
 ### 6.3 Writing
 
@@ -435,7 +435,6 @@ This is the behavior of today's `60-limine` hook, which the kernels block must r
 
 ```
 # BEGIN limen kernels
-# written by limen, edits are overwritten
 /Void Linux
     comment: kernel 6.18.67_1
     protocol: linux
@@ -468,8 +467,8 @@ With `snapshots = auto` (the default), snapshot support is active when all of th
 - `snapshots_dir` (default `/.snapshots`) is on btrfs according to `/proc/self/mountinfo`,
 - in normal mode, `/` is on the same btrfs filesystem (same `major:minor` in mountinfo).
 
-`snapshots = off` disables it. Then the snapshots block, if present, is rendered empty (marker lines and
-header comment only).
+`snapshots = off` disables it. Then the snapshots block, if present, is rendered empty (the marker lines
+only).
 
 ### 8.2 Snapshot subvolume paths
 
@@ -603,7 +602,6 @@ description is cut to 60 characters. Store paths carry the full digest as limine
 
 ```
 # BEGIN limen snapshots
-# written by limen, edits are overwritten
 /Void Linux snapshots
     comment: read-only root with a RAM overlay, changes are lost at reboot
 //4  2026-12-08 11:37  before nvidia update
@@ -615,7 +613,7 @@ description is cut to 60 characters. Store paths carry the full digest as limine
 # END limen snapshots
 ```
 
-With no records, the block holds only the header comment: a limine directory needs at least one sub-entry.
+With no records, the block holds only its marker lines: a limine directory needs at least one sub-entry.
 
 The hash suffix is BLAKE2b-512 in lowercase hex, the same output as `b2sum`. CONFIG.md ("Paths") documents the
 suffix; M2 must confirm on hardware that limine accepts limen's digests and the long path lines (see
@@ -964,7 +962,6 @@ timeout: 3
 ${CMDLINE}=root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rootflags=subvol=/@ rw loglevel=4
 
 # BEGIN limen kernels
-# written by limen, edits are overwritten
 /Void Linux
     comment: kernel 6.18.67_1
     protocol: linux
@@ -974,7 +971,6 @@ ${CMDLINE}=root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rootflags=subvol=/@ rw
 # END limen kernels
 
 # BEGIN limen snapshots
-# written by limen, edits are overwritten
 /Void Linux snapshots
     comment: read-only root with a RAM overlay, changes are lost at reboot
 //4  2026-12-08 11:37  before nvidia update

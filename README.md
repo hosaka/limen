@@ -111,7 +111,6 @@ becomes:
 
 ```
 # BEGIN limen kernels
-# written by limen, edits are overwritten
 /Void Linux
     comment: kernel 6.18.67_1
     protocol: linux

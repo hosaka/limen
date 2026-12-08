@@ -6,7 +6,6 @@ pub const kernels_begin = "# BEGIN limen kernels";
 pub const kernels_end = "# END limen kernels";
 pub const snapshots_begin = "# BEGIN limen snapshots";
 pub const snapshots_end = "# END limen snapshots";
-pub const block_header = "# written by limen, edits are overwritten";
 
 const line_trailer = " \t\r";
 
@@ -139,7 +138,7 @@ pub fn replaceKernelsBlock(gpa: Allocator, text: []const u8, parsed: Parsed, ent
     errdefer out.deinit();
     const w = &out.writer;
     w.writeAll(text[0..parsed.kernels.start]) catch return error.OutOfMemory;
-    w.print("{s}\n{s}\n{s}{s}\n", .{ kernels_begin, block_header, entries, kernels_end }) catch return error.OutOfMemory;
+    w.print("{s}\n{s}{s}\n", .{ kernels_begin, entries, kernels_end }) catch return error.OutOfMemory;
     w.writeAll(text[parsed.kernels.end..]) catch return error.OutOfMemory;
     return out.toOwnedSlice();
 }
@@ -179,7 +178,7 @@ test "replace keeps everything outside the block byte for byte" {
     const arena = arena_state.allocator();
     const out = try replaceKernelsBlock(arena, base, parse(base, "CMDLINE").ok, "/Linux\n");
     try testing.expectEqualStrings(
-        "timeout: 3\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n# written by limen, edits are overwritten\n/Linux\n# END limen kernels\n/Windows\n",
+        "timeout: 3\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n/Linux\n# END limen kernels\n/Windows\n",
         out,
     );
 }
@@ -192,7 +191,7 @@ test "CRLF, trailing whitespace and no final newline" {
     const p = parse(text, "CMDLINE").ok;
     try testing.expectEqualStrings("x", p.macro_value);
     try testing.expectEqualStrings(
-        "a\r\n${CMDLINE}=x\r\n# BEGIN limen kernels\n# written by limen, edits are overwritten\n/Linux\n# END limen kernels\n",
+        "a\r\n${CMDLINE}=x\r\n# BEGIN limen kernels\n/Linux\n# END limen kernels\n",
         try replaceKernelsBlock(arena, text, p, "/Linux\n"),
     );
 }

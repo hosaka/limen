@@ -6,7 +6,6 @@ var/log/
 --- limine.conf
 ${CMDLINE}=root=UUID=abc rw
 # BEGIN limen kernels
-# written by limen, edits are overwritten
 x
 # END limen kernels
 --- error

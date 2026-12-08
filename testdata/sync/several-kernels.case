@@ -15,7 +15,6 @@ timeout: 3
 ${CMDLINE}=root=UUID=abc rw
 
 # BEGIN limen kernels
-# written by limen, edits are overwritten
 stale
 # END limen kernels
 /Windows
@@ -26,7 +25,6 @@ timeout: 3
 ${CMDLINE}=root=UUID=abc rw
 
 # BEGIN limen kernels
-# written by limen, edits are overwritten
 /Linux
     comment: kernel 6.18.10_1
     protocol: linux

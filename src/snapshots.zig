@@ -361,7 +361,8 @@ fn cutAtCodePoints(text: []const u8, limit: usize) usize {
     var count: usize = 0;
     while (end < text.len and count < limit) : (count += 1) {
         const length = std.unicode.utf8ByteSequenceLength(text[end]) catch 1;
-        end = @min(end + length, text.len);
+        const valid = end + length <= text.len and std.unicode.utf8ValidateSlice(text[end..][0..length]);
+        end += if (valid) length else 1;
     }
     return end;
 }
@@ -733,6 +734,16 @@ test "descriptions are cut at a code point" {
     try testing.expectStringEndsWith(split, &rep('a', 60));
     const spaced = try descriptionEntry(a, "one\ntwo\tthree");
     try testing.expectStringEndsWith(spaced, "one two three");
+}
+
+test "an invalid lead byte counts as one code point" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lone = try descriptionEntry(a, rep('a', 59) ++ "\xc3" ++ "bcd");
+    try testing.expectStringEndsWith(lone, rep('a', 59) ++ "\xc3");
+    const truncated = try descriptionEntry(a, rep('a', 58) ++ "\xe2\x82" ++ "bcd");
+    try testing.expectStringEndsWith(truncated, rep('a', 58) ++ "\xe2\x82");
 }
 
 test "no description shows the type" {

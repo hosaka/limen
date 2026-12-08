@@ -121,11 +121,14 @@ fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Co
     }
 
     var read_failure: state.ReadFailure = undefined;
-    var input = state.readSyncInput(ctx.io, ctx.arena, target, conf, ctx.config, &read_failure) catch |err|
+    const conf_text = state.readConfText(ctx.io, ctx.arena, conf, &read_failure) catch |err|
+        return .{ .exit = commands.failRead(ctx, outcome, err, read_failure) };
+    // The pair is the opt-in, so the plugin must not fail snapper for a user who never opted in: it is checked
+    // before anything else is read.
+    if (mode == .plugin and !hasSnapshotsMarker(conf_text)) return .{ .exit = outcome.refuse(ctx, mode, no_block, .{conf.display}) };
+    var input = state.readSyncInputFor(ctx.io, ctx.arena, target, conf, conf_text, ctx.config, &read_failure) catch |err|
         return .{ .exit = commands.failRead(ctx, outcome, err, read_failure) };
     input.booted = env.booted;
-    // The pair is the opt-in, so the plugin installed before limine.conf is set up must not fail snapper.
-    if (mode == .plugin and !hasSnapshotsMarker(input.conf_text)) return .{ .exit = outcome.refuse(ctx, mode, no_block, .{conf.display}) };
     switch (limine_conf.parse(input.conf_text, input.macro_name)) {
         .ok => {},
         .problem => |problem| return .{ .exit = commands.failProblem(ctx, target, conf, mode, input, .{ .conf = problem }, outcome) },

@@ -178,8 +178,13 @@ pub fn readConfText(io: Io, arena: Allocator, conf: Conf, failure: *ReadFailure)
 }
 
 pub fn readSyncInput(io: Io, arena: Allocator, target: Target, conf: Conf, config: Config, failure: *ReadFailure) !plan.SyncInput {
+    return readSyncInputFor(io, arena, target, conf, try readConfText(io, arena, conf, failure), config, failure);
+}
+
+/// Reads the rest of what a sync plans from, for limine.conf's text `conf_text`.
+pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, conf_text: []const u8, config: Config, failure: *ReadFailure) !plan.SyncInput {
     return .{
-        .conf_text = try readConfText(io, arena, conf, failure),
+        .conf_text = conf_text,
         .macro_name = config.cmdline_macro,
         .title = try readTitle(io, arena, target.root, target.root_display, config, failure),
         .discovery = try layout.discover(arena, try readLayoutInput(io, arena, target, failure)),

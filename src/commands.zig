@@ -11,6 +11,9 @@ const execute_mod = @import("execute.zig");
 const lock = @import("lock.zig");
 const log = @import("log.zig");
 const esp_files = @import("esp.zig");
+const layout = @import("layout.zig");
+const reserve = @import("reserve.zig");
+const list_mod = @import("list.zig");
 const reason = @import("reason.zig").reason;
 
 pub const Exit = enum(u8) { ok = 0, failure = 1, usage = 2 };
@@ -57,6 +60,51 @@ fn printConfLookupFailure(ctx: *const Context, target: state.Target) void {
         ctx.err.print("{s}{s}", .{ if (i == 0) "" else ", ", candidate }) catch {};
     }
     ctx.err.writeAll(")\n") catch {};
+}
+
+const osrelease_path = "/proc/sys/kernel/osrelease";
+
+// procfs files report a size of 0, so only a streaming read returns their content.
+fn readBootedKernel(ctx: *const Context) ?[]const u8 {
+    const file = Io.Dir.openFileAbsolute(ctx.io, osrelease_path, .{}) catch return null;
+    defer file.close(ctx.io);
+    var buffer: [256]u8 = undefined;
+    var reader: Io.File.Reader = .initStreaming(file, ctx.io, &buffer);
+    const text = reader.interface.allocRemaining(ctx.arena, .limited(256)) catch return null;
+    const trimmed = std.mem.trim(u8, text, " \t\r\n");
+    return if (trimmed.len == 0) null else trimmed;
+}
+
+pub fn list(ctx: *const Context) Exit {
+    const io = ctx.io;
+    const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config) catch |err| {
+        ctx.err.print("limen: reading the system state failed: {s}\n", .{reason(err)}) catch {};
+        return .failure;
+    } orelse {
+        const esp_display = state.displayPath(ctx.arena, ctx.root_display, ctx.config.esp) catch ctx.config.esp;
+        ctx.err.print("limen: the ESP {s} does not exist\n", .{esp_display}) catch {};
+        return .failure;
+    };
+    defer target.esp.close(io);
+    defer if (target.conf) |conf| conf.dir.close(io);
+
+    const layout_input = state.readLayoutInput(io, ctx.arena, target) catch |err| {
+        ctx.err.print("limen: reading the system state failed: {s}\n", .{reason(err)}) catch {};
+        return .failure;
+    };
+    const discovery = layout.discover(ctx.arena, layout_input) catch {
+        ctx.err.writeAll("limen: reading the system state failed: out of memory\n") catch {};
+        return .failure;
+    };
+    list_mod.render(ctx.out, .{
+        .booted_kernel = readBootedKernel(ctx),
+        .esp_display = target.esp_display,
+        .space = esp_files.space(target.esp) catch null,
+        .reserve_bytes = reserve.bytes(ctx.config.reserve, discovery),
+        .conf_display = if (target.conf) |conf| conf.display else null,
+        .discovery = discovery,
+    }) catch return .failure;
+    return .ok;
 }
 
 pub fn sync(ctx: *const Context, mode: Mode) Exit {
@@ -239,6 +287,49 @@ fn runSync(arena: Allocator, root: Dir, mode: Mode, dry_run: bool, lock_timeout:
         .lock_timeout = lock_timeout,
     };
     return .{ .exit = sync(&ctx, mode), .out = out.written(), .err = err.written() };
+}
+
+test "list on a tree" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    try testing.expectEqual(Exit.ok, list(&ctx));
+    try testing.expect(std.mem.indexOf(u8, out.written(), "kernels\n  6.18.67_1   default\n") != null);
+    try testing.expectEqualStrings("", err.written());
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, lock.path, .{}));
+
+    var missing = testing.tmpDir(.{ .iterate = true });
+    defer missing.cleanup();
+    const missing_ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = missing.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    try testing.expectEqual(Exit.failure, list(&missing_ctx));
+    try testing.expectEqualStrings("limen: the ESP /boot does not exist\n", err.written());
 }
 
 test "kernel-hook exits 0 silently without an ESP or limine.conf" {

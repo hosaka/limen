@@ -1,0 +1,162 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to increase
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: linux-amd64
+    timeout-minutes: 30
+    if: github.ref == 'refs/heads/main'
+
+    container:
+      image: ghcr.io/void-linux/void-glibc-full@sha256:7e81d4d41eb8c5e98faf52cc600f4ccebb51681562898809d8ced34ec572fd5d # latest
+      options: --platform linux/amd64
+      env:
+        FORGEJO_URL: ${{ github.server_url }}
+        XBPS_MIRROR_URL: ${{ vars.XBPS_MIRROR_URL }}
+        ZIG: zig0.17
+
+    steps:
+      - name: Prepare container
+        run: |
+          if [ -n "$XBPS_MIRROR_URL" ]; then
+            mkdir -p /etc/xbps.d
+            echo "repository=${XBPS_MIRROR_URL%/}/current" > /etc/xbps.d/00-repository-main.conf
+          fi
+          xbps-install -Syu xbps && xbps-install -yu
+          xbps-install -y git
+
+      # The whole history and the tags: changie reads the version from the notes, and the tag check needs the tags.
+      - name: Checkout repository
+        run: |
+          git clone "$FORGEJO_URL/$FORGEJO_REPOSITORY.git" .
+          git config --global --add safe.directory "$PWD"
+          git checkout "$FORGEJO_SHA"
+
+      - name: Install packages
+        run: |
+          # zig0.17 is only in the vast-packages repository, which is public
+          echo "repository=https://hosaka.cc/void/current" > /etc/xbps.d/20-vast-packages.conf
+          mkdir -p /var/db/xbps/keys
+          cp .forgejo/keys/*.plist /var/db/xbps/keys/
+          # binutils provides readelf for the static check in package.sh
+          xbps-install -Sy bash zig0.17 mise util-linux curl jq binutils
+
+      - name: Install tools
+        run: |
+          # the runner exports the Forgejo job token as GITHUB_TOKEN, which mise would send to api.github.com
+          unset GITHUB_TOKEN GITHUB_API_TOKEN MISE_GITHUB_TOKEN
+          mise trust
+          mise install
+
+      - name: Compute the next version
+        id: next
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -eu
+          unset GITHUB_TOKEN GITHUB_API_TOKEN MISE_GITHUB_TOKEN
+          current=$(sed -n 's/^    \.version = "\(.*\)",$/\1/p' build.zig.zon)
+          # changie computes the next version from its newest .changes/v*.md
+          # (v0.0.0 before the first release), so the two must agree or the
+          # release would skip or repeat one.
+          latest=$(mise exec -- changie latest --remove-prefix)
+          if [ "$latest" != "$current" ]; then
+            echo "changie latest is $latest but build.zig.zon says $current; they must match before releasing." >&2
+            exit 1
+          fi
+          case "$BUMP" in
+            auto|major|minor|patch) ;;
+            *) echo "Unknown bump: $BUMP" >&2; exit 1 ;;
+          esac
+          if [ "$BUMP" = auto ] && ! ls .changes/unreleased/*.yaml >/dev/null 2>&1; then
+            echo "No release notes pending in .changes/unreleased: add notes with 'changie new', or dispatch an explicit patch/minor/major bump." >&2
+            exit 1
+          fi
+          next=$(mise exec -- changie next "$BUMP")
+          if git rev-parse "$next" >/dev/null 2>&1; then
+            echo "Tag $next already exists" >&2
+            exit 1
+          fi
+          echo "tag=$next" >> "${FORGEJO_OUTPUT:-$GITHUB_OUTPUT}"
+          echo "Releasing $next (was v$current, $BUMP)"
+
+      # batch writes .changes/vX.Y.Z.md and deletes the fragments; merge
+      # rebuilds CHANGELOG.md and applies the replacement in .changie.yaml
+      # that sets the version in build.zig.zon.
+      - name: Batch the release notes
+        env:
+          BUMP: ${{ inputs.bump }}
+          TAG: ${{ steps.next.outputs.tag }}
+        run: |
+          set -eu
+          unset GITHUB_TOKEN GITHUB_API_TOKEN MISE_GITHUB_TOKEN
+          mise exec -- changie batch "$BUMP"
+          mise exec -- changie merge
+          if ! grep -q "^    \.version = \"${TAG#v}\",$" build.zig.zon; then
+            echo "build.zig.zon was not bumped to ${TAG#v}" >&2
+            exit 1
+          fi
+
+      - name: Lint
+        run: |
+          unset GITHUB_TOKEN GITHUB_API_TOKEN MISE_GITHUB_TOKEN
+          mise exec -- just lint
+
+      - name: Unit tests
+        run: zig0.17 build test --summary all
+
+      # Not dist: that is the repository's directory of files to install.
+      - name: Package
+        run: .forgejo/scripts/package.sh out/release
+
+      - name: Commit and tag
+        env:
+          TAG: ${{ steps.next.outputs.tag }}
+          BRANCH: ${{ github.ref_name }}
+          TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          set -eu
+          host=${FORGEJO_URL#*://}
+          host=${host%%/*}
+          git config user.name "limen[bot]"
+          git config user.email "noreply@${host%%:*}"
+          git add -A .changes CHANGELOG.md build.zig.zon
+          git commit -m "chore(release): $TAG"
+          git tag -a "$TAG" -m "limen $TAG"
+          # The credentials reach git through its environment, not the URL or its arguments.
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader "GIT_CONFIG_VALUE_0=Authorization: Basic $auth"
+          # Atomic, so a rejected tag cannot leave the branch bumped without one.
+          git push --atomic origin "HEAD:$BRANCH" "$TAG"
+
+      - name: Publish the Forgejo release
+        env:
+          TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: .forgejo/scripts/publish-release.sh forgejo "${{ steps.next.outputs.tag }}" out/release
+
+      - name: Publish the Codeberg release
+        env:
+          TOKEN: ${{ secrets.CODEBERG_RELEASE_TOKEN }}
+        run: .forgejo/scripts/publish-release.sh codeberg "${{ steps.next.outputs.tag }}" out/release
+
+      - name: Publish the GitHub release
+        env:
+          TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+        run: .forgejo/scripts/publish-release.sh github "${{ steps.next.outputs.tag }}" out/release

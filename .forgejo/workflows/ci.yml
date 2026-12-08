@@ -47,8 +47,9 @@ jobs:
           mkdir -p /var/db/xbps/keys
           cp .forgejo/keys/*.plist /var/db/xbps/keys/
           # fetch_test.sh needs curl, and python3 to not skip; openssh provides ssh-keygen for lib_test.sh;
-          # ncurses provides tput for the colour checks in log_test.sh; jq is for the publish.sh checks in fetch_test.sh
-          xbps-install -Sy bash zig0.17 mise util-linux curl python3 openssh ncurses jq
+          # ncurses provides tput for the colour checks in log_test.sh; jq is for the publish.sh checks in fetch_test.sh;
+          # binutils provides readelf for the static check in package.sh
+          xbps-install -Sy bash zig0.17 mise util-linux curl python3 openssh ncurses jq binutils
 
       - name: Make checkout usable by other users
         # build_test.sh runs build.sh as nobody, which must reach the script and its recipe
@@ -70,6 +71,9 @@ jobs:
 
       - name: Unit tests
         run: zig0.17 build test --summary all
+
+      - name: Package
+        run: .forgejo/scripts/package.sh "$(mktemp -d)"
 
       - name: Shell self-test
         run: test/vm/selftest.sh

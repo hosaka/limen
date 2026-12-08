@@ -130,9 +130,6 @@ if [ -n "$owner" ]; then
   done
   if [ "${#missing[@]}" -gt 0 ]; then
     install -d -o "$owner_uid" -g "$owner_gid" "${missing[@]}"
-  elif [ "$(stat -c %u "$out")" -eq 0 ]; then
-    # left to root by an earlier build that failed
-    chown "$owner_uid:$owner_gid" "$out"
   fi
 fi
 rm -rf --one-file-system "$work"

@@ -1,0 +1,188 @@
+#!/bin/bash
+# Sourced; the caller sets IMAGE_DIR (a built image) and RUN_DIR (this run's directory).
+# Every function reports failure through its status rather than relying on set -e, which is off inside
+# command substitutions and in callers that test the status.
+set -euo pipefail
+
+vm_repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+
+fail() {
+  echo "${0##*/}: $*" >&2
+  return 1
+}
+
+assert_eq() {
+  [ "$1" != "$2" ] || return 0
+  if [[ $1$2 == *$'\n'* ]]; then
+    diff -u --label expected --label actual <(printf '%s\n' "$1") <(printf '%s\n' "$2") >&2 || true
+    fail "$3 differs, see the diff above"
+    return
+  fi
+  fail "$3: expected '$1', got '$2'"
+}
+
+assert_contains() {
+  [[ $1 == *"$2"* ]] || fail "$3: '$2' not found in '$1'"
+}
+
+assert_files_eq() {
+  diff -u "$1" "$2" >&2 || fail "$3: $2 differs from $1"
+}
+
+vm_image_dir() {
+  local hash
+  hash=$("$vm_repo/test/vm/hash.sh" "$1") || return
+  echo "${VM_OUT:-$vm_repo/out/vm}/$1-$hash"
+}
+
+vm_image_ready() {
+  [ -f "$1/manifest" ]
+}
+
+vm_port() {
+  cat "$RUN_DIR/port"
+}
+
+vm_ssh_options() {
+  VM_SSH_OPTIONS=(-i "$IMAGE_DIR/id_ed25519" -o IdentitiesOnly=yes -o IdentityAgent=none
+    -o "UserKnownHostsFile=$IMAGE_DIR/known_hosts" -o HostKeyAlias=limen-vm -o StrictHostKeyChecking=yes
+    -o BatchMode=yes -o ConnectTimeout=5 -o LogLevel=ERROR)
+}
+
+# vm_ssh <user> <command>
+vm_ssh() {
+  local port
+  port=$(vm_port) || return
+  vm_ssh_options
+  ssh "${VM_SSH_OPTIONS[@]}" -p "$port" "$1@127.0.0.1" "$2" </dev/null
+}
+
+# A pid can be reused once its QEMU is gone: only a process started with this run's pid file counts.
+vm_is_qemu() {
+  grep -qaF "$RUN_DIR/qemu.pid" "/proc/$1/cmdline" 2>/dev/null
+}
+
+vm_qemu_pid() {
+  local pid
+  pid=$(cat "$RUN_DIR/qemu.pid" 2>/dev/null) || return
+  vm_is_qemu "$pid" || return
+  echo "$pid"
+}
+
+vm_free_port() {
+  local port
+  for _ in {1..50}; do
+    port=$((10000 + RANDOM % 20000))
+    if ! (: <"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+      echo "$port"
+      return
+    fi
+  done
+  fail "found no free local port"
+}
+
+vm_start() {
+  local ovmf=${OVMF_DIR:-/usr/share/edk2/x64} port
+  qemu-img create -q -f qcow2 -F qcow2 -b "$IMAGE_DIR/disk.qcow2" "$RUN_DIR/disk.qcow2" || return
+  cp "$IMAGE_DIR/ovmf-vars.fd" "$RUN_DIR/ovmf-vars.fd" || return
+  port=$(vm_free_port) || return
+  echo "$port" >"$RUN_DIR/port"
+  qemu-system-x86_64 \
+    -machine q35 -accel kvm -cpu host -smp 2 -m 2048 \
+    -drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE.4m.fd" \
+    -drive "if=pflash,format=raw,file=$RUN_DIR/ovmf-vars.fd" \
+    -drive "if=virtio,format=qcow2,file=$RUN_DIR/disk.qcow2" \
+    -nic "user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" \
+    -serial "file:$RUN_DIR/serial.log" -display "${VM_DISPLAY:-none}" \
+    -daemonize -pidfile "$RUN_DIR/qemu.pid"
+}
+
+vm_wait_ssh() {
+  local timeout=${1:-180}
+  local deadline=$((SECONDS + timeout))
+  until vm_ssh root true >/dev/null 2>&1; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      fail "no ssh on port $(vm_port) after $timeout s"
+      return
+    fi
+    sleep 1
+  done
+}
+
+# vm_run [--as <user>] <command>
+vm_run() {
+  local user=root
+  if [ "${1-}" = --as ]; then
+    user=$2
+    shift 2
+  fi
+  VM_STATUS=0
+  vm_ssh "$user" "$1" >"$RUN_DIR/ssh.out" 2>"$RUN_DIR/ssh.err" || VM_STATUS=$?
+  VM_STDOUT=$(<"$RUN_DIR/ssh.out")
+  VM_STDERR=$(<"$RUN_DIR/ssh.err")
+  if [ "$VM_STATUS" -eq 255 ]; then
+    fail "could not reach the guest over ssh to run '$1': $VM_STDERR"
+  fi
+}
+
+# vm_ok [--as <user>] <command>
+vm_ok() {
+  vm_run "$@" || return
+  if [ "$VM_STATUS" -ne 0 ]; then
+    fail "'${*: -1}' exited with $VM_STATUS: $VM_STDERR"
+    return
+  fi
+  [ -z "$VM_STDOUT" ] || printf '%s\n' "$VM_STDOUT"
+}
+
+vm_copy_in() {
+  local port
+  port=$(vm_port) || return
+  vm_ssh_options
+  scp -r "${VM_SSH_OPTIONS[@]}" -P "$port" "$1" "root@127.0.0.1:$2"
+}
+
+vm_copy_out() {
+  local port
+  port=$(vm_port) || return
+  vm_ssh_options
+  scp -r "${VM_SSH_OPTIONS[@]}" -P "$port" "root@127.0.0.1:$1" "$2"
+}
+
+# The guest can go away before it closes the connection, so ssh may never return on its own; its status says
+# nothing either way.
+vm_power() {
+  local port
+  port=$(vm_port) || return
+  vm_ssh_options
+  timeout --foreground 10 ssh "${VM_SSH_OPTIONS[@]}" -p "$port" root@127.0.0.1 "$1" </dev/null >/dev/null 2>&1 || true
+}
+
+vm_reboot() {
+  local old new deadline=$((SECONDS + 180))
+  old=$(vm_ok "cat /proc/sys/kernel/random/boot_id") || return
+  vm_power reboot
+  until new=$(vm_ssh root "cat /proc/sys/kernel/random/boot_id" 2>/dev/null) && [ "$new" != "$old" ]; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      fail "the guest did not come back within 180 s of the reboot"
+      return
+    fi
+    sleep 2
+  done
+}
+
+vm_stop() {
+  local pid
+  pid=$(vm_qemu_pid) || return 0
+  vm_power poweroff
+  for _ in {1..60}; do
+    vm_is_qemu "$pid" || return 0
+    sleep 1
+  done
+  echo "${0##*/}: the guest did not power off within 60 s, killing QEMU" >&2
+  kill "$pid" 2>/dev/null || true
+  for _ in {1..10}; do
+    vm_is_qemu "$pid" || return 0
+    sleep 1
+  done
+}

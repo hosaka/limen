@@ -1,0 +1,32 @@
+#!/bin/bash
+set -euo pipefail
+# shellcheck source=test/vm/tests/testlib.sh
+source "$(dirname "$0")/testlib.sh"
+# shellcheck source=test/vm/lib.sh
+. test/vm/lib.sh
+# shellcheck source=test/vm/void/lib.sh
+. test/vm/void/lib.sh
+
+t_eq "$(
+  cat <<'EOF'
+# BEGIN limen kernels
+/Void Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+/Void Linux (older kernels)
+//6.12.121_1
+    protocol: linux
+    path: boot():/vmlinuz-6.12.121_1
+    module_path: boot():/initramfs-6.12.121_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+EOF
+)" "$(void_expected_block 6.18.67_1 6.12.121_1)" "expected block with an older kernel"
+conf=$'timeout: 3\n\n# BEGIN limen kernels\n/X\n# END limen kernels\n\n/Void Linux (hand-written)\n    protocol: linux'
+t_eq $'timeout: 3\n\n\n/Void Linux (hand-written)\n    protocol: linux' "$(void_strip_block <<<"$conf")" "strip_block keeps everything outside the block"
+plain=$'timeout: 3\n\n/Void Linux (hand-written)\n    protocol: linux'
+t_eq $'timeout: 3\n\n${CMDLINE}=root=x rw\n# BEGIN limen kernels\n# END limen kernels\n\n/Void Linux (hand-written)\n    protocol: linux' "$(void_after_init 'root=x rw' <<<"$plain")" "after_init inserts above the first entry"
+t_done

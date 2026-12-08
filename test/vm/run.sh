@@ -20,6 +20,9 @@ IMAGE_DIR=$(vm_image_dir "$image")
 if ! vm_image_ready "$IMAGE_DIR"; then
   die "no $image image for recipe ${IMAGE_DIR##*-}, run test/vm/$image/build.sh or test/vm/fetch.sh $image"
 fi
+if [ ! -r "$IMAGE_DIR/id_ed25519" ]; then
+  die "cannot read the image's ssh key $IMAGE_DIR/id_ed25519; an image built as root without doas or sudo belongs to root, chown -R it to your user"
+fi
 
 scenarios=("$@")
 if [ "${#scenarios[@]}" -eq 0 ]; then

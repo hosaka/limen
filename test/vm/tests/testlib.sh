@@ -43,6 +43,16 @@ t_fails() {
   fi
 }
 
+# As root (CI), drop to nobody: the scripts under test must see a normal user. Void has no group nobody,
+# hence id -g.
+run_unprivileged() {
+  if [ "$(id -u)" -eq 0 ]; then
+    setpriv --reuid=nobody --regid="$(id -g nobody)" --clear-groups -- "$@"
+  else
+    "$@"
+  fi
+}
+
 t_done() {
   echo "$passed passed, $failed failed"
   [ "$failed" -eq 0 ]

@@ -232,11 +232,11 @@ pub fn readSnapshots(io: Io, arena: Allocator, target: Target, config: Config, w
         var info = try snapper.parseInfo(arena, text);
         if (info) |parsed| {
             if (parsed.num != num) {
-                try warn.print("limen: warning: {s} describes snapshot {d}, ignoring snapshot {d}\n", .{ info_display, parsed.num, num });
+                warn.print("limen: warning: {s} describes snapshot {d}, ignoring snapshot {d}\n", .{ info_display, parsed.num, num }) catch {};
                 info = null;
             }
         } else {
-            try warn.print("limen: warning: {s} is not valid snapshot metadata, ignoring snapshot {d}\n", .{ info_display, num });
+            warn.print("limen: warning: {s} is not valid snapshot metadata, ignoring snapshot {d}\n", .{ info_display, num }) catch {};
         }
         try found.append(arena, .{
             .num = num,
@@ -539,6 +539,22 @@ test "readSnapshots skips what is not a snapshot" {
 
     const without = try readSnapshots(testing.io, arena, target, .{}, false, &warn.writer, &failure);
     try testing.expectEqual(@as(usize, 0), without[0].versions_with_modules.len);
+}
+
+test "a warning that cannot be written does not fail the read" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try put(tmp.dir, ".snapshots/3/info.xml", "not metadata");
+    try put(tmp.dir, ".snapshots/6/info.xml", "<snapshot><type>single</type><num>7</num><date>2026-12-08 11:37:00</date></snapshot>");
+    const target: Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = null };
+    var full: Io.Writer = .fixed(&.{});
+    var failure: ReadFailure = undefined;
+    const found = try readSnapshots(testing.io, arena, target, .{}, false, &full, &failure);
+    try testing.expectEqual(@as(usize, 2), found.len);
+    try testing.expect(found[0].info == null and found[1].info == null);
 }
 
 test "readSnapshots without a snapshots directory finds none" {

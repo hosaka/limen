@@ -16,10 +16,17 @@ fn exists(io: Io, dir: Dir, path: []const u8) !bool {
     return true;
 }
 
-pub fn findLimineConf(io: Io, esp: Dir, override: ?[]const u8) !?[]const u8 {
-    if (override) |path| return if (try exists(io, esp, path)) path else null;
+fn candidateExists(io: Io, esp: Dir, path: []const u8, failed: *[]const u8) !bool {
+    return exists(io, esp, path) catch |err| {
+        failed.* = path;
+        return err;
+    };
+}
+
+pub fn findLimineConf(io: Io, esp: Dir, override: ?[]const u8, failed: *[]const u8) !?[]const u8 {
+    if (override) |path| return if (try candidateExists(io, esp, path, failed)) path else null;
     for (conf_search) |path| {
-        if (try exists(io, esp, path)) return path;
+        if (try candidateExists(io, esp, path, failed)) return path;
     }
     return null;
 }
@@ -97,14 +104,15 @@ test "limine.conf search order and override" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const io = testing.io;
-    try testing.expectEqual(@as(?[]const u8, null), try findLimineConf(io, tmp.dir, null));
+    var failed: []const u8 = "";
+    try testing.expectEqual(@as(?[]const u8, null), try findLimineConf(io, tmp.dir, null, &failed));
     try put(tmp.dir, "limine.conf", "");
     try put(tmp.dir, "EFI/BOOT/limine.conf", "");
-    try testing.expectEqualStrings("EFI/BOOT/limine.conf", (try findLimineConf(io, tmp.dir, null)).?);
+    try testing.expectEqualStrings("EFI/BOOT/limine.conf", (try findLimineConf(io, tmp.dir, null, &failed)).?);
     try put(tmp.dir, "EFI/limine/limine.conf", "");
-    try testing.expectEqualStrings("EFI/limine/limine.conf", (try findLimineConf(io, tmp.dir, null)).?);
-    try testing.expectEqualStrings("limine.conf", (try findLimineConf(io, tmp.dir, "limine.conf")).?);
-    try testing.expectEqual(@as(?[]const u8, null), try findLimineConf(io, tmp.dir, "nope.conf"));
+    try testing.expectEqualStrings("EFI/limine/limine.conf", (try findLimineConf(io, tmp.dir, null, &failed)).?);
+    try testing.expectEqualStrings("limine.conf", (try findLimineConf(io, tmp.dir, "limine.conf", &failed)).?);
+    try testing.expectEqual(@as(?[]const u8, null), try findLimineConf(io, tmp.dir, "nope.conf", &failed));
 }
 
 test "listFiles returns regular files with sizes" {

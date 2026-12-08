@@ -4,6 +4,7 @@ const cli = @import("cli.zig");
 const commands = @import("commands.zig");
 const config = @import("config.zig");
 const init_mod = @import("init.zig");
+const snapshots = @import("snapshots.zig");
 const state = @import("state.zig");
 const reason = @import("reason.zig").reason;
 
@@ -86,6 +87,7 @@ pub fn main(init: std.process.Init) !void {
                 .out = stdout,
                 .err = stderr,
                 .running_cmdline = if (root_display.len == 0) readRunningCmdline(io, arena) else null,
+                .live = if (root_display.len == 0) readLive(io, arena) else null,
             };
             break :blk @backingInt(switch (command) {
                 .list => commands.list(&ctx),
@@ -104,6 +106,12 @@ pub fn main(init: std.process.Init) !void {
 fn readRunningCmdline(io: std.Io, arena: std.mem.Allocator) ?[]const u8 {
     const text = state.readProcfs(io, arena, "/proc/cmdline", 65536) orelse return null;
     return init_mod.kernelCmdline(arena, text) catch null;
+}
+
+fn readLive(io: std.Io, arena: std.mem.Allocator) ?snapshots.Live {
+    const mounts = state.readProcfs(io, arena, "/proc/self/mountinfo", 4 * 1024 * 1024) orelse return null;
+    const cmdline = state.readProcfs(io, arena, "/proc/cmdline", 65536) orelse return null;
+    return .{ .mountinfo = mounts, .cmdline = cmdline };
 }
 
 test "build options carry the version" {

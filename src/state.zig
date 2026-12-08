@@ -8,6 +8,8 @@ const layout = @import("layout.zig");
 const esp_files = @import("esp.zig");
 const os_release = @import("os_release.zig");
 const plan = @import("plan.zig");
+const snapper = @import("snapper.zig");
+const snapshots = @import("snapshots.zig");
 
 const conf_limit: Io.Limit = .limited(1024 * 1024);
 const efi_limit: Io.Limit = .limited(16 * 1024 * 1024);
@@ -58,8 +60,9 @@ pub fn openTarget(io: Io, arena: Allocator, root: Dir, root_display: []const u8,
     const esp = maybe_esp orelse return null;
     errdefer esp.close(io);
 
-    const found = esp_files.findLimineConf(io, esp, config.limine_conf) catch |err|
-        return noteFailure(failure, arena, &.{esp_display}, err);
+    var failed_candidate: []const u8 = "";
+    const found = esp_files.findLimineConf(io, esp, config.limine_conf, &failed_candidate) catch |err|
+        return noteFailure(failure, arena, &.{ esp_display, "/", failed_candidate }, err);
     const conf_path = found orelse
         return .{ .root = root, .root_display = root_display, .esp = esp, .esp_display = esp_display, .conf = null };
     const esp_prefix = std.mem.trimEnd(u8, config.esp, "/");
@@ -170,6 +173,74 @@ pub fn readSyncInput(io: Io, arena: Allocator, target: Target, conf: Conf, confi
         .discovery = try layout.discover(arena, try readLayoutInput(io, arena, target, failure)),
         .efi = if (config.update_efi) try readEfiBinaries(io, arena, target.root, target.root_display, conf, failure) else &.{},
     };
+}
+
+const info_file = "info.xml";
+const snapshot_leaf = "snapshot";
+
+fn isNumeric(name: []const u8) ?u32 {
+    return std.fmt.parseInt(u32, name, 10) catch null;
+}
+
+fn byNum(_: void, a: snapshots.Snapshot, b: snapshots.Snapshot) bool {
+    return a.num < b.num;
+}
+
+fn readVersionsInSnapshot(io: Io, arena: Allocator, snapshots_dir: Dir, num_name: []const u8) Allocator.Error![]const []const u8 {
+    const path = try std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ num_name, snapshot_leaf, layout.modules_dir });
+    const modules = snapshots_dir.openDir(io, path, .{ .iterate = true }) catch return &.{};
+    defer modules.close(io);
+    const snapshot_root = snapshots_dir.openDir(io, try std.fmt.allocPrint(arena, "{s}/{s}", .{ num_name, snapshot_leaf }), .{}) catch return &.{};
+    defer snapshot_root.close(io);
+    var versions: std.ArrayList([]const u8) = .empty;
+    var it = modules.iterate();
+    while (it.next(io) catch return &.{}) |entry| {
+        if (entry.kind != .directory) continue;
+        snapshot_root.access(io, try layout.modulesMarker(arena, entry.name), .{}) catch continue;
+        try versions.append(arena, try arena.dupe(u8, entry.name));
+    }
+    return versions.items;
+}
+
+pub fn readSnapshots(io: Io, arena: Allocator, target: Target, config: Config, with_modules: bool, warn: *Io.Writer, failure: *ReadFailure) ![]const snapshots.Snapshot {
+    const display = try displayPath(arena, target.root_display, config.snapshots_dir);
+    const maybe_dir = openDirIfPresent(io, target.root, relative(config.snapshots_dir)) catch |err|
+        return noteFailure(failure, arena, &.{display}, err);
+    const dir = maybe_dir orelse return &.{};
+    defer dir.close(io);
+    var found: std.ArrayList(snapshots.Snapshot) = .empty;
+    var it = dir.iterate();
+    while (it.next(io) catch |err| return noteFailure(failure, arena, &.{display}, err)) |entry| {
+        if (entry.kind != .directory) continue;
+        const num = isNumeric(entry.name) orelse continue;
+        const info_path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ entry.name, info_file });
+        const info_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ display, info_path });
+        const text = try readIfPresent(io, arena, dir, info_path, info_display, .limited(64 * 1024), failure) orelse continue;
+        var info = try snapper.parseInfo(arena, text);
+        if (info) |parsed| {
+            if (parsed.num != num) {
+                try warn.print("limen: warning: {s} describes snapshot {d}, ignoring snapshot {d}\n", .{ info_display, parsed.num, num });
+                info = null;
+            }
+        } else {
+            try warn.print("limen: warning: {s} is not valid snapshot metadata, ignoring snapshot {d}\n", .{ info_display, num });
+        }
+        try found.append(arena, .{
+            .num = num,
+            .info = info,
+            .versions_with_modules = if (with_modules and info != null) try readVersionsInSnapshot(io, arena, dir, entry.name) else &.{},
+        });
+    }
+    std.mem.sort(snapshots.Snapshot, found.items, {}, byNum);
+    return found.items;
+}
+
+pub fn readTimeZone(io: Io, arena: Allocator, root: Dir) ?std.tz.Tz {
+    const file = root.openFile(io, "etc/localtime", .{}) catch return null;
+    defer file.close(io);
+    var buffer: [4096]u8 = undefined;
+    var reader = file.reader(io, &buffer);
+    return std.tz.Tz.parse(arena, &reader.interface) catch null;
 }
 
 fn put(dir: Dir, path: []const u8, data: []const u8) !void {
@@ -325,4 +396,77 @@ test "read failures name the path" {
     defer target.conf.?.dir.close(io);
     try testing.expectError(error.IsDir, readSyncInput(io, arena, target, target.conf.?, .{}, &failure));
     try testing.expectEqualStrings("/boot/EFI/limine/limine.conf", failure.path);
+}
+
+test "readSnapshots skips what is not a snapshot" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const xml = "<snapshot><type>single</type><num>{d}</num><date>2026-12-08 11:37:00</date></snapshot>";
+    try tmp.dir.createDirPath(testing.io, ".snapshots/lost+found");
+    try put(tmp.dir, ".snapshots/4.tmp/info.xml", try std.fmt.allocPrint(arena, xml, .{4}));
+    try tmp.dir.createDirPath(testing.io, ".snapshots/5");
+    try put(tmp.dir, ".snapshots/6/info.xml", try std.fmt.allocPrint(arena, xml, .{7}));
+    try put(tmp.dir, ".snapshots/3/info.xml", try std.fmt.allocPrint(arena, xml, .{3}));
+    try put(tmp.dir, ".snapshots/3/snapshot/usr/lib/modules/6.18.67_1/modules.builtin", "");
+    try tmp.dir.createDirPath(testing.io, ".snapshots/3/snapshot/usr/lib/modules/6.18.25_1/build");
+
+    const target: Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = null };
+    var warn: Io.Writer.Allocating = .init(arena);
+    var failure: ReadFailure = undefined;
+    const found = try readSnapshots(testing.io, arena, target, .{}, true, &warn.writer, &failure);
+    try testing.expectEqual(@as(usize, 2), found.len);
+    try testing.expectEqual(@as(u32, 3), found[0].num);
+    try testing.expect(found[0].info != null);
+    try testing.expectEqual(@as(usize, 1), found[0].versions_with_modules.len);
+    try testing.expectEqualStrings("6.18.67_1", found[0].versions_with_modules[0]);
+    try testing.expectEqual(@as(u32, 6), found[1].num);
+    try testing.expect(found[1].info == null);
+    try testing.expectEqualStrings(
+        "limen: warning: /.snapshots/6/info.xml describes snapshot 7, ignoring snapshot 6\n",
+        warn.written(),
+    );
+
+    const without = try readSnapshots(testing.io, arena, target, .{}, false, &warn.writer, &failure);
+    try testing.expectEqual(@as(usize, 0), without[0].versions_with_modules.len);
+}
+
+test "readSnapshots without a snapshots directory finds none" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const target: Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = null };
+    var warn: Io.Writer.Allocating = .init(arena);
+    var failure: ReadFailure = undefined;
+    try testing.expectEqual(@as(usize, 0), (try readSnapshots(testing.io, arena, target, .{}, true, &warn.writer, &failure)).len);
+}
+
+test "readTimeZone is null without a usable etc/localtime" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try testing.expect(readTimeZone(testing.io, arena, tmp.dir) == null);
+    try put(tmp.dir, "etc/localtime", "not a zone");
+    try testing.expect(readTimeZone(testing.io, arena, tmp.dir) == null);
+}
+
+test "a limine.conf candidate that cannot be checked is named" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "boot");
+    var failure: ReadFailure = undefined;
+    const too_long = try arena.alloc(u8, 300);
+    @memset(too_long, 'x');
+    const config: Config = .{ .limine_conf = too_long };
+    try testing.expectError(error.NameTooLong, openTarget(testing.io, arena, tmp.dir, "", config, &failure));
+    try testing.expectEqualStrings(try std.mem.concat(arena, u8, &.{ "/boot/", too_long }), failure.path);
 }

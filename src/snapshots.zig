@@ -3,6 +3,8 @@ const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const build_options = @import("build_options");
 const cmdline = @import("cmdline.zig");
+const Config = @import("config.zig").Config;
+const mountinfo = @import("mountinfo.zig");
 const limine_conf = @import("limine_conf.zig");
 const record = @import("record.zig");
 const snapper = @import("snapper.zig");
@@ -14,6 +16,52 @@ pub const Snapshot = struct {
     info: ?snapper.Info,
     versions_with_modules: []const []const u8,
 };
+
+pub const Live = struct { mountinfo: []const u8, cmdline: []const u8 };
+
+pub const Inactive = enum { not_live_root, not_btrfs, other_filesystem };
+pub const Support = union(enum) { active: struct { subvol_prefix: []const u8 }, off, inactive: Inactive };
+pub const Booted = union(enum) { normal, snapshot: ?u32 };
+pub const Environment = struct { support: Support, booted: Booted };
+
+const snapshot_leaf = "snapshot";
+
+fn snapshotNumber(subvol: []const u8, prefix: []const u8) ?u32 {
+    const rest = std.mem.trimStart(u8, subvol, "/");
+    const wanted = std.mem.trimStart(u8, prefix, "/");
+    if (!std.mem.startsWith(u8, rest, wanted)) return null;
+    var parts = std.mem.splitScalar(u8, std.mem.trimStart(u8, rest[wanted.len..], "/"), '/');
+    const number = std.fmt.parseInt(u32, parts.next() orelse return null, 10) catch return null;
+    const leaf = parts.next() orelse return null;
+    if (!std.mem.eql(u8, leaf, snapshot_leaf) or parts.next() != null) return null;
+    return number;
+}
+
+pub fn environment(arena: Allocator, config: Config, live: ?Live) Allocator.Error!Environment {
+    const system = live orelse return .{
+        .support = if (config.snapshots == .off) .off else .{ .inactive = .not_live_root },
+        .booted = .normal,
+    };
+    const mounts = try mountinfo.parse(arena, system.mountinfo);
+    const snapshots_mount = mountinfo.containing(mounts, config.snapshots_dir);
+    const root_mount = mountinfo.containing(mounts, "/");
+    const on_btrfs = if (snapshots_mount) |m| std.mem.eql(u8, m.fstype, "btrfs") else false;
+    const prefix: ?[]const u8 = if (on_btrfs) try mountinfo.subvolumePath(arena, snapshots_mount.?, config.snapshots_dir) else null;
+
+    // The text comes from /proc/cmdline, which ends in a newline the tokenizer would keep in the last token.
+    const subvol = cmdline.rootflagsSubvol(std.mem.trim(u8, system.cmdline, " \t\r\n"));
+    const from_cmdline = if (prefix != null and subvol != null) snapshotNumber(subvol.?, prefix.?) else null;
+    const overlay = if (root_mount) |m| std.mem.eql(u8, m.fstype, "overlay") else false;
+    const booted: Booted = if (from_cmdline) |n| .{ .snapshot = n } else if (overlay) .{ .snapshot = null } else .normal;
+
+    if (config.snapshots == .off) return .{ .support = .off, .booted = booted };
+    const active_prefix = prefix orelse return .{ .support = .{ .inactive = .not_btrfs }, .booted = booted };
+    if (booted == .normal) {
+        const same = if (root_mount) |r| std.mem.eql(u8, r.dev, snapshots_mount.?.dev) else false;
+        if (!same) return .{ .support = .{ .inactive = .other_filesystem }, .booted = booted };
+    }
+    return .{ .support = .{ .active = .{ .subvol_prefix = active_prefix } }, .booted = booted };
+}
 
 pub const NewFile = struct { digest: record.Digest, size: u64 };
 pub const Capture = struct { num: u32, record: record.Record, new_files: []const NewFile };
@@ -551,4 +599,83 @@ test "planning twice is stable" {
     try testing.expectEqual(0, second.drops.len);
     try testing.expectEqual(0, second.delete_store.len);
     try testing.expectEqualStrings(first.entries, second.entries);
+}
+
+const flat_mountinfo =
+    \\28 1 0:26 /@ / rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=256,subvol=/@
+    \\33 28 259:6 / /boot rw,relatime - vfat /dev/nvme1n1p1 rw,utf8
+    \\35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=259,subvol=/@snapshots
+    \\
+;
+const nested_mountinfo =
+    \\28 1 0:26 /@ / rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=256,subvol=/@
+    \\
+;
+const ext4_snapshots_mountinfo =
+    \\28 1 0:26 /@ / rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=256,subvol=/@
+    \\40 28 8:1 / /.snapshots rw - ext4 /dev/sda1 rw
+    \\
+;
+const other_device_mountinfo =
+    \\28 1 0:26 /@ / rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=256,subvol=/@
+    \\35 28 0:30 /@snapshots /.snapshots rw,noatime - btrfs /dev/sdb1 rw,subvolid=259,subvol=/@snapshots
+    \\
+;
+const overlay_mountinfo =
+    \\28 1 0:50 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/b
+    \\35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=259,subvol=/@snapshots
+    \\
+;
+const normal_cmdline = "root=UUID=x rw\n";
+
+fn expectPrefix(expected: []const u8, env: Environment) !void {
+    try testing.expectEqualStrings(expected, env.support.active.subvol_prefix);
+}
+
+test "environment derives the snapshot subvolume prefix from the layout" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const flat = try environment(arena, .{}, .{ .mountinfo = flat_mountinfo, .cmdline = normal_cmdline });
+    try expectPrefix("/@snapshots", flat);
+    try testing.expectEqual(Booted.normal, flat.booted);
+    try expectPrefix("/@/.snapshots", try environment(arena, .{}, .{ .mountinfo = nested_mountinfo, .cmdline = normal_cmdline }));
+}
+
+test "environment reports why support is inactive" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const ext4 = try environment(arena, .{}, .{ .mountinfo = ext4_snapshots_mountinfo, .cmdline = normal_cmdline });
+    try testing.expectEqual(Support{ .inactive = .not_btrfs }, ext4.support);
+    const other = try environment(arena, .{}, .{ .mountinfo = other_device_mountinfo, .cmdline = normal_cmdline });
+    try testing.expectEqual(Support{ .inactive = .other_filesystem }, other.support);
+    const off = try environment(arena, .{ .snapshots = .off }, .{ .mountinfo = flat_mountinfo, .cmdline = normal_cmdline });
+    try testing.expectEqual(Support.off, off.support);
+    const off_without_live = try environment(arena, .{ .snapshots = .off }, null);
+    try testing.expectEqual(Support.off, off_without_live.support);
+    const not_live = try environment(arena, .{}, null);
+    try testing.expectEqual(Support{ .inactive = .not_live_root }, not_live.support);
+    try testing.expectEqual(Booted.normal, not_live.booted);
+}
+
+test "environment detects a snapshot boot" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cmd = "root=UUID=x rootflags=subvol=/@snapshots/4/snapshot rw rd.overlay=1";
+    const booted = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = cmd });
+    try expectPrefix("/@snapshots", booted);
+    try testing.expectEqual(Booted{ .snapshot = 4 }, booted.booted);
+    const unknown = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = normal_cmdline });
+    try testing.expectEqual(Booted{ .snapshot = null }, unknown.booted);
+}
+
+test "environment ignores the trailing newline of /proc/cmdline" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cmd = "root=UUID=x rw rootflags=subvol=/@snapshots/4/snapshot\n";
+    const booted = try environment(arena, .{}, .{ .mountinfo = flat_mountinfo, .cmdline = cmd });
+    try testing.expectEqual(Booted{ .snapshot = 4 }, booted.booted);
 }

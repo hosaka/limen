@@ -15,6 +15,7 @@ const esp_files = @import("esp.zig");
 const layout = @import("layout.zig");
 const reserve = @import("reserve.zig");
 const list_mod = @import("list.zig");
+const snapshots = @import("snapshots.zig");
 const reason = @import("reason.zig").reason;
 
 pub const Exit = enum(u8) { ok = 0, failure = 1, usage = 2 };
@@ -32,6 +33,8 @@ pub const Context = struct {
     err: *Io.Writer,
     lock_timeout: Io.Duration = .fromSeconds(60),
     running_cmdline: ?[]const u8 = null,
+    live: ?snapshots.Live = null,
+    space_override: ?esp_files.Space = null,
 };
 
 const Outcome = struct {
@@ -104,7 +107,7 @@ pub fn list(ctx: *const Context) Exit {
     list_mod.render(ctx.out, .{
         .booted_kernel = readBootedKernel(ctx),
         .esp_display = target.esp_display,
-        .space = esp_files.space(target.esp) catch null,
+        .space = ctx.space_override orelse esp_files.space(target.esp) catch null,
         .reserve_bytes = reserve.bytes(ctx.config.reserve, layout.largestFiles(layout_input)),
         .conf_display = if (target.conf) |conf| conf.display else null,
         .discovery = discovery,

@@ -1,0 +1,3 @@
+kind: Added
+body: '`limen init` adds the limen block and the `${CMDLINE}` macro to a hand-written limine.conf'
+time: 2026-12-09T02:10:25.995416857+09:00

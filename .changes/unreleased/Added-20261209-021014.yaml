@@ -1,0 +1,3 @@
+kind: Added
+body: limen refuses to write entries that would not boot, such as with an empty `${CMDLINE}` line, and leaves limine.conf untouched
+time: 2026-12-09T02:10:28+09:00

@@ -1,0 +1,3 @@
+kind: Added
+body: 'Void Linux kernel hook: installing or removing a kernel package updates the menu, and `vkpurge rm` removes the entry of a kept kernel'
+time: 2026-12-09T02:10:27.118984507+09:00

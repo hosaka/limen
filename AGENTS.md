@@ -32,3 +32,8 @@ When you do write comments, describe *why* the code does something, not *what* i
 Run `just init` once: it installs the linters pinned in `mise.toml` and the git hook. Every commit runs the checks
 (shellcheck, shfmt, jactionlint, `zig fmt`, the distribution-name check, the recipe lint), and `just lint` runs them all on the whole tree. Fix
 what they report; never bypass the hook with `--no-verify`.
+
+## Release Notes
+A user-facing change gets a release note, written with `changie new` (for example
+`changie new --kind Fixed --body "..."`) and committed with the change. Harness, CI and docs-only changes need none.
+See `.forgejo/README.md`.

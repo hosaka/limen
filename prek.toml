@@ -49,3 +49,11 @@ language = "system"
 entry = "mise exec -- just _lint-just"
 files = '(^|/)justfile$|\.just$'
 pass_filenames = false
+
+[[repos.hooks]]
+id = "changie"
+name = "release notes"
+language = "system"
+entry = "bash -c 'ls .changes/unreleased/*.yaml >/dev/null 2>&1 || exit 0; mise exec -- changie batch auto --dry-run >/dev/null'"
+files = '^\.changes/unreleased/'
+pass_filenames = false

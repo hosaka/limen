@@ -333,7 +333,7 @@ test "list on a tree" {
         .err = &err.writer,
     };
     try testing.expectEqual(Exit.ok, list(&ctx));
-    try testing.expect(std.mem.indexOf(u8, out.written(), "kernels\n  6.18.67_1   default\n") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "kernels\n  6.18.67_1   default\n") != null);
     try testing.expectEqualStrings("", err.written());
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, lock.path, .{}));
 

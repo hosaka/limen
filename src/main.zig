@@ -87,9 +87,9 @@ pub fn main(init: std.process.Init) !void {
         },
     };
 
-    try stdout.flush();
-    try stderr.flush();
-    std.process.exit(exit_code);
+    const stdout_flushed = if (stdout.flush()) true else |_| false;
+    stderr.flush() catch {};
+    std.process.exit(if (stdout_flushed) exit_code else 1);
 }
 
 test "build options carry the version" {

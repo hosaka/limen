@@ -40,7 +40,7 @@ const LineIterator = struct {
     fn next(self: *LineIterator) ?Line {
         if (self.pos >= self.text.len) return null;
         const start = self.pos;
-        const newline = std.mem.indexOfScalarPos(u8, self.text, start, '\n');
+        const newline = std.mem.findScalarPos(u8, self.text, start, '\n');
         const end = if (newline) |i| i + 1 else self.text.len;
         self.pos = end;
         return .{ .start = start, .end = end, .content = self.text[start .. newline orelse end] };

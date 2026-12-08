@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const Dir = Io.Dir;
 const Allocator = std.mem.Allocator;
@@ -53,6 +54,8 @@ const Statfs = extern struct {
 };
 
 pub fn space(dir: Dir) !Space {
+    comptime if (builtin.os.tag != .linux or @sizeOf(usize) != 8)
+        @compileError("the Statfs layout above is only valid for 64-bit Linux");
     var buf: Statfs = undefined;
     const rc = std.os.linux.syscall2(.fstatfs, @bitCast(@as(isize, dir.handle)), @intFromPtr(&buf));
     switch (std.os.linux.errno(rc)) {

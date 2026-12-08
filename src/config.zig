@@ -44,7 +44,7 @@ pub fn parse(arena: Allocator, text: []const u8) Allocator.Error!Result {
 }
 
 fn applyLine(arena: Allocator, config: *Config, seen: *std.EnumSet(Key), line: []const u8) Allocator.Error!?[]const u8 {
-    const eq = std.mem.indexOfScalar(u8, line, '=') orelse return "expected 'key = value'";
+    const eq = std.mem.findScalar(u8, line, '=') orelse return "expected 'key = value'";
     const key_text = std.mem.trim(u8, line[0..eq], " \t");
     const value = std.mem.trim(u8, line[eq + 1 ..], " \t");
 

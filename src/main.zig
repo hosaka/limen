@@ -128,6 +128,9 @@ test {
     _ = @import("list.zig");
     _ = @import("lock.zig");
     _ = @import("mountinfo.zig");
+    _ = @import("time.zig");
+    _ = @import("snapper.zig");
+    _ = @import("record.zig");
     _ = @import("log.zig");
     _ = @import("commands.zig");
     _ = @import("sync_cases_test.zig");

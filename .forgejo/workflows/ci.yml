@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit:
@@ -62,13 +62,13 @@ jobs:
             dir=$(dirname "$dir")
           done
 
-      - name: Install the linters
+      - name: Lint
         run: |
+          # the runner exports the Forgejo job token as GITHUB_TOKEN, which mise would send to api.github.com
+          unset GITHUB_TOKEN GITHUB_API_TOKEN MISE_GITHUB_TOKEN
           mise trust
           mise install
-
-      - name: Lint
-        run: mise exec -- just lint
+          mise exec -- just lint
 
       - name: Unit tests
         run: zig0.17 build test --summary all

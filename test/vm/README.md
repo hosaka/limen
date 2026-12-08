@@ -165,8 +165,8 @@ registry. The colour checks in `log_test.sh` need `tput` (ncurses) and are skipp
 
 `.forgejo/workflows/ci.yml` has two jobs, both in a Void container:
 
-- `unit` installs the pinned linters with mise and runs `just lint`, then `zig build test` and
-  `test/vm/selftest.sh`.
+- `unit` installs the pinned linters with mise and runs `just lint`, then `zig build test`, builds the
+  release archive with `.forgejo/scripts/package.sh` and runs `test/vm/selftest.sh`.
 - `vm` needs `unit` and a runner that exposes `/dev/kvm` to a privileged container. It runs `fetch.sh void`;
   if no image is published for the recipe (status 3) it builds one with `build.sh`. Then it runs every scenario.
   On a push to `main` that built a new image, and only if the scenarios passed, it publishes the image with

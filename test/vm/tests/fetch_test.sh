@@ -53,4 +53,23 @@ VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fetch.sh other 2>/dev/null || status=$?
 t_eq 3 "$status" "an unpublished recipe exits 3"
 t_fails "fetch into an existing tmp dir starts over and leaves no image" test -e "$tmp/out/other-$h2"
 t_fails "the stale tmp dir is gone" test -e "$tmp/out/other-$h2.tmp/disk.qcow2"
+cp -R "$tmp/fake" "$tmp/partial"
+echo d >"$tmp/partial/x"
+h3=$(VM_RECIPES=$tmp test/vm/hash.sh partial)
+mkdir -p "$tmp/srv/limen-vm-partial/$h3"
+for f in ovmf-vars.fd id_ed25519 id_ed25519.pub known_hosts manifest; do
+  echo "$f" >"$tmp/srv/limen-vm-partial/$h3/$f"
+done
+status=0
+msg=$(VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fetch.sh partial 2>&1) || status=$?
+t_eq 1 "$status" "a missing image file exits 1"
+t_ok "the error names the file" grep -q "disk.qcow2" <<<"$msg"
+t_fails "a failed download leaves no image" test -e "$tmp/out/partial-$h3"
+t_fails "a failed download leaves no tmp dir" test -e "$tmp/out/partial-$h3.tmp"
+
+dead=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+status=0
+FETCH_BASE_URL=http://127.0.0.1:$dead VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fetch.sh partial 2>/dev/null || status=$?
+t_eq 1 "$status" "an unreachable registry exits 1"
+t_fails "an unreachable registry leaves no image" test -e "$tmp/out/partial-$h3"
 t_done

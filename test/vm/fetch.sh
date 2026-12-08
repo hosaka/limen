@@ -42,7 +42,7 @@ code=$(download --write-out '%{http_code}' --output "$tmpdir/manifest" "$base/ma
 }
 
 for file in disk.qcow2 ovmf-vars.fd id_ed25519 id_ed25519.pub known_hosts; do
-  download --output "$tmpdir/$file" "$base/$file"
+  download --output "$tmpdir/$file" "$base/$file" || fail "downloading $file failed" || exit 1
 done
 chmod 600 "$tmpdir/id_ed25519"
 mv "$tmpdir" "$dir"

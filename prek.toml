@@ -1,0 +1,51 @@
+#:schema https://www.schemastore.org/prek.json
+
+# Every hook runs its tool through mise so the versions pinned in mise.toml apply
+# even where mise is not activated in the shell.
+
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "shellcheck"
+name = "shellcheck"
+language = "system"
+entry = "mise exec -- shellcheck -x"
+types = ["shell"]
+
+[[repos.hooks]]
+id = "shfmt"
+name = "shfmt"
+language = "system"
+entry = "mise exec -- shfmt -d -i 2 -ci"
+types = ["shell"]
+
+[[repos.hooks]]
+id = "jactionlint"
+name = "jactionlint"
+language = "system"
+entry = "mise exec -- jactionlint -c .forgejo/jactionlint.yaml"
+files = '^\.forgejo/workflows/.*\.ya?ml$'
+
+[[repos.hooks]]
+id = "zig-fmt"
+name = "zig fmt"
+language = "system"
+entry = "bash -c '\"${ZIG:-zig}\" fmt --check \"$@\"' --"
+files = '\.(zig|zon)$'
+exclude = '^testdata/'
+
+[[repos.hooks]]
+id = "no-distro-names"
+name = "no distribution names in the binary"
+language = "system"
+entry = "bash -c '! grep -nE \"Void|VOID|xbps\" \"$@\"' --"
+files = '^src/'
+
+[[repos.hooks]]
+id = "lint-just"
+name = "lint just recipes"
+language = "system"
+entry = "mise exec -- just _lint-just"
+files = '(^|/)justfile$|\.just$'
+pass_filenames = false

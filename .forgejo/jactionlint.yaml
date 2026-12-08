@@ -1,0 +1,3 @@
+platform: forgejo
+self-hosted-runner:
+  labels: [linux-amd64, linux-amd64-privileged]

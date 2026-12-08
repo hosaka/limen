@@ -19,8 +19,9 @@ theirs later.
   to Forgejo's generic package registry, versioned by the recipe's hash.
 - The Void image is a Void system set up by hand the way limen's README asks: limine in `EFI/limine/` with an
   NVRAM boot entry and no fallback loader, a FAT ESP at `/boot` holding the kernels, flat btrfs subvolumes, and
-  a hand-written limine.conf to which limen's marker lines and `${CMDLINE}=` macro have been added. limen is
-  not installed in the image; every run copies in the binary under test.
+  a plain hand-written limine.conf with one entry and an inline command line. limen is not installed in the
+  image; every run copies in the binary under test, and scenarios set it up with `limen init` as a new user
+  would.
 - Nothing in the repository names the author's infrastructure as a default: the package mirror, the forge
   and the registry owner come from the environment, so a fork runs against its own.
 - Kernel installs and removals work offline from a local repository inside the image.
@@ -58,10 +59,10 @@ theirs later.
 - **Image storage in CI:** Forgejo's generic package registry, versus the actions cache. Chosen (user): the
   registry, versioned by recipe hash, like ~/Code/vast-mklive publishes its ISOs. It is durable and the same
   image can be downloaded for local runs.
-- **Starting limine.conf:** limen's markers and macro already added, versus a config without them that every
-  scenario edits first. Chosen: already added. Adding the lines is the user's step, not limen's (limen does not
-  migrate from other setups), and the scenarios are about what limen does after that. One hand-written entry
-  below the empty block boots the image until limen has filled it.
+- **Starting limine.conf:** without limen's lines, added by `limen init` in every scenario, versus already
+  added. Chosen: without. The image is what a new user has, every scenario exercises `init`, and `init` takes
+  the macro's value from `/proc/cmdline` of a real Limine boot, which unit tests cannot provide. The
+  hand-written entry boots the image until limen has filled its block.
 - **Task runner:** a `justfile`, versus scripts only. Chosen: plain scripts hold all logic; a thin `justfile`
   wraps the common commands for local use. CI calls the scripts directly.
 
@@ -77,7 +78,7 @@ test/vm/publish.sh               publish.sh <image>: upload a built image under 
 test/vm/void/build.sh            the Void image recipe (runs as root)
 test/vm/void/firstboot/          what the build's single first boot runs inside the guest
 test/vm/void/fixtures/           limine.conf template, other files copied into the image
-test/vm/void/lib.sh              Void scenario helpers (hook install, kernel package versions, expected blocks)
+test/vm/void/lib.sh              Void scenario helpers (setup with init and the hook, kernel versions, expected blocks)
 test/vm/void/scenarios/*.sh      one file per behaviour
 .forgejo/workflows/ci.yml        unit job and VM job
 .forgejo/keys/                   the vast-packages repository's public signing key (for zig0.17 in CI)
@@ -109,11 +110,10 @@ Built by `test/vm/void/build.sh` as root, into `out/vm/void-<hash>/`:
   with the configured remote repositories ignored, so installs work without network.
 - **limine:** `BOOTX64.EFI` is copied from the image's limine package to `/boot/EFI/limine/`; there is no
   `EFI/BOOT/` loader. After the kernel package is installed, limine.conf is written there from the fixture
-  template: `timeout: 3`, `serial: yes`, the `${CMDLINE}=` line with this image's root UUID,
-  `rootflags=subvol=/@` and `console=ttyS0,115200` (so the boot shows on the serial log), the empty
-  `# BEGIN limen kernels` / `# END limen kernels` pair, and below it one hand-written entry for the installed
-  kernel. Limine boots that entry while the block is empty; once limen fills the block, limen's entry comes
-  first. No kernel hook for limine is installed; scenarios install `60-limen` from `dist/` when they need it.
+  template: `timeout: 3`, `serial: yes`, and one hand-written entry for the installed kernel whose inline
+  command line holds this image's root UUID, `rootflags=subvol=/@` and `console=ttyS0,115200` (so the boot
+  shows on the serial log). It has none of limen's lines. No kernel hook for limine is installed; scenarios
+  install `60-limen` from `dist/` when they need it.
 - **initramfs:** kept minimal; limen only needs it to boot. Inside the build chroot, host-only detection would
   see the build host's devices, not the VM's, so the chroot builds a small generic image restricted to the
   drivers the VM boots with (virtio block and PCI, btrfs, vfat). The first boot switches dracut to host-only,
@@ -154,8 +154,9 @@ out, rebooting (wait until SSH is gone, then back, with a changed `/proc/sys/ker
 assertions (equal strings, equal files with a diff on failure, exit codes). Every wait has a timeout that fails
 the scenario with a clear message.
 
-`test/vm/void/lib.sh` installs the `dist/void/kernel.d/` hook as the README's table says, reads installed
-kernel versions with `xbps-query`, and renders the kernels block limen is expected to write. Each scenario starts from the pristine image and
+`test/vm/void/lib.sh` sets limen up as a new user would (`limen init`, then the `dist/void/kernel.d/` hook as
+the README's table says), reads installed kernel versions with `xbps-query`, and renders the kernels block
+limen is expected to write. Each scenario starts from the pristine image and
 performs the steps it needs, so scenarios are independent and can run in any order.
 
 ## Void scenarios
@@ -163,13 +164,14 @@ performs the steps it needs, so scenarios are independent and can run in any ord
 Each is one file in `test/vm/void/scenarios/`; together they cover M1's acceptance and the final review's
 suggestions:
 
-- `first-sync.sh`: on the pristine image, `limen sync --dry-run` shows the block for the installed kernel and
-  changes nothing; `limen sync` writes it, keeps the previous file as `limine.conf.old` and leaves everything
-  outside the block byte for byte, the hand-written entry included; a second sync reports no change.
-- `kernel-hook.sh`: with `60-limen` installed, `xbps-reconfigure -f linux6.18` runs it, limine.conf holds the
+- `first-use.sh`: on the pristine image, `limen sync --dry-run` fails, names `limen init` and shows the lines
+  to add with the running kernel's command line; `limen init` adds them above the hand-written entry and
+  keeps everything else byte for byte; `limen sync` fills the block and keeps `limine.conf.old`; a second sync
+  reports no change.
+- `kernel-hook.sh`: after `limen init`, with `60-limen` installed, `xbps-reconfigure -f linux6.18` runs it, limine.conf holds the
   expected block for the installed kernel, a second `limen sync` reports it unchanged, and
   `/var/log/limen.log` has a `kernel-hook` line.
-- `kernel-install-remove.sh`: with `60-limen` installed, installing `linux6.12` from the local repository adds the older
+- `kernel-install-remove.sh`: after `limen init`, with `60-limen` installed, installing `linux6.12` from the local repository adds the older
   kernels directory with its entry; a reboot comes up on the newest kernel (`uname -r`); removing `linux6.12`
   takes the directory away again; another reboot still comes up on the newest kernel.
 - `esp-permissions.sh`: with `/boot` remounted `dmask=077,fmask=177`, `limen sync --dry-run` as `tester` fails

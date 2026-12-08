@@ -20,13 +20,14 @@
 - Nothing in the repository sets the author's mirror: the justfile passes `XBPS_MIRROR_URL` through, and CI takes it from the Forgejo variable `vars.XBPS_MIRROR_URL`. CI takes `FORGEJO_URL` and `VM_IMAGE_OWNER` from the repository it runs in, so a fork publishes to its own registry.
 - No migration from other tools anywhere: the image has no 60-limine hook, and no scenario edits limen's lines into limine.conf.
 - An image lives in `$VM_OUT/<image>-<hash>/` with exactly `disk.qcow2`, `ovmf-vars.fd`, `id_ed25519` (mode 600), `id_ed25519.pub`, `known_hosts`, `manifest`. A directory without `manifest` is not an image. `<hash>` is 12 lowercase hex characters.
-- Guest facts every task relies on: disk `/dev/vda` (ESP `/dev/vda1`, btrfs `/dev/vda2`), hostname `limen-vm`, users `root` and `tester` (uid 1000), local repository `/opt/limen-test/repo`, limen at `/usr/local/bin/limen`, the repository's `dist/` at `/root/limen-dist/`, limine.conf at `/boot/EFI/limine/limine.conf` (limen's empty kernels block, then one hand-written entry `/Void Linux (hand-written)`), no kernel hook for limine until a scenario installs `60-limen`, kernel package `linux6.18` installed, `linux6.12` only in the local repository.
+- Guest facts every task relies on: disk `/dev/vda` (ESP `/dev/vda1`, btrfs `/dev/vda2`), hostname `limen-vm`, users `root` and `tester` (uid 1000), local repository `/opt/limen-test/repo`, limen at `/usr/local/bin/limen`, the repository's `dist/` at `/root/limen-dist/`, limine.conf at `/boot/EFI/limine/limine.conf` (a plain hand-written config: `timeout: 3`, `serial: yes` and one entry `/Void Linux (hand-written)` with an inline cmdline; none of limen's lines), no kernel hook for limine until a scenario installs `60-limen`, kernel package `linux6.18` installed, `linux6.12` only in the local repository.
 - SSH to a guest always uses: `-i <image>/id_ed25519 -o IdentitiesOnly=yes -o IdentityAgent=none -o UserKnownHostsFile=<image>/known_hosts -o HostKeyAlias=limen-vm -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=5 -o LogLevel=ERROR -p <port>` against `127.0.0.1`. `IdentityAgent=none` matters: the author's agent can block waiting for a locked key.
 - Registry layout: `$FORGEJO_URL/api/packages/$VM_IMAGE_OWNER/generic/limen-vm-<image>/<hash>/<file>`.
 - Commits: Conventional Commits, unsigned (`git -c commit.gpgsign=false commit`), ending with the two trailer lines `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and `Claude-Session: https://claude.ai/code/session_01539KfzXihMQA5CysufACLi`. Never push.
 
 ## Decisions
 
+- This plan runs after docs/superpowers/plans/2026-12-08-limen-init.md: every scenario sets limen up with `limen init`.
 - Steps marked **(root)** need root for loop devices and mounts. The executor cannot run them on the author's machine: they run in CI or by the author (`doas`). The executor pauses there and asks.
 - CI publishes an image only after the scenarios passed on it in the same run, so a published image is known to boot through OVMF, the NVRAM entry and limine.
 - The build removes the first-boot service by mounting the disk again after the first boot; a service that removed itself would be stopped by runsvdir mid-run when its link disappears. The same remount reads the manifest facts.
@@ -39,7 +40,7 @@
 2. `build.sh` started by mistake as a normal user, or with a bad environment, must do nothing: Task 2 `build_test.sh` runs it as an unprivileged user and asserts the message and that `$VM_OUT` stays empty.
 3. A VM that never answers (broken image, missing KVM) must fail within its timeout, not hang CI: Task 3 `lib_test.sh` "wait_ssh times out on a closed port".
 4. A failing scenario must not leave QEMU running: Task 3 Step 6 runs a deliberately failing scenario and asserts no QEMU process of the run remains and the run directory is kept.
-5. A hand-written entry next to limen's block must survive a sync byte for byte, or the user loses a boot entry: Task 3 `first-sync.sh` compares the file outside the block before and after, and `void_lib_test.sh` pins `void_strip_block`.
+5. A hand-written entry must survive `limen init` and `limen sync` byte for byte, or the user loses a boot entry: Task 3 `first-use.sh` compares the file after init with `void_after_init` of the original and after sync outside the block, and `void_lib_test.sh` pins `void_after_init` and `void_strip_block`.
 
 ---
 
@@ -145,16 +146,11 @@ Exactly:
 timeout: 3
 serial: yes
 
-${CMDLINE}=root=UUID=@ROOT_UUID@ rootflags=subvol=/@ rw loglevel=4 console=ttyS0,115200
-
-# BEGIN limen kernels
-# END limen kernels
-
 /Void Linux (hand-written)
     protocol: linux
     path: boot():/vmlinuz-@KERNEL@
     module_path: boot():/initramfs-@KERNEL@.img
-    cmdline: ${CMDLINE}
+    cmdline: root=UUID=@ROOT_UUID@ rootflags=subvol=/@ rw loglevel=4 console=ttyS0,115200
 ```
 
 - [ ] **Step 4: Implement `build.sh`, `fixtures/xbps.conf` and `firstboot/run`**
@@ -177,10 +173,10 @@ Expected: `$VM_OUT/void-<hash>/` with the six files; `manifest` shows a `6.18.*`
 
 ---
 
-### Task 3: Run library, runner and the first-sync scenario
+### Task 3: Run library, runner and the first-use scenario
 
 **Files:**
-- Create: `test/vm/lib.sh`, `test/vm/run.sh`, `test/vm/shell.sh`, `test/vm/void/lib.sh`, `test/vm/void/scenarios/first-sync.sh`, `test/vm/tests/lib_test.sh`, `test/vm/tests/void_lib_test.sh`
+- Create: `test/vm/lib.sh`, `test/vm/run.sh`, `test/vm/shell.sh`, `test/vm/void/lib.sh`, `test/vm/void/scenarios/first-use.sh`, `test/vm/tests/lib_test.sh`, `test/vm/tests/void_lib_test.sh`
 
 **Interfaces:**
 - Consumes: `hash.sh`, the image layout from Task 2.
@@ -204,7 +200,9 @@ Expected: `$VM_OUT/void-<hash>/` with the six files; `manifest` shows a `6.18.*`
   - `void_install_local <pkg>` runs `xbps-install -y -i -R /opt/limen-test/repo <pkg>`; `void_remove <pkg>` runs `xbps-remove -y <pkg>`; both through `vm_ok`.
   - `void_block <begin> <end>` prints the guest limine.conf's lines from `<begin>` to `<end>` inclusive.
   - `void_expected_block <version> [<older>...]` prints, without a VM, the kernels block limen writes for those kernels with title `Void Linux`, macro `CMDLINE` and an initramfs for each.
+  - `void_setup` runs `vm_ok "limen init"`, then `void_install_hook`: limen set up as the README tells a new user.
   - `void_strip_block` (stdin → stdout, no VM) prints its input without the lines from `# BEGIN limen kernels` to `# END limen kernels` inclusive.
+  - `void_after_init <cmdline>` (stdin → stdout, no VM) inserts `${CMDLINE}=<cmdline>`, `# BEGIN limen kernels`, `# END limen kernels` and an empty line before the first line starting with `/`: what `limen init` does to this image's limine.conf.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -246,6 +244,8 @@ EOF
 )" "$(void_expected_block 6.18.67_1 6.12.121_1)" "expected block with an older kernel"
 conf=$'timeout: 3\n\n# BEGIN limen kernels\n/X\n# END limen kernels\n\n/Void Linux (hand-written)\n    protocol: linux'
 t_eq $'timeout: 3\n\n\n/Void Linux (hand-written)\n    protocol: linux' "$(void_strip_block <<<"$conf")" "strip_block keeps everything outside the block"
+plain=$'timeout: 3\n\n/Void Linux (hand-written)\n    protocol: linux'
+t_eq $'timeout: 3\n\n${CMDLINE}=root=x rw\n# BEGIN limen kernels\n# END limen kernels\n\n/Void Linux (hand-written)\n    protocol: linux' "$(void_after_init 'root=x rw' <<<"$plain")" "after_init inserts above the first entry"
 t_done
 ```
 
@@ -255,17 +255,27 @@ Run: `test/vm/selftest.sh`. Expected: `selftest: failed` (lib.sh and void/lib.sh
 
 - [ ] **Step 3: Implement `lib.sh`, `run.sh`, `shell.sh` and `void/lib.sh`**
 
-- [ ] **Step 4: Write `scenarios/first-sync.sh`**
+- [ ] **Step 4: Write `scenarios/first-use.sh`**
 
-`V=$(void_kernel_version linux6.18)`, `conf=/boot/EFI/limine/limine.conf`. In order:
-1. `before=$(vm_ok "cat $conf")`; `vm_run "limen sync --dry-run"`: status 0; the block cut from the stdout after the line `limen: /boot/EFI/limine/limine.conf would change to:` (from `# BEGIN limen kernels` to `# END limen kernels`) equals `void_expected_block "$V"`; the file still equals `$before` and `$conf.old` does not exist.
-2. `vm_ok "limen sync"`: last line `limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old`; `$conf.old` equals `$before`; `void_block '# BEGIN limen kernels' '# END limen kernels'` equals `void_expected_block "$V"`; the new file through `void_strip_block` equals `$before` through `void_strip_block`.
-3. `vm_ok "limen sync"`: last line `limen: /boot/EFI/limine/limine.conf unchanged`.
+`V=$(void_kernel_version linux6.18)`, `conf=/boot/EFI/limine/limine.conf`, `C` = the guest's `/proc/cmdline` with runs of whitespace collapsed to single spaces and no trailing space (Limine adds no `BOOT_IMAGE=` or `initrd=`); `assert_contains "$C" "root=UUID=" "the boot passed a root"`. In order:
+1. `before=$(vm_ok "cat $conf")`; `vm_run "limen sync --dry-run"`: status 1; `VM_STDERR` equals these five lines, and the file still equals `$before`:
+   ```
+   limen: /boot/EFI/limine/limine.conf has no limen kernels block, nothing was changed
+   Run 'limen init' to add it, or add these lines before the first entry:
+   ${CMDLINE}=<C>
+   # BEGIN limen kernels
+   # END limen kernels
+   ```
+2. `vm_ok "limen init --dry-run"`; the file still equals `$before` and `$conf.old` does not exist.
+3. `vm_ok "limen init"` prints exactly `limen: added the ${CMDLINE}= line and the limen kernels block to /boot/EFI/limine/limine.conf, previous version in limine.conf.old` and `limen: next, run 'limen sync --dry-run' to see the entries, then 'limen sync'`; `after=$(vm_ok "cat $conf")` equals `void_after_init "$C" <<<"$before"`; `$conf.old` equals `$before`.
+4. `vm_ok "limen sync"`: last line `limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old`; `$conf.old` equals `$after`; `void_block '# BEGIN limen kernels' '# END limen kernels'` equals `void_expected_block "$V"`; the new file through `void_strip_block` equals `$after` through `void_strip_block`.
+5. `vm_ok "limen sync"`: last line `limen: /boot/EFI/limine/limine.conf unchanged`.
+6. `vm_ok "limen init"` prints `limen: /boot/EFI/limine/limine.conf is already set up, nothing was changed`.
 
 - [ ] **Step 5: Run the self-test, then the scenario**
 
 Run: `test/vm/selftest.sh`. Expected: `selftest: ok`.
-Run (needs the image from Task 2 Step 7, as the normal user): `test/vm/run.sh void first-sync`. Expected: `PASS first-sync`, no run dir left under `$VM_OUT/runs/`, no `qemu-system-x86_64` process left.
+Run (needs the image from Task 2 Step 7, as the normal user): `test/vm/run.sh void first-use`. Expected: `PASS first-use`, no run dir left under `$VM_OUT/runs/`, no `qemu-system-x86_64` process left.
 
 - [ ] **Step 6: Check failure handling**
 
@@ -274,8 +284,8 @@ Create a throwaway `test/vm/void/scenarios/zz-fail.sh` containing `fail "deliber
 - [ ] **Step 7: Commit**
 
 ```bash
-git add test/vm/lib.sh test/vm/run.sh test/vm/shell.sh test/vm/void/lib.sh test/vm/void/scenarios/first-sync.sh test/vm/tests/lib_test.sh test/vm/tests/void_lib_test.sh
-git commit -m "test: boot the VM image and run the first-sync scenario"
+git add test/vm/lib.sh test/vm/run.sh test/vm/shell.sh test/vm/void/lib.sh test/vm/void/scenarios/first-use.sh test/vm/tests/lib_test.sh test/vm/tests/void_lib_test.sh
+git commit -m "test: boot the VM image and run the first-use scenario"
 ```
 
 ---
@@ -288,7 +298,7 @@ git commit -m "test: boot the VM image and run the first-sync scenario"
 **Interfaces:**
 - Consumes: everything `lib.sh` and `void/lib.sh` produce (Task 3).
 
-Each scenario starts from the pristine image and calls `void_install_hook` first. `V=$(void_kernel_version linux6.18)`; conf = `/boot/EFI/limine/limine.conf`.
+Each scenario starts from the pristine image and calls `void_setup` first. `V=$(void_kernel_version linux6.18)`; conf = `/boot/EFI/limine/limine.conf`.
 
 - [ ] **Step 1: `kernel-hook.sh`**
 
@@ -310,7 +320,7 @@ If xbps refuses the unsigned local repository, sign it in Task 2 with a throwawa
 
 - [ ] **Step 5: Run all scenarios**
 
-Run: `test/vm/run.sh void`. Expected: `PASS` for `esp-permissions`, `kernel-hook`, `first-sync`, `kernel-install-remove`, `lock`; exit 0.
+Run: `test/vm/run.sh void`. Expected: `PASS` for `esp-permissions`, `first-use`, `kernel-hook`, `kernel-install-remove`, `lock`; exit 0.
 
 - [ ] **Step 6: Commit**
 

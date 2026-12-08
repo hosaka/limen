@@ -1,0 +1,258 @@
+#!/bin/bash
+set -euo pipefail
+
+# Bump to rebuild the image with newer packages: the recipe hash covers this file.
+revision=1
+
+die() {
+  echo "build.sh: $*" >&2
+  exit 1
+}
+
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+
+recipe=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$recipe/../../.." && pwd)
+# xbps takes relative -C and -c paths as relative to the image root
+out=$(realpath -m "${VM_OUT:-$repo/out/vm}")
+hash=$("$recipe/../hash.sh" void)
+image=$out/void-$hash
+work=$image.tmp
+mnt=$work/mnt
+conf=$work/xbps.d
+cache=$work/cache
+local_repo=$mnt/opt/limen-test/repo
+ovmf=${OVMF_DIR:-/usr/share/edk2/x64}
+mirror=${XBPS_MIRROR_URL:-https://repo-default.voidlinux.org}
+btrfs_options=rw,noatime,compress=zstd:3,space_cache=v2
+
+if [ -f "$image/manifest" ]; then
+  echo "build.sh: $image is already built"
+  exit 0
+fi
+
+for tool in sfdisk losetup blkid mountpoint mkfs.vfat mkfs.btrfs btrfs xbps-install xbps-query xbps-rindex \
+  ssh-keygen qemu-system-x86_64 qemu-img; do
+  command -v "$tool" >/dev/null || die "$tool is required"
+done
+[ -w /dev/kvm ] || die "/dev/kvm is not writable"
+for firmware in OVMF_CODE.4m.fd OVMF_VARS.4m.fd; do
+  [ -f "$ovmf/$firmware" ] || die "no $firmware in $ovmf, install edk2-ovmf or set OVMF_DIR"
+done
+if mountpoint -q "$mnt"; then
+  die "$mnt is still mounted by an earlier build, unmount it first"
+fi
+
+export XBPS_ARCH=x86_64
+loop=
+made_nodes=()
+current_step=
+
+step() {
+  current_step=$1
+  echo "build.sh: $1"
+}
+
+cleanup() {
+  local status=$?
+  set +e
+  if [ -n "$loop" ]; then
+    if mountpoint -q "$mnt"; then
+      umount -R "$mnt" || echo "build.sh: could not unmount $mnt, unmount it before the next build" >&2
+    fi
+    losetup -d "$loop"
+    rm -f "${made_nodes[@]}"
+  fi
+  if [ "$status" -ne 0 ]; then
+    echo "build.sh: failed while $current_step, kept $work" >&2
+    exit 1
+  fi
+}
+
+# Containers have no udev: the partition nodes may never appear, but sysfs has their numbers. A node that
+# exists must match them, as loop partitions share their major number with NVMe partitions.
+attach() {
+  loop=$(losetup --find --show --partscan "$work/disk.raw")
+  local name=${loop#/dev/} n dev
+  for n in 1 2; do
+    for _ in {1..50}; do
+      [ -b "${loop}p$n" ] && break
+      sleep 0.1
+    done
+    dev=$(cat "/sys/block/$name/${name}p$n/dev") || die "$loop has no partition $n"
+    if [ ! -e "${loop}p$n" ]; then
+      mknod "${loop}p$n" b "${dev%:*}" "${dev#*:}"
+      made_nodes+=("${loop}p$n")
+    fi
+    [ "$(stat -c %Hr:%Lr "${loop}p$n")" = "$dev" ] || die "${loop}p$n is not partition $n of $loop"
+  done
+}
+
+detach() {
+  umount -R "$mnt"
+  losetup -d "$loop"
+  rm -f "${made_nodes[@]}"
+  made_nodes=()
+  loop=
+}
+
+mount_image() {
+  mount -t btrfs -o "$btrfs_options,subvol=/@" "${loop}p2" "$mnt"
+  mkdir -p "$mnt/boot" "$mnt/home" "$mnt/.snapshots" "$mnt/var/log"
+  mount -t btrfs -o "$btrfs_options,subvol=/@home" "${loop}p2" "$mnt/home"
+  mount -t btrfs -o "$btrfs_options,subvol=/@snapshots" "${loop}p2" "$mnt/.snapshots"
+  mount -t btrfs -o "$btrfs_options,subvol=/@varlog" "${loop}p2" "$mnt/var/log"
+  mount -t vfat "${loop}p1" "$mnt/boot"
+}
+
+xbps_install() {
+  xbps-install -S -y -r "$mnt" -C "$conf" "$@"
+}
+
+step "building $image (recipe revision $revision)"
+rm -rf --one-file-system "$work"
+mkdir -p "$mnt"
+trap cleanup EXIT
+
+step "partitioning the disk"
+truncate -s 8G "$work/disk.raw"
+sfdisk --quiet "$work/disk.raw" <<'EOF'
+label: gpt
+size=1GiB, type=U
+type=L
+EOF
+attach
+mkfs.vfat -F 32 -n ESP "${loop}p1"
+mkfs.btrfs -q -L void "${loop}p2"
+mount -t btrfs "${loop}p2" "$mnt"
+for subvolume in @ @home @snapshots @varlog; do
+  btrfs subvolume create "$mnt/$subvolume"
+done
+umount "$mnt"
+mount_image
+root_uuid=$(blkid -p -s UUID -o value "${loop}p2")
+esp_uuid=$(blkid -p -s UUID -o value "${loop}p1")
+
+step "configuring xbps"
+mkdir -p "$conf" "$mnt/etc/xbps.d" "$mnt/var/db/xbps/keys"
+# Named like the file of the xbps package, so that it replaces the official repository once xbps is in the image
+echo "repository=${mirror%/}/current" >"$conf/00-repository-main.conf"
+cp "$recipe/fixtures/xbps.conf" "$conf/10-limen-image.conf"
+cp "$recipe/fixtures/xbps.conf" "$mnt/etc/xbps.d/10-limen-image.conf"
+cp /var/db/xbps/keys/* "$mnt/var/db/xbps/keys/"
+
+step "installing the base system"
+xbps_install -c "$cache" base-system limine dracut btrfs-progs efibootmgr openssh util-linux
+
+step "preparing the boot files"
+# cp, not install: the ESP is FAT, which refuses chmod
+mkdir -p "$mnt/boot/EFI/limine"
+cp "$mnt/usr/share/limine/BOOTX64.EFI" "$mnt/boot/EFI/limine/"
+# Host-only detection in the chroot would see the build host's devices; the first boot switches to host-only.
+mkdir -p "$mnt/etc/dracut.conf.d"
+cat >"$mnt/etc/dracut.conf.d/10-limen-vm.conf" <<'EOF'
+hostonly="no"
+drivers="virtio_blk virtio_pci btrfs vfat"
+EOF
+cat >"$mnt/etc/fstab" <<EOF
+UUID=$root_uuid / btrfs $btrfs_options,subvol=/@ 0 0
+UUID=$root_uuid /home btrfs $btrfs_options,subvol=/@home 0 0
+UUID=$root_uuid /.snapshots btrfs $btrfs_options,subvol=/@snapshots 0 0
+UUID=$root_uuid /var/log btrfs $btrfs_options,subvol=/@varlog 0 0
+UUID=$esp_uuid /boot vfat defaults 0 2
+EOF
+echo limen-vm >"$mnt/etc/hostname"
+
+step "installing the kernel"
+for fs in dev proc sys; do
+  mkdir -p "$mnt/$fs"
+  mount --rbind "/$fs" "$mnt/$fs"
+  mount --make-rslave "$mnt/$fs"
+done
+xbps_install -c "$cache" linux6.18
+mapfile -t kernels < <(find "$mnt/boot" -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n')
+[ "${#kernels[@]}" -eq 1 ] || die "expected one vmlinuz-* in /boot of the image, found ${#kernels[@]}"
+kernel=${kernels[0]#vmlinuz-}
+[ -f "$mnt/boot/initramfs-$kernel.img" ] || die "dracut wrote no /boot/initramfs-$kernel.img"
+sed -e "s/@ROOT_UUID@/$root_uuid/g" -e "s/@KERNEL@/$kernel/g" "$recipe/fixtures/limine.conf.in" \
+  >"$mnt/boot/EFI/limine/limine.conf"
+
+step "building the local repository"
+mkdir -p "$local_repo"
+xbps_install -c "$local_repo" --download-only linux6.12
+xbps-rindex -a "$local_repo"/*.xbps
+second_kernel=$(xbps-query -i --repository="$local_repo" -p pkgver linux6.12) || true
+[ -n "$second_kernel" ] || die "linux6.12 is not in the local repository $local_repo"
+second_kernel=${second_kernel#linux6.12-}
+
+step "setting up access"
+chroot "$mnt" useradd -m -u 1000 -U tester
+# * rather than !: sshd takes ! for a locked account and refuses even a key
+chroot "$mnt" usermod -p '*' root
+chroot "$mnt" usermod -p '*' tester
+ssh-keygen -q -t ed25519 -N '' -C limen-vm -f "$work/id_ed25519"
+install -d -m 700 "$mnt/root/.ssh" "$mnt/home/tester/.ssh"
+install -m 600 "$work/id_ed25519.pub" "$mnt/root/.ssh/authorized_keys"
+install -m 600 "$work/id_ed25519.pub" "$mnt/home/tester/.ssh/authorized_keys"
+chroot "$mnt" chown -R tester:tester /home/tester/.ssh
+chroot "$mnt" ssh-keygen -A
+read -r key_type key _ <"$mnt/etc/ssh/ssh_host_ed25519_key.pub"
+echo "limen-vm $key_type $key" >"$work/known_hosts"
+for service in sshd dhcpcd; do
+  [ -d "$mnt/etc/sv/$service" ] || die "the image has no service $service"
+  ln -s "/etc/sv/$service" "$mnt/etc/runit/runsvdir/default/"
+done
+
+step "booting the image once"
+install -D -m 755 "$recipe/firstboot/run" "$mnt/etc/sv/limen-firstboot/run"
+ln -s /etc/sv/limen-firstboot "$mnt/etc/runit/runsvdir/default/"
+cp "$mnt/boot/vmlinuz-$kernel" "$work/vmlinuz"
+cp "$mnt/boot/initramfs-$kernel.img" "$work/initramfs.img"
+detach
+cp "$ovmf/OVMF_VARS.4m.fd" "$work/ovmf-vars.fd"
+qemu_status=0
+timeout 900 qemu-system-x86_64 \
+  -machine q35 -accel kvm -cpu host -smp 2 -m 2048 \
+  -drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE.4m.fd" \
+  -drive "if=pflash,format=raw,file=$work/ovmf-vars.fd" \
+  -drive "if=virtio,format=raw,file=$work/disk.raw" \
+  -kernel "$work/vmlinuz" -initrd "$work/initramfs.img" \
+  -append "root=UUID=$root_uuid rootflags=subvol=@ rw console=ttyS0,115200" \
+  -nic none -display none -no-reboot \
+  -serial "file:$work/firstboot.log" || qemu_status=$?
+[ "$qemu_status" -ne 124 ] || die "the first boot did not power off within 900 seconds, see $work/firstboot.log"
+[ "$qemu_status" -eq 0 ] || die "QEMU failed during the first boot (exit $qemu_status), see $work/firstboot.log"
+grep -q 'limen-firstboot: done' "$work/firstboot.log" ||
+  die "the first boot did not finish, see $work/firstboot.log"
+
+step "removing the first-boot service"
+attach
+mount_image
+rm "$mnt/etc/runit/runsvdir/default/limen-firstboot"
+rm -r "$mnt/etc/sv/limen-firstboot"
+kernel=$(xbps-query -r "$mnt" -p pkgver linux6.18)
+kernel=${kernel#linux6.18-}
+limine=$(xbps-query -r "$mnt" -p pkgver limine)
+initramfs_bytes=$(stat -c %s "$mnt/boot/initramfs-$kernel.img")
+detach
+
+step "compressing the disk"
+qemu-img convert -c -O qcow2 "$work/disk.raw" "$work/disk.qcow2"
+rm "$work/disk.raw"
+rmdir "$mnt"
+rm -r "$conf" "$cache"
+rm "$work/vmlinuz" "$work/initramfs.img" "$work/firstboot.log"
+edk2=$(xbps-query -p pkgver edk2-ovmf 2>/dev/null) || true
+cat >"$work/manifest" <<EOF
+image=void
+recipe=$hash
+built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+kernel=$kernel
+second_kernel=$second_kernel
+limine=$limine
+edk2=${edk2:-unknown}
+initramfs_bytes=$initramfs_bytes
+EOF
+rm -rf --one-file-system "$image"
+mv -T "$work" "$image"
+echo "build.sh: built $image"

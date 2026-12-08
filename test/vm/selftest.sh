@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 
 failed=0
 
-mapfile -t scripts < <(find test/vm -name '*.sh' | sort)
+mapfile -t scripts < <(find test/vm -name '*.sh' -o -path '*/firstboot/run' | sort)
 shellcheck -x "${scripts[@]}" dist/void/kernel.d/post-install/60-limen || failed=1
 shfmt -i 2 -ci -d test/vm || failed=1
 

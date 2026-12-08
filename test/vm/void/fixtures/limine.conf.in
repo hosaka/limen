@@ -1,0 +1,8 @@
+timeout: 3
+serial: yes
+
+/Void Linux (hand-written)
+    protocol: linux
+    path: boot():/vmlinuz-@KERNEL@
+    module_path: boot():/initramfs-@KERNEL@.img
+    cmdline: root=UUID=@ROOT_UUID@ rootflags=subvol=/@ rw loglevel=4 console=ttyS0,115200

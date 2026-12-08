@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+exec >/dev/console 2>&1
+
+done_marker=/var/lib/limen-firstboot.done
+if [ -e "$done_marker" ]; then
+  exit 0
+fi
+
+# runsv restarts a run script that exits. After a failure, wait for the shutdown instead, so that nothing runs
+# twice and the build fails on the missing done line.
+trap 'echo "limen-firstboot: failed: $BASH_COMMAND"; poweroff; exec sleep infinity' ERR
+
+efibootmgr --create --disk /dev/vda --part 1 --label "Void Linux" --loader '\EFI\limine\BOOTX64.EFI'
+echo 'hostonly="yes"' >/etc/dracut.conf.d/10-limen-vm.conf
+xbps-reconfigure -f linux6.18
+touch "$done_marker"
+echo "limen-firstboot: done"
+sync
+poweroff

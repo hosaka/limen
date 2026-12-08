@@ -8,7 +8,6 @@ pub const snapshots_begin = "# BEGIN limen snapshots";
 pub const snapshots_end = "# END limen snapshots";
 pub const block_header = "# written by limen, edits are overwritten";
 
-const old_begin = "# BEGIN 60-limine";
 const line_trailer = " \t\r";
 
 pub const Span = struct { start: usize, end: usize };
@@ -18,7 +17,6 @@ pub const Problem = union(enum) {
     duplicate_line: []const u8,
     end_before_begin: []const u8,
     blocks_overlap,
-    old_markers,
     missing_macro,
     duplicate_macro,
 };
@@ -80,7 +78,6 @@ pub fn parse(text: []const u8, macro_name: []const u8) ParseResult {
     var k_end: Marker = .{ .text = kernels_end };
     var s_begin: Marker = .{ .text = snapshots_begin };
     var s_end: Marker = .{ .text = snapshots_end };
-    var has_old_markers = false;
 
     var lines: LineIterator = .{ .text = text };
     while (lines.next()) |line| {
@@ -92,10 +89,8 @@ pub fn parse(text: []const u8, macro_name: []const u8) ParseResult {
             }
             marker.count += 1;
         }
-        if (isMarkerLine(line, old_begin)) has_old_markers = true;
     }
 
-    if (k_begin.count == 0 and k_end.count == 0 and has_old_markers) return .{ .problem = .old_markers };
     if (firstMarkerProblem(k_begin, k_end)) |problem| return .{ .problem = problem };
 
     const kernels = spanOf(k_begin, k_end);
@@ -131,10 +126,6 @@ pub fn describe(w: *std.Io.Writer, problem: Problem, macro_name: []const u8, con
         .duplicate_line => |marker| try w.print("the '{s}' line appears more than once in {s}", .{ marker, conf_display }),
         .end_before_begin => |marker| try w.print("the '{s}' line comes before its BEGIN line in {s}", .{ marker, conf_display }),
         .blocks_overlap => try w.print("the limen kernels and limen snapshots blocks overlap in {s}", .{conf_display}),
-        .old_markers => try w.print(
-            "{s} still has the 60-limine markers: rename '# BEGIN 60-limine' to '{s}' and '# END 60-limine' to '{s}'",
-            .{ conf_display, kernels_begin, kernels_end },
-        ),
         .missing_macro => try w.print(
             "the ${{{s}}}= line is missing from {s}; limine expands an undefined macro to nothing, so the entries would boot without root=",
             .{ macro_name, conf_display },
@@ -224,13 +215,8 @@ test "problems" {
     try expectProblem(.{ .end_before_begin = kernels_end }, m ++ "# END limen kernels\n# BEGIN limen kernels\n");
     try expectProblem(.blocks_overlap, m ++ "# BEGIN limen kernels\n# BEGIN limen snapshots\n# END limen kernels\n# END limen snapshots\n");
     try expectProblem(.{ .missing_line = snapshots_end }, m ++ "# BEGIN limen kernels\n# END limen kernels\n# BEGIN limen snapshots\n");
-    try expectProblem(.old_markers, m ++ "# BEGIN 60-limine\n# END 60-limine\n");
     try expectProblem(.missing_macro, "# BEGIN limen kernels\n${CMDLINE}=x\n# END limen kernels\n");
     try expectProblem(.duplicate_macro, m ++ m ++ "# BEGIN limen kernels\n# END limen kernels\n");
-}
-
-test "old markers win over the missing macro" {
-    try expectProblem(.old_markers, "# BEGIN 60-limine\n# END 60-limine\n");
 }
 
 test "describe" {
@@ -239,7 +225,6 @@ test "describe" {
     try expectDescribed("the '# BEGIN limen kernels' line appears more than once in /boot/EFI/limine/limine.conf", .{ .duplicate_line = kernels_begin }, path);
     try expectDescribed("the '# END limen kernels' line comes before its BEGIN line in /boot/EFI/limine/limine.conf", .{ .end_before_begin = kernels_end }, path);
     try expectDescribed("the limen kernels and limen snapshots blocks overlap in /boot/EFI/limine/limine.conf", .blocks_overlap, path);
-    try expectDescribed("/boot/EFI/limine/limine.conf still has the 60-limine markers: rename '# BEGIN 60-limine' to '# BEGIN limen kernels' and '# END 60-limine' to '# END limen kernels'", .old_markers, path);
     try expectDescribed("the ${CMDLINE}= line is missing from /boot/EFI/limine/limine.conf; limine expands an undefined macro to nothing, so the entries would boot without root=", .missing_macro, path);
     try expectDescribed("the ${CMDLINE}= line appears more than once in /boot/EFI/limine/limine.conf", .duplicate_macro, path);
 }

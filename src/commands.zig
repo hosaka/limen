@@ -267,11 +267,11 @@ fn printDefaultKernel(ctx: *const Context, plan: plan_mod.Plan) void {
     ctx.out.writeAll("\n") catch {};
 }
 
-const migrated_conf_old =
-    "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n\n# BEGIN limen kernels\n# written by /etc/kernel.d/post-install/60-limine, edits are overwritten\n" ++
+const stale_conf =
+    "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n\n# BEGIN limen kernels\n# written by limen, edits are overwritten\n" ++
     "/Old Title\n    comment: kernel 6.18.67_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.67_1\n" ++
     "    module_path: boot():/initramfs-6.18.67_1.img\n    cmdline: ${CMDLINE}\n# END limen kernels\n\n/Windows\n    protocol: efi\n";
-const migrated_conf_new =
+const synced_conf =
     "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n\n# BEGIN limen kernels\n# written by limen, edits are overwritten\n" ++
     "/Linux\n    comment: kernel 6.18.67_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.67_1\n" ++
     "    module_path: boot():/initramfs-6.18.67_1.img\n    cmdline: ${CMDLINE}\n# END limen kernels\n\n/Windows\n    protocol: efi\n";
@@ -286,7 +286,7 @@ fn populate(dir: Dir, with_run: bool, with_log: bool) !void {
     try writeFile(dir, "boot/vmlinuz-6.18.67_1", "k");
     try writeFile(dir, "boot/initramfs-6.18.67_1.img", "i");
     try writeFile(dir, "usr/lib/modules/6.18.67_1/modules.builtin", "");
-    try writeFile(dir, conf_path, migrated_conf_old);
+    try writeFile(dir, conf_path, stale_conf);
     if (with_run) try dir.createDirPath(testing.io, "run");
     if (with_log) try dir.createDirPath(testing.io, "var/log");
 }
@@ -462,12 +462,12 @@ test "dry-run changes nothing and prints the new limine.conf" {
     const result = try runSync(arena, tmp.dir, .interactive, true, .fromSeconds(1));
     try testing.expectEqual(Exit.ok, result.exit);
     try testing.expectEqualStrings(
-        "limen: kernel 6.18.67_1 is the default, no older kernels\nlimen: /boot/EFI/limine/limine.conf would change to:\n" ++ migrated_conf_new,
+        "limen: kernel 6.18.67_1 is the default, no older kernels\nlimen: /boot/EFI/limine/limine.conf would change to:\n" ++ synced_conf,
         result.out,
     );
     try testing.expectEqualStrings("", result.err);
     var buf: [1024]u8 = undefined;
-    try testing.expectEqualStrings(migrated_conf_old, try tmp.dir.readFile(testing.io, conf_path, &buf));
+    try testing.expectEqualStrings(stale_conf, try tmp.dir.readFile(testing.io, conf_path, &buf));
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, conf_path ++ ".old", .{}));
 }
 

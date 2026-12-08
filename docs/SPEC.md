@@ -179,7 +179,7 @@ can be derived (UUIDs, subvolume names, paths) so the tool also works on other s
   v1.0.0", 2026-02-07, kernel 6.12.68_1), both made by hand by uid 1000 through snapperd, with cleanup
   algorithm `timeline`. `/usr/lib/snapper/plugins/` does not exist yet. The planned setup is in
   [appendix 17.6](#176-snapper-setup-on-the-target-system).
-- **Current limine.conf** (before migration):
+- **Current limine.conf** (written by 60-limine):
 
   ```
   timeout: 3
@@ -203,7 +203,7 @@ can be derived (UUIDs, subvolume names, paths) so the tool also works on other s
 
 - **System config** is managed with chezmoi from `~/.local/share/chezmoi/system/` (applied as root with an
   `sdot` alias). limen's shipped hook files will be installed from there (see
-  [section 9.4](#94-installation-and-migration)).
+  [section 9.4](#94-installation)).
 
 ## 4. Toolchain: Zig 0.17
 
@@ -255,7 +255,7 @@ binary must build static by default (`zig build` for the native Linux target wit
   overflow checks; size and speed don't matter here).
 - `zig build test` runs all unit and golden tests.
 - `zig build install --prefix /usr/local` installs the binary to `/usr/local/bin/limen`. The files in `dist/`
-  are installed separately (see [section 9.4](#94-installation-and-migration)).
+  are installed separately (see [section 9.4](#94-installation)).
 
 ## 5. Architecture
 
@@ -360,7 +360,7 @@ to choose one yet. When a second variant arrives, add a config key (or detection
 the core.
 
 Integration files in `dist/` are grouped the same way: by distribution or tool, never mixed (see
-[section 9.4](#94-installation-and-migration)).
+[section 9.4](#94-installation)).
 
 ## 6. limine.conf handling
 
@@ -540,7 +540,7 @@ If a record for N already exists, capture does nothing unless `--force` is given
 snapshot with today's initramfs is a deliberate act).
 
 The initramfs comes from the ESP, not from the snapshot, so it must contain the overlay module: limen ships a
-dracut snippet that adds it (`dist/dracut/limen.conf`, see [section 9.4](#94-installation-and-migration)).
+dracut snippet that adds it (`dist/dracut/limen.conf`, see [section 9.4](#94-installation)).
 
 ### 8.5 Space guard and pruning
 
@@ -709,7 +709,7 @@ line to `/var/log/limen.log` (timestamp, command, outcome, e.g. "captured 4 (ker
 "dropped 1, 2", "limine.conf unchanged"). Warnings and errors also go to stderr. `/var/log` is its own
 subvolume here, so the log also survives a snapshot boot.
 
-### 9.4 Installation and migration
+### 9.4 Installation
 
 `dist/` holds every non-binary file, grouped by distribution or tool:
 
@@ -726,23 +726,11 @@ dist/limen.conf                                → /etc/limen.conf (all keys com
 command line.
 
 limen's build does not install into `/etc` or `/usr/lib`. On the target machine these files will be deployed
-by the user's chezmoi `system/` tree, which already holds the `60-limine` hook and an equivalent
-`etc/dracut.conf.d/overlayfs.conf` (added 2026-12-08). An xbps-src template is [Later](#15-later).
+by the user's chezmoi `system/` tree, which already holds an equivalent `etc/dracut.conf.d/overlayfs.conf`
+(added 2026-12-08). An xbps-src template is [Later](#15-later).
 
-Migration from `60-limine` (M1):
-
-1. Install the binary.
-2. In limine.conf, rename `# BEGIN 60-limine` / `# END 60-limine` to `# BEGIN limen kernels` /
-   `# END limen kernels`, and (M2) add an empty `# BEGIN limen snapshots` / `# END limen snapshots` pair
-   below it. Rename the macro from `VOID_CMDLINE` to `CMDLINE` in the same edit, **every occurrence**, the
-   definition line and the entries that use it: renaming only the definition would leave entries that expand
-   an undefined macro to nothing and boot without `root=`. limen does not migrate markers or the macro
-   itself; when it finds the old markers and none of its own, the error message names the exact lines to
-   change.
-3. Run `limen sync --dry-run` and compare it with the current kernels block.
-4. Replace the chezmoi `60-limine` files with limen's `60-limen` hook, gated in `system/.chezmoiignore` on
-   `lookPath "limen"` instead of `lookPath "limine"`.
-5. `doas xbps-reconfigure -f linux6.18` and check that the hook ran and limine.conf is right.
+limen does not migrate from other tools: it expects a limine.conf the user maintains by hand and adds its
+marker lines and macro to.
 
 ## 10. Command line interface
 
@@ -830,8 +818,8 @@ line, surrounding whitespace is trimmed, an unknown key is an error (exit 2), so
 # snapshot_cmdline_append =           # extra parameters for snapshot entries, after the overlay ones
 ```
 
-No default names a distribution. The target system renames its macro to `CMDLINE` during the migration
-([section 9.4](#94-installation-and-migration)), so its `/etc/limen.conf` only needs `skip_types = post`.
+No default names a distribution. The target system names its macro `CMDLINE`, so its `/etc/limen.conf` only
+needs `skip_types = post`.
 
 ## 12. Safety invariants, errors and locking
 
@@ -882,7 +870,7 @@ enough to accept for now.
   fields, `pre`/`post`), record round-trips and rejection of malformed records, config parsing, reserve and
   pruning arithmetic.
 - **Golden tests** in `testdata/`: an input limine.conf plus a state description produce an expected
-  limine.conf. Cases: the current target config migrated to limen markers; one and several kernels; no
+  limine.conf. Cases: a stale kernels block next to hand-written entries; one and several kernels; no
   snapshots; several snapshots; pruning by `max_entries`; pruning by reserve; missing markers; duplicate
   markers; missing macro; content outside the blocks containing things that look like markers or entries.
   Golden files make rendering changes visible in review.
@@ -893,13 +881,13 @@ enough to accept for now.
 - **Hash compatibility:** a test that hashes a fixture file and compares against the digest from `b2sum`
   (recorded in the test).
 - **VM tests** in QEMU with UEFI (OVMF) and KVM. Each milestone's acceptance runs here, so experiments and
-  reboots never happen on the target machine, which only gets the final migration. limen maintains its own
+  reboots never happen on the target machine, which switches to limen only after the acceptance passes. limen maintains its own
   disk images, one per distribution or configuration variant; the first is Void, laid out like the target
   system (FAT ESP at `/boot`, flat btrfs subvolumes, limine), with a second kernel package in a local
   repository inside the image so kernel installs and removals work offline. Images are built on the
   privileged CI runner (loop devices) only when their recipe changes; each test run boots one through a
   throwaway overlay and needs only QEMU. CI runs on a self-hosted Forgejo runner with nested virtualization.
-  The harness gets its own plan after M1's code.
+  The harness is described in docs/superpowers/specs/2026-12-08-vm-test-harness-design.md.
 
 ## 14. Milestones
 
@@ -907,18 +895,19 @@ enough to accept for now.
 `std.process.Init`, argument parsing, `--help`/`--version`, config file parsing, `zig build test` running.
 Add the GPLv3 text as `LICENSE` and state `GPL-3.0-or-later` in the README.
 
-**M1: kernel entries (replace 60-limine).** `sync` with the kernels block only, the EFI binary update,
+**M1: kernel entries.** `sync` with the kernels block only, the EFI binary update,
 `list` (kernels and ESP part), `--dry-run`, locking, the log, the kernel layout seam with the `versioned`
 variant, `dist/void/kernel.d/`. Acceptance, in the Void test VM (section 13):
 
-- `limen sync --dry-run` on the migrated limine.conf produces the same entries as `60-limine` (only the
-  marker and comment lines and the macro name differ);
-- after the migration in section 9.4, `xbps-reconfigure -f` of the kernel package runs `60-limen` and leaves
-  a correct limine.conf; a second `limen sync` reports no change;
+- on a limine.conf with an empty kernels block and a hand-written entry, `limen sync --dry-run` shows the
+  entries of section 7 and changes nothing; `limen sync` writes them, keeps `limine.conf.old` and leaves
+  everything outside the block byte for byte;
+- with `60-limen` installed, `xbps-reconfigure -f` of the kernel package leaves a correct limine.conf; a second
+  `limen sync` reports no change;
 - installing the second kernel package adds the older kernels directory, removing it takes it away again;
 - the VM reboots into the default entry.
 
-Then the migration on the target machine.
+Then the target machine switches to limen.
 
 **M2: snapshot entries.** Mountinfo and info.xml readers, store, records, `capture`, `eliminate`, the snapshots
 block, pruning, the space guard, gc, snapshot mode, the snapper plugin, the initramfs seam with the `dracut`

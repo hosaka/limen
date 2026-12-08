@@ -6,10 +6,10 @@ run/
 var/log/
 --- config
 title = My Linux
-cmdline_macro = VOID_CMDLINE
+cmdline_macro = MY_CMDLINE
 --- limine.conf
 timeout: 3
-${VOID_CMDLINE}=root=UUID=abc rw
+${MY_CMDLINE}=root=UUID=abc rw
 
 # BEGIN limen kernels
 # written by limen, edits are overwritten
@@ -17,7 +17,7 @@ stale
 # END limen kernels
 --- expected
 timeout: 3
-${VOID_CMDLINE}=root=UUID=abc rw
+${MY_CMDLINE}=root=UUID=abc rw
 
 # BEGIN limen kernels
 # written by limen, edits are overwritten
@@ -26,5 +26,5 @@ ${VOID_CMDLINE}=root=UUID=abc rw
     protocol: linux
     path: boot():/vmlinuz-6.18.67_1
     module_path: boot():/initramfs-6.18.67_1.img
-    cmdline: ${VOID_CMDLINE}
+    cmdline: ${MY_CMDLINE}
 # END limen kernels

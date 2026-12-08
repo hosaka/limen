@@ -75,10 +75,19 @@ fn readBootedKernel(ctx: *const Context) ?[]const u8 {
     return if (trimmed.len == 0) null else trimmed;
 }
 
+fn printListReadFailure(ctx: *const Context, err: anyerror, failure: state.ReadFailure) void {
+    if (err == error.OutOfMemory) {
+        ctx.err.writeAll("limen: could not read the system state: out of memory\n") catch {};
+        return;
+    }
+    ctx.err.print("limen: could not read {s}: {s}\n", .{ failure.path, reason(failure.err) }) catch {};
+}
+
 pub fn list(ctx: *const Context) Exit {
     const io = ctx.io;
-    const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config) catch |err| {
-        ctx.err.print("limen: reading the system state failed: {s}\n", .{reason(err)}) catch {};
+    var read_failure: state.ReadFailure = undefined;
+    const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config, &read_failure) catch |err| {
+        printListReadFailure(ctx, err, read_failure);
         return .failure;
     } orelse {
         const esp_display = state.displayPath(ctx.arena, ctx.root_display, ctx.config.esp) catch ctx.config.esp;
@@ -88,12 +97,12 @@ pub fn list(ctx: *const Context) Exit {
     defer target.esp.close(io);
     defer if (target.conf) |conf| conf.dir.close(io);
 
-    const layout_input = state.readLayoutInput(io, ctx.arena, target) catch |err| {
-        ctx.err.print("limen: reading the system state failed: {s}\n", .{reason(err)}) catch {};
+    const layout_input = state.readLayoutInput(io, ctx.arena, target, &read_failure) catch |err| {
+        printListReadFailure(ctx, err, read_failure);
         return .failure;
     };
     const discovery = layout.discover(ctx.arena, layout_input) catch {
-        ctx.err.writeAll("limen: reading the system state failed: out of memory\n") catch {};
+        ctx.err.writeAll("limen: could not read the system state: out of memory\n") catch {};
         return .failure;
     };
     list_mod.render(ctx.out, .{
@@ -109,8 +118,13 @@ pub fn list(ctx: *const Context) Exit {
 
 pub fn sync(ctx: *const Context, mode: Mode) Exit {
     const io = ctx.io;
-    const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config) catch |err| {
-        ctx.err.print("limen: reading the system state failed: {s}, nothing was changed\n", .{reason(err)}) catch {};
+    var read_failure: state.ReadFailure = undefined;
+    const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config, &read_failure) catch |err| {
+        if (err == error.OutOfMemory) {
+            ctx.err.writeAll("limen: could not read the system state: out of memory, nothing was changed\n") catch {};
+        } else {
+            ctx.err.print("limen: could not read {s}: {s}, nothing was changed\n", .{ read_failure.path, reason(read_failure.err) }) catch {};
+        }
         return .failure;
     } orelse {
         if (mode == .hook) return .ok;
@@ -120,7 +134,7 @@ pub fn sync(ctx: *const Context, mode: Mode) Exit {
     };
     defer target.esp.close(io);
     const conf = target.conf orelse {
-        if (mode == .hook) return .ok;
+        if (mode == .hook and ctx.config.limine_conf == null) return .ok;
         printConfLookupFailure(ctx, target);
         return .failure;
     };
@@ -158,8 +172,11 @@ fn appendLog(ctx: *const Context, mode: Mode, outcome: []const u8) void {
 
 fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, outcome: *Outcome) Exit {
     const io = ctx.io;
-    const input = state.readSyncInput(io, ctx.arena, target, conf, ctx.config) catch |err|
-        return outcome.fail(ctx, "reading the system state failed: {s}, nothing was changed", .{reason(err)});
+    var read_failure: state.ReadFailure = undefined;
+    const input = state.readSyncInput(io, ctx.arena, target, conf, ctx.config, &read_failure) catch |err| {
+        if (err == error.OutOfMemory) return outcome.fail(ctx, "could not read the system state: out of memory, nothing was changed", .{});
+        return outcome.fail(ctx, "could not read {s}: {s}, nothing was changed", .{ read_failure.path, reason(read_failure.err) });
+    };
 
     for (input.discovery.skipped) |kernel| {
         ctx.err.print("limen: warning: skipped {s}/{s}: no modules for {s}\n", .{ target.esp_display, kernel.vmlinuz.name, kernel.version }) catch {};
@@ -206,16 +223,15 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, outco
     }
 
     var failure: execute_mod.Failure = undefined;
-    execute_mod.execute(io, ctx.arena, target, conf, plan, &failure) catch {
+    execute_mod.execute(io, ctx.arena, conf, plan, &failure) catch {
+        printUpdatedEfi(ctx, conf_dir_display, plan.efi_updates[0..failure.efi_written]);
         if (failure.conf_replaced) {
             return outcome.fail(ctx, "could not sync {s} after replacing it: {s}", .{ conf.display, reason(failure.err) });
         }
         return outcome.fail(ctx, "could not write {s}: {s}, {s} is unchanged", .{ failure.path, reason(failure.err), conf.display });
     };
 
-    for (plan.efi_updates) |binary| {
-        ctx.out.print("limen: updated {s}/{s} from the limine package\n", .{ conf_dir_display, binary.name }) catch {};
-    }
+    printUpdatedEfi(ctx, conf_dir_display, plan.efi_updates);
     printDefaultKernel(ctx, plan);
     const conf_state: []const u8 = if (plan.new_conf != null) "updated" else "unchanged";
     if (plan.new_conf != null) {
@@ -230,6 +246,12 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, outco
         conf_state,
     }) catch "";
     return .ok;
+}
+
+fn printUpdatedEfi(ctx: *const Context, conf_dir_display: []const u8, binaries: []const plan_mod.EfiBinary) void {
+    for (binaries) |binary| {
+        ctx.out.print("limen: updated {s}/{s} from the limine package\n", .{ conf_dir_display, binary.name }) catch {};
+    }
 }
 
 fn printDefaultKernel(ctx: *const Context, plan: plan_mod.Plan) void {
@@ -358,6 +380,75 @@ test "kernel-hook exits 0 silently without an ESP or limine.conf" {
         "limen: no limine.conf found in /boot (looked for EFI/limine/limine.conf, EFI/BOOT/limine.conf, limine/limine.conf, limine.conf)\n",
         no_conf.err,
     );
+}
+
+test "kernel-hook with a missing explicit limine_conf fails like sync" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{ .limine_conf = "EFI/limine/limne.conf" },
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    try testing.expectEqual(Exit.failure, sync(&ctx, .hook));
+    try testing.expectEqualStrings("limen: no limine.conf found in /boot (looked for EFI/limine/limne.conf)\n", err.written());
+}
+
+test "an unreadable limine.conf names the file and logs the outcome" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+    try tmp.dir.deleteFile(testing.io, conf_path);
+    try tmp.dir.createDirPath(testing.io, conf_path);
+
+    const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1));
+    try testing.expectEqual(Exit.failure, result.exit);
+    try testing.expectEqualStrings("limen: could not read /boot/EFI/limine/limine.conf: is a directory, nothing was changed\n", result.err);
+    var buf: [1024]u8 = undefined;
+    const logged = try tmp.dir.readFile(testing.io, "var/log/limen.log", &buf);
+    try testing.expect(std.mem.endsWith(u8, logged, "sync: error: could not read /boot/EFI/limine/limine.conf: is a directory, nothing was changed\n"));
+}
+
+test "list names the file it could not read" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+    try tmp.dir.deleteTree(testing.io, "boot");
+    try tmp.dir.symLink(testing.io, "boot", "boot", .{});
+
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    try testing.expectEqual(Exit.failure, list(&ctx));
+    try testing.expectEqualStrings("limen: could not read /boot: SymLinkLoop\n", err.written());
 }
 
 test "dry-run changes nothing and prints the new limine.conf" {

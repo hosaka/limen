@@ -8,6 +8,7 @@ pub fn reason(err: anyerror) []const u8 {
         error.ReadOnlyFileSystem => "read-only file system",
         error.StreamTooLong => "file too large",
         error.IsDir => "is a directory",
+        error.NotDir => "not a directory",
         error.OutOfMemory => "out of memory",
         else => @errorName(err),
     };
@@ -18,6 +19,10 @@ test "known errors read as sentences" {
     try std.testing.expectEqualStrings("permission denied", reason(error.AccessDenied));
     try std.testing.expectEqualStrings("permission denied", reason(error.PermissionDenied));
     try std.testing.expectEqualStrings("file too large", reason(error.StreamTooLong));
+}
+
+test "directory errors" {
+    try std.testing.expectEqualStrings("not a directory", reason(error.NotDir));
 }
 
 test "other errors fall back to the error name" {

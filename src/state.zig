@@ -18,6 +18,14 @@ const default_title = "Linux";
 pub const Conf = struct { dir: Dir, name: []const u8, display: []const u8 };
 pub const Target = struct { root: Dir, root_display: []const u8, esp: Dir, esp_display: []const u8, conf: ?Conf };
 
+pub const ReadFailure = struct { path: []const u8, err: anyerror };
+
+fn noteFailure(failure: *ReadFailure, arena: Allocator, parts: []const []const u8, err: anyerror) @TypeOf(err) {
+    failure.path = std.mem.concat(arena, u8, parts) catch parts[parts.len - 1];
+    failure.err = err;
+    return err;
+}
+
 pub fn displayPath(arena: Allocator, root_display: []const u8, path: []const u8) Allocator.Error![]const u8 {
     return std.mem.concat(arena, u8, &.{ root_display, path });
 }
@@ -34,17 +42,21 @@ fn openDirIfPresent(io: Io, dir: Dir, path: []const u8) !?Dir {
     };
 }
 
-pub fn openTarget(io: Io, arena: Allocator, root: Dir, root_display: []const u8, config: Config) !?Target {
-    const esp = try openDirIfPresent(io, root, relative(config.esp)) orelse return null;
-    errdefer esp.close(io);
+pub fn openTarget(io: Io, arena: Allocator, root: Dir, root_display: []const u8, config: Config, failure: *ReadFailure) !?Target {
     const esp_display = try displayPath(arena, root_display, config.esp);
+    const maybe_esp = openDirIfPresent(io, root, relative(config.esp)) catch |err|
+        return noteFailure(failure, arena, &.{esp_display}, err);
+    const esp = maybe_esp orelse return null;
+    errdefer esp.close(io);
 
-    const conf_path = try esp_files.findLimineConf(io, esp, config.limine_conf) orelse
+    const found = esp_files.findLimineConf(io, esp, config.limine_conf) catch |err|
+        return noteFailure(failure, arena, &.{esp_display}, err);
+    const conf_path = found orelse
         return .{ .root = root, .root_display = root_display, .esp = esp, .esp_display = esp_display, .conf = null };
-    const conf_dir_path = std.fs.path.dirname(conf_path) orelse ".";
-    const conf_dir = try esp.openDir(io, conf_dir_path, .{ .iterate = true });
     const esp_prefix = std.mem.trimEnd(u8, config.esp, "/");
     const display = try std.fmt.allocPrint(arena, "{s}{s}/{s}", .{ root_display, esp_prefix, conf_path });
+    const conf_dir = esp.openDir(io, std.fs.path.dirname(conf_path) orelse ".", .{ .iterate = true }) catch |err|
+        return noteFailure(failure, arena, &.{std.fs.path.dirname(display) orelse display}, err);
     return .{
         .root = root,
         .root_display = root_display,
@@ -54,41 +66,51 @@ pub fn openTarget(io: Io, arena: Allocator, root: Dir, root_display: []const u8,
     };
 }
 
-fn listModuleDirs(io: Io, arena: Allocator, root: Dir) ![]layout.ModuleDir {
-    const modules = try openDirIfPresent(io, root, layout.modules_dir) orelse return &.{};
+fn listModuleDirs(io: Io, arena: Allocator, root: Dir, root_display: []const u8, failure: *ReadFailure) ![]layout.ModuleDir {
+    const modules_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ root_display, layout.modules_dir });
+    const maybe_modules = openDirIfPresent(io, root, layout.modules_dir) catch |err|
+        return noteFailure(failure, arena, &.{modules_display}, err);
+    const modules = maybe_modules orelse return &.{};
     defer modules.close(io);
     var dirs: std.ArrayList(layout.ModuleDir) = .empty;
     var it = modules.iterate();
-    while (try it.next(io)) |entry| {
+    while (it.next(io) catch |err| return noteFailure(failure, arena, &.{modules_display}, err)) |entry| {
         if (entry.kind != .directory) continue;
         const marker = try std.fmt.allocPrint(arena, "{s}/modules.builtin", .{entry.name});
         const has_builtin = if (modules.access(io, marker, .{})) true else |err| switch (err) {
             error.FileNotFound => false,
-            else => return err,
+            else => return noteFailure(failure, arena, &.{ modules_display, "/", entry.name }, err),
         };
         try dirs.append(arena, .{ .name = try arena.dupe(u8, entry.name), .has_modules_builtin = has_builtin });
     }
     return dirs.items;
 }
 
-pub fn readLayoutInput(io: Io, arena: Allocator, target: Target) !layout.Input {
+fn listFiles(io: Io, arena: Allocator, dir: Dir, display: []const u8, failure: *ReadFailure) ![]layout.EspFile {
+    return esp_files.listFiles(io, arena, dir) catch |err| return noteFailure(failure, arena, &.{display}, err);
+}
+
+pub fn readLayoutInput(io: Io, arena: Allocator, target: Target, failure: *ReadFailure) !layout.Input {
     return .{
-        .esp_files = try esp_files.listFiles(io, arena, target.esp),
-        .module_dirs = try listModuleDirs(io, arena, target.root),
+        .esp_files = try listFiles(io, arena, target.esp, target.esp_display, failure),
+        .module_dirs = try listModuleDirs(io, arena, target.root, target.root_display, failure),
     };
 }
 
-fn readIfPresent(io: Io, arena: Allocator, dir: Dir, path: []const u8, limit: Io.Limit) !?[]u8 {
+fn readIfPresent(io: Io, arena: Allocator, dir: Dir, path: []const u8, display: []const u8, limit: Io.Limit, failure: *ReadFailure) !?[]u8 {
     return dir.readFileAlloc(io, path, arena, limit) catch |err| switch (err) {
         error.FileNotFound => null,
-        else => err,
+        else => return noteFailure(failure, arena, &.{display}, err),
     };
 }
 
-fn readTitle(io: Io, arena: Allocator, root: Dir, config: Config) ![]const u8 {
-    if (config.title) |title| return title;
+fn readTitle(io: Io, arena: Allocator, root: Dir, root_display: []const u8, config: Config, failure: *ReadFailure) ![]const u8 {
+    if (config.title) |configured| {
+        if (try os_release.normalizeTitle(arena, configured)) |title| return title;
+    }
     for (os_release_paths) |path| {
-        const text = try readIfPresent(io, arena, root, path, conf_limit) orelse continue;
+        const display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ root_display, path });
+        const text = try readIfPresent(io, arena, root, path, display, conf_limit, failure) orelse continue;
         if (try os_release.title(arena, text)) |title| return title;
     }
     return default_title;
@@ -98,17 +120,23 @@ fn isEfiBinary(name: []const u8) bool {
     return std.ascii.startsWithIgnoreCase(name, "boot") and std.ascii.endsWithIgnoreCase(name, ".efi");
 }
 
-fn readEfiBinaries(io: Io, arena: Allocator, root: Dir, conf: Conf) ![]const plan.EfiBinary {
-    const package_dir = try openDirIfPresent(io, root, package_efi_dir) orelse return &.{};
+fn readEfiBinaries(io: Io, arena: Allocator, root: Dir, root_display: []const u8, conf: Conf, failure: *ReadFailure) ![]const plan.EfiBinary {
+    const package_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ root_display, package_efi_dir });
+    const maybe_package_dir = openDirIfPresent(io, root, package_efi_dir) catch |err|
+        return noteFailure(failure, arena, &.{package_display}, err);
+    const package_dir = maybe_package_dir orelse return &.{};
     defer package_dir.close(io);
-    const package_files = try esp_files.listFiles(io, arena, package_dir);
+    const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
+    const package_files = try listFiles(io, arena, package_dir, package_display, failure);
     var binaries: std.ArrayList(plan.EfiBinary) = .empty;
-    for (try esp_files.listFiles(io, arena, conf.dir)) |installed| {
+    for (try listFiles(io, arena, conf.dir, conf_dir_display, failure)) |installed| {
         if (!isEfiBinary(installed.name)) continue;
         for (package_files) |packaged| {
             if (!std.ascii.eqlIgnoreCase(installed.name, packaged.name)) continue;
-            const package_bytes = try package_dir.readFileAlloc(io, packaged.name, arena, efi_limit);
-            const installed_bytes = try conf.dir.readFileAlloc(io, installed.name, arena, efi_limit);
+            const package_bytes = package_dir.readFileAlloc(io, packaged.name, arena, efi_limit) catch |err|
+                return noteFailure(failure, arena, &.{ package_display, "/", packaged.name }, err);
+            const installed_bytes = conf.dir.readFileAlloc(io, installed.name, arena, efi_limit) catch |err|
+                return noteFailure(failure, arena, &.{ conf_dir_display, "/", installed.name }, err);
             try binaries.append(arena, .{
                 .name = installed.name,
                 .package_bytes = package_bytes,
@@ -120,13 +148,15 @@ fn readEfiBinaries(io: Io, arena: Allocator, root: Dir, conf: Conf) ![]const pla
     return binaries.items;
 }
 
-pub fn readSyncInput(io: Io, arena: Allocator, target: Target, conf: Conf, config: Config) !plan.SyncInput {
+pub fn readSyncInput(io: Io, arena: Allocator, target: Target, conf: Conf, config: Config, failure: *ReadFailure) !plan.SyncInput {
+    const conf_text = conf.dir.readFileAlloc(io, conf.name, arena, conf_limit) catch |err|
+        return noteFailure(failure, arena, &.{conf.display}, err);
     return .{
-        .conf_text = try conf.dir.readFileAlloc(io, conf.name, arena, conf_limit),
+        .conf_text = conf_text,
         .macro_name = config.cmdline_macro,
-        .title = try readTitle(io, arena, target.root, config),
-        .discovery = try layout.discover(arena, try readLayoutInput(io, arena, target)),
-        .efi = if (config.update_efi) try readEfiBinaries(io, arena, target.root, conf) else &.{},
+        .title = try readTitle(io, arena, target.root, target.root_display, config, failure),
+        .discovery = try layout.discover(arena, try readLayoutInput(io, arena, target, failure)),
+        .efi = if (config.update_efi) try readEfiBinaries(io, arena, target.root, target.root_display, conf, failure) else &.{},
     };
 }
 
@@ -148,7 +178,8 @@ fn populate(root: Dir, esp_efi_name: []const u8) !void {
 }
 
 fn openFixture(arena: Allocator, root: Dir, config: Config) !Target {
-    return (try openTarget(testing.io, arena, root, "", config)).?;
+    var failure: ReadFailure = undefined;
+    return (try openTarget(testing.io, arena, root, "", config, &failure)).?;
 }
 
 test "displayPath" {
@@ -166,16 +197,17 @@ test "openTarget" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const io = testing.io;
-    try testing.expect(try openTarget(io, arena, tmp.dir, "", .{}) == null);
+    var failure: ReadFailure = undefined;
+    try testing.expect(try openTarget(io, arena, tmp.dir, "", .{}, &failure) == null);
 
     try tmp.dir.createDirPath(io, "boot");
-    const bare = (try openTarget(io, arena, tmp.dir, "", .{})).?;
+    const bare = (try openTarget(io, arena, tmp.dir, "", .{}, &failure)).?;
     defer bare.esp.close(io);
     try testing.expect(bare.conf == null);
     try testing.expectEqualStrings("/boot", bare.esp_display);
 
     try put(tmp.dir, "boot/EFI/limine/limine.conf", "");
-    const full = (try openTarget(io, arena, tmp.dir, "", .{})).?;
+    const full = (try openTarget(io, arena, tmp.dir, "", .{}, &failure)).?;
     defer full.esp.close(io);
     defer full.conf.?.dir.close(io);
     try testing.expectEqualStrings("limine.conf", full.conf.?.name);
@@ -192,7 +224,8 @@ test "readSyncInput" {
     const target = try openFixture(arena, tmp.dir, .{});
     defer target.esp.close(testing.io);
     defer target.conf.?.dir.close(testing.io);
-    const input = try readSyncInput(testing.io, arena, target, target.conf.?, .{});
+    var failure: ReadFailure = undefined;
+    const input = try readSyncInput(testing.io, arena, target, target.conf.?, .{}, &failure);
     try testing.expectEqual(@as(usize, 1), input.discovery.kernels.len);
     try testing.expectEqualStrings("6.18.67_1", input.discovery.kernels[0].version);
     try testing.expectEqual(@as(usize, 0), input.discovery.skipped.len);
@@ -214,7 +247,8 @@ test "EFI names match case-insensitively" {
     const target = try openFixture(arena, tmp.dir, .{});
     defer target.esp.close(testing.io);
     defer target.conf.?.dir.close(testing.io);
-    const input = try readSyncInput(testing.io, arena, target, target.conf.?, .{});
+    var failure: ReadFailure = undefined;
+    const input = try readSyncInput(testing.io, arena, target, target.conf.?, .{}, &failure);
     try testing.expectEqual(@as(usize, 1), input.efi.len);
     try testing.expectEqualStrings("bootx64.efi", input.efi[0].name);
     try testing.expectEqualStrings("new", input.efi[0].package_bytes);
@@ -232,7 +266,8 @@ test "update_efi = no reads no EFI binaries" {
     const target = try openFixture(arena, tmp.dir, config);
     defer target.esp.close(testing.io);
     defer target.conf.?.dir.close(testing.io);
-    const input = try readSyncInput(testing.io, arena, target, target.conf.?, config);
+    var failure: ReadFailure = undefined;
+    const input = try readSyncInput(testing.io, arena, target, target.conf.?, config, &failure);
     try testing.expectEqual(@as(usize, 0), input.efi.len);
 }
 
@@ -243,8 +278,39 @@ test "title falls back to usr/lib/os-release, then Linux, and config wins" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const io = testing.io;
-    try testing.expectEqualStrings("Linux", try readTitle(io, arena, tmp.dir, .{}));
+    var failure: ReadFailure = undefined;
+    try testing.expectEqualStrings("Linux", try readTitle(io, arena, tmp.dir, "", .{}, &failure));
     try put(tmp.dir, "usr/lib/os-release", "NAME=Other\n");
-    try testing.expectEqualStrings("Other", try readTitle(io, arena, tmp.dir, .{}));
-    try testing.expectEqualStrings("Mine", try readTitle(io, arena, tmp.dir, .{ .title = "Mine" }));
+    try testing.expectEqualStrings("Other", try readTitle(io, arena, tmp.dir, "", .{}, &failure));
+    try testing.expectEqualStrings("Mine", try readTitle(io, arena, tmp.dir, "", .{ .title = "Mine" }, &failure));
+    try testing.expectEqualStrings("Other", try readTitle(io, arena, tmp.dir, "", .{ .title = " \t " }, &failure));
+    try put(tmp.dir, "etc/os-release", "PRETTY_NAME=\"  \"\nNAME=\"/First\"\n");
+    try testing.expectEqualStrings("First", try readTitle(io, arena, tmp.dir, "", .{}, &failure));
+    try put(tmp.dir, "etc/os-release", "PRETTY_NAME=\"/\"\n");
+    try testing.expectEqualStrings("Other", try readTitle(io, arena, tmp.dir, "", .{}, &failure));
+}
+
+test "read failures name the path" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try populate(tmp.dir, "BOOTX64.EFI");
+    var failure: ReadFailure = undefined;
+
+    try tmp.dir.deleteFile(io, "etc/os-release");
+    try tmp.dir.createDirPath(io, "etc/os-release");
+    try testing.expectError(error.IsDir, readTitle(io, arena, tmp.dir, "/mnt", .{}, &failure));
+    try testing.expectEqualStrings("/mnt/etc/os-release", failure.path);
+    try testing.expectEqual(error.IsDir, failure.err);
+
+    try tmp.dir.deleteFile(io, "boot/EFI/limine/limine.conf");
+    try tmp.dir.createDirPath(io, "boot/EFI/limine/limine.conf");
+    const target = try openFixture(arena, tmp.dir, .{});
+    defer target.esp.close(io);
+    defer target.conf.?.dir.close(io);
+    try testing.expectError(error.IsDir, readSyncInput(io, arena, target, target.conf.?, .{}, &failure));
+    try testing.expectEqualStrings("/boot/EFI/limine/limine.conf", failure.path);
 }

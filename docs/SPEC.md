@@ -666,10 +666,14 @@ logic is in the binary; this script only runs it:
 ```sh
 #!/bin/sh
 # Keeps limine.conf in sync with the installed kernels.
-[ -x /usr/local/bin/limen ] || exit 0
-exec /usr/local/bin/limen --root "${ROOTDIR:-/}" kernel-hook "$@"
+for limen in /usr/local/bin/limen /usr/bin/limen; do
+  [ -x "$limen" ] && exec "$limen" --root "${ROOTDIR:-/}" kernel-hook "$@"
+done
+exit 0
 ```
 
+It looks for limen at fixed paths, since the hook's caller controls `PATH`: first `/usr/local/bin`, where a local
+build or a release archive puts it, then `/usr/bin`, where a distribution package does.
 The `60-` prefix orders it after `20-initramfs` (dracut) and `50-bootsize`. `kernel-hook` is `sync`, with the
 lenient exit codes of an integration entry point: exit 0 when there is no limine.conf (another boot loader, or
 an image build chroot) and in snapshot mode. `ROOTDIR` is `.` and the working directory is the target root, so
@@ -687,8 +691,10 @@ alphabetical order, and treats a non-zero exit as an error of the snapper comman
 ```sh
 #!/bin/sh
 # Keeps limine's snapshot entries in sync with snapper.
-[ -x /usr/local/bin/limen ] || exit 0
-exec /usr/local/bin/limen snapper-plugin "$@"
+for limen in /usr/local/bin/limen /usr/bin/limen; do
+  [ -x "$limen" ] && exec "$limen" snapper-plugin "$@"
+done
+exit 0
 ```
 
 The arguments are `<action> <subvolume> <fstype> [<number>…]` (snapper(8), section PLUGINS). limen acts only

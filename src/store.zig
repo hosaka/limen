@@ -69,8 +69,12 @@ pub fn copyVerified(io: Io, src: Dir, src_name: []const u8, store: Dir, expected
     defer copy.close(io);
     const read_back = try hashStream(io, copy);
     if (!std.mem.eql(u8, &read_back, &expected)) return error.CopyCorrupt;
+    // fsync on a directory needs a real handle, not the O_PATH one a caller may pass. Opening it before the rename
+    // keeps a failure here from leaving a published file behind.
+    var syncable = try store.openDir(io, ".", .{ .iterate = true });
+    defer syncable.close(io);
     try af.replace(io);
-    try esp.syncDir(io, store);
+    try esp.syncDir(io, syncable);
     return written;
 }
 
@@ -184,6 +188,18 @@ test "a verified copy lands under its prefix" {
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("limen\n", try tmp.dir.readFile(testing.io, limen_expected_digest[0..32], &buf));
     try testing.expectEqual(@as(usize, 1), try countEntries(tmp.dir));
+}
+
+test "a verified copy works into a store opened without iterate" {
+    var src = try openHashDir();
+    defer src.close(testing.io);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var store = try tmp.dir.openDir(testing.io, ".", .{});
+    defer store.close(testing.io);
+    var expected: record.Digest = undefined;
+    @memcpy(&expected, limen_expected_digest);
+    try testing.expectEqual(@as(u64, 6), try copyVerified(testing.io, src, "limen.txt", store, expected));
 }
 
 test "a source that changed leaves nothing behind" {

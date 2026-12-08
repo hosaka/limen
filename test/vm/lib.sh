@@ -106,7 +106,7 @@ vm_start() {
   port=$(vm_free_port) || return
   echo "$port" >"$RUN_DIR/port"
   qemu-system-x86_64 \
-    -machine q35 -accel kvm -cpu host -smp 2 -m 2048 \
+    -machine q35 -accel kvm -cpu host -smp 1 -m 2048 \
     -drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE.4m.fd" \
     -drive "if=pflash,format=raw,file=$RUN_DIR/ovmf-vars.fd" \
     -drive "if=virtio,format=qcow2,file=$RUN_DIR/disk.qcow2" \

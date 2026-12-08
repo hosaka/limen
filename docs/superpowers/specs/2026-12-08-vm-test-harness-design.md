@@ -145,7 +145,7 @@ to the user who asked for it. The image has:
 1. Finds `out/vm/<image>-<hash>/`, or fails telling the user to build or fetch it.
 2. Builds limen once with `zig build -Doptimize=ReleaseSafe`.
 3. For each scenario, in a fresh run directory: creates a qcow2 overlay on the image's disk and a copy of its
-   OVMF variables, starts QEMU in the background (q35, KVM, `-cpu host`, 2 vCPUs, 2 GiB, OVMF code from the
+   OVMF variables, starts QEMU in the background (q35, KVM, `-cpu host`, 1 vCPU, 2 GiB, OVMF code from the
    host's edk2 package, virtio disk, restricted user networking with a forward from a free local port to the
    guest's port 22, serial to `serial.log`, no display), waits for SSH, copies the limen binary to
    `/usr/local/bin/limen` and the repository's `dist/` to `/root/limen-dist/`, runs the scenario, and stops

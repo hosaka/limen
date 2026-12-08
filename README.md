@@ -61,9 +61,13 @@ limen [options] <command>
 
 Every mutating run is appended to `/var/log/limen.log`.
 
+Whenever limine.conf changes, limen first writes the previous version next to it as `limine.conf.old`. To
+undo a change, copy it back, for example `doas cp /boot/EFI/limine/limine.conf.old /boot/EFI/limine/limine.conf`
+(use the directory your limine.conf lives in).
+
 ## limine.conf requirements
 
-limen looks at three things in limine.conf and copies the rest through byte for byte:
+limen looks at two things in limine.conf and copies the rest through byte for byte:
 
 - the line `# BEGIN limen kernels` and the line `# END limen kernels`, each exactly once, which delimit the
   block limen owns;
@@ -81,7 +85,8 @@ limen looks at three things in limine.conf and copies the rest through byte for 
    when it finds the old markers and none of its own, its error message names the lines to change.
 3. Run `limen sync --dry-run` and compare the result with the current kernels block. Do this before the
    first real run.
-4. Replace the `60-limine` hook with `60-limen` (see the table above).
+4. Remove both old `60-limine` files (`/etc/kernel.d/post-install/60-limine` and
+   `/etc/kernel.d/post-remove/60-limine`) and install `60-limen` in their place (see the table above).
 5. Run `doas xbps-reconfigure -f linux6.18` (use your kernel package) and check that the hook ran and
    limine.conf is right.
 

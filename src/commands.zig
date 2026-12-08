@@ -565,7 +565,7 @@ test "list names the file it could not read" {
         .err = &err.writer,
     };
     try testing.expectEqual(Exit.failure, list(&ctx));
-    try testing.expectEqualStrings("limen: could not read /boot: SymLinkLoop\n", err.written());
+    try testing.expectEqualStrings("limen: could not read /boot: too many levels of symbolic links\n", err.written());
 }
 
 test "dry-run changes nothing and prints the new limine.conf" {

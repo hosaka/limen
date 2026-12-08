@@ -9,6 +9,8 @@ pub fn reason(err: anyerror) []const u8 {
         error.StreamTooLong => "file too large",
         error.IsDir => "is a directory",
         error.NotDir => "not a directory",
+        error.FileSystem => "file system error",
+        error.SymLinkLoop => "too many levels of symbolic links",
         error.OutOfMemory => "out of memory",
         else => @errorName(err),
     };
@@ -19,6 +21,11 @@ test "known errors read as sentences" {
     try std.testing.expectEqualStrings("permission denied", reason(error.AccessDenied));
     try std.testing.expectEqualStrings("permission denied", reason(error.PermissionDenied));
     try std.testing.expectEqualStrings("file too large", reason(error.StreamTooLong));
+}
+
+test "file system errors" {
+    try std.testing.expectEqualStrings("file system error", reason(error.FileSystem));
+    try std.testing.expectEqualStrings("too many levels of symbolic links", reason(error.SymLinkLoop));
 }
 
 test "directory errors" {

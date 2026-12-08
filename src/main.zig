@@ -133,6 +133,7 @@ test {
     _ = @import("time.zig");
     _ = @import("snapper.zig");
     _ = @import("record.zig");
+    _ = @import("store.zig");
     _ = @import("log.zig");
     _ = @import("commands.zig");
     _ = @import("sync_cases_test.zig");

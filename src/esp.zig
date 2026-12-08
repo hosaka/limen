@@ -60,7 +60,9 @@ pub fn space(dir: Dir) !Space {
     const rc = std.os.linux.syscall2(.fstatfs, @bitCast(@as(isize, dir.handle)), @intFromPtr(&buf));
     switch (std.os.linux.errno(rc)) {
         .SUCCESS => {},
-        else => return error.StatfsFailed,
+        .ACCES, .PERM => return error.AccessDenied,
+        .IO, .NOSYS, .NOENT, .NOTDIR, .FAULT, .LOOP => return error.FileSystem,
+        else => return error.Unexpected,
     }
     const block_size: u64 = @intCast(buf.f_bsize);
     return .{ .free = buf.f_bavail * block_size, .total = buf.f_blocks * block_size };

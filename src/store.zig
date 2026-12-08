@@ -1,0 +1,262 @@
+const std = @import("std");
+const Io = std.Io;
+const Dir = Io.Dir;
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
+const build_options = @import("build_options");
+const record = @import("record.zig");
+const esp = @import("esp.zig");
+
+pub const limen_dir = "limen";
+pub const store_dir = "limen/store";
+pub const records_dir = "limen/records";
+
+const name_len = 32;
+const chunk_len = 64 * 1024;
+
+pub const Blake2b512 = std.crypto.hash.blake2.Blake2b512;
+
+fn hexDigest(hasher: *Blake2b512) record.Digest {
+    var raw: [Blake2b512.digest_length]u8 = undefined;
+    hasher.final(&raw);
+    return std.fmt.bytesToHex(raw, .lower);
+}
+
+fn hashStream(io: Io, file: Io.File) !record.Digest {
+    var hasher: Blake2b512 = .init(.{});
+    var chunk: [chunk_len]u8 = undefined;
+    var offset: u64 = 0;
+    while (true) {
+        const n = try file.readPositional(io, &.{&chunk}, offset);
+        if (n == 0) break;
+        hasher.update(chunk[0..n]);
+        offset += n;
+    }
+    return hexDigest(&hasher);
+}
+
+pub fn hashFile(io: Io, dir: Dir, name: []const u8) !record.Digest {
+    const file = try dir.openFile(io, name, .{});
+    defer file.close(io);
+    return hashStream(io, file);
+}
+
+// The temporary file is read back from the device after the sync so that a corrupted write is caught before the
+// content-addressed name is published.
+pub fn copyVerified(io: Io, src: Dir, src_name: []const u8, store: Dir, expected: record.Digest) !u64 {
+    const source = try src.openFile(io, src_name, .{});
+    defer source.close(io);
+    var af = try store.createFileAtomic(io, expected[0..name_len], .{ .replace = true });
+    defer af.deinit(io);
+
+    var hasher: Blake2b512 = .init(.{});
+    var chunk: [chunk_len]u8 = undefined;
+    var written: u64 = 0;
+    while (true) {
+        const n = source.readStreaming(io, &.{&chunk}) catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => return err,
+        };
+        hasher.update(chunk[0..n]);
+        try af.file.writeStreamingAll(io, chunk[0..n]);
+        written += n;
+    }
+    const copied = hexDigest(&hasher);
+    if (!std.mem.eql(u8, &copied, &expected)) return error.SourceChanged;
+    try af.file.sync(io);
+    const temp_name = std.fmt.hex(af.file_basename_hex);
+    const copy = try store.openFile(io, &temp_name, .{});
+    defer copy.close(io);
+    const read_back = try hashStream(io, copy);
+    if (!std.mem.eql(u8, &read_back, &expected)) return error.CopyCorrupt;
+    try af.replace(io);
+    try esp.syncDir(io, store);
+    return written;
+}
+
+pub const StoreFile = struct { name: []const u8, size: u64 };
+pub const Listing = struct { files: []const StoreFile, temporary: []const []const u8 };
+
+fn isStoreName(name: []const u8) bool {
+    if (name.len != name_len) return false;
+    for (name) |c| if (!std.ascii.isDigit(c) and (c < 'a' or c > 'f')) return false;
+    return true;
+}
+
+pub fn listStore(io: Io, arena: Allocator, esp_dir: Dir) !Listing {
+    var files: std.ArrayList(StoreFile) = .empty;
+    var temporary: std.ArrayList([]const u8) = .empty;
+    var dir = esp_dir.openDir(io, store_dir, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return .{ .files = &.{}, .temporary = &.{} },
+        else => return err,
+    };
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        const name = try arena.dupe(u8, entry.name);
+        if (isStoreName(name)) {
+            const stat = try dir.statFile(io, name, .{});
+            try files.append(arena, .{ .name = name, .size = stat.size });
+        } else {
+            try temporary.append(arena, name);
+        }
+    }
+    return .{ .files = files.items, .temporary = temporary.items };
+}
+
+pub const Stored = struct { num: u32, record: record.Record };
+pub const Records = struct { records: []const Stored, temporary: []const []const u8 };
+
+fn recordNumber(name: []const u8) ?u32 {
+    const num = std.fmt.parseInt(u32, name, 10) catch return null;
+    var buf: [10]u8 = undefined;
+    const canonical = std.fmt.bufPrint(&buf, "{d}", .{num}) catch return null;
+    return if (std.mem.eql(u8, canonical, name)) num else null;
+}
+
+fn byNumber(_: void, a: Stored, b: Stored) bool {
+    return a.num < b.num;
+}
+
+pub fn readRecords(io: Io, arena: Allocator, esp_dir: Dir, malformed: *u32) !Records {
+    var records: std.ArrayList(Stored) = .empty;
+    var temporary: std.ArrayList([]const u8) = .empty;
+    var dir = esp_dir.openDir(io, records_dir, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return .{ .records = &.{}, .temporary = &.{} },
+        else => return err,
+    };
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        const num = recordNumber(entry.name) orelse {
+            try temporary.append(arena, try arena.dupe(u8, entry.name));
+            continue;
+        };
+        const text = try dir.readFileAlloc(io, entry.name, arena, .limited(max_record_len));
+        const parsed = record.parse(text) catch |err| {
+            malformed.* = num;
+            return err;
+        };
+        try records.append(arena, .{ .num = num, .record = parsed });
+    }
+    std.mem.sort(Stored, records.items, {}, byNumber);
+    return .{ .records = records.items, .temporary = temporary.items };
+}
+
+const max_record_len = 64 * 1024;
+
+pub fn writeRecord(io: Io, esp_dir: Dir, num: u32, r: record.Record) !void {
+    var text_buf: [4096]u8 = undefined;
+    var w: Io.Writer = .fixed(&text_buf);
+    try record.format(&w, r);
+    var name_buf: [10]u8 = undefined;
+    const name = try std.fmt.bufPrint(&name_buf, "{d}", .{num});
+    try esp_dir.createDirPath(io, records_dir);
+    // fsync on a directory handle needs it opened as a real directory, not an O_PATH one.
+    var dir = try esp_dir.openDir(io, records_dir, .{ .iterate = true });
+    defer dir.close(io);
+    try esp.writeAtomic(io, dir, name, w.buffered());
+}
+
+const limen_expected_digest = "b7637f1b42d3e2c7930fa2b7d6ef54e516e127c6b54df1bbabc92b9e4428973f52afa1cb98902f8687d14542999f5cefa84016df2d762728d30c601a76f2ec59";
+
+fn openHashDir() !Dir {
+    return Dir.cwd().openDir(testing.io, build_options.testdata_dir ++ "/hash", .{});
+}
+
+test "digests match b2sum" {
+    var dir = try openHashDir();
+    defer dir.close(testing.io);
+    const digest = try hashFile(testing.io, dir, "limen.txt");
+    try testing.expectEqualStrings(limen_expected_digest, &digest);
+}
+
+test "a verified copy lands under its prefix" {
+    var src = try openHashDir();
+    defer src.close(testing.io);
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var expected: record.Digest = undefined;
+    @memcpy(&expected, limen_expected_digest);
+    try testing.expectEqual(@as(u64, 6), try copyVerified(testing.io, src, "limen.txt", tmp.dir, expected));
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("limen\n", try tmp.dir.readFile(testing.io, limen_expected_digest[0..32], &buf));
+    try testing.expectEqual(@as(usize, 1), try countEntries(tmp.dir));
+}
+
+test "a source that changed leaves nothing behind" {
+    var src = try openHashDir();
+    defer src.close(testing.io);
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const wrong: record.Digest = @splat('0');
+    try testing.expectError(error.SourceChanged, copyVerified(testing.io, src, "limen.txt", tmp.dir, wrong));
+    try testing.expectEqual(@as(usize, 0), try countEntries(tmp.dir));
+}
+
+fn countEntries(dir: Dir) !usize {
+    var it = dir.iterate();
+    var count: usize = 0;
+    while (try it.next(testing.io)) |_| count += 1;
+    return count;
+}
+
+test "listing separates temporary files" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, store_dir);
+    var store = try tmp.dir.openDir(testing.io, store_dir, .{});
+    defer store.close(testing.io);
+    const hex32 = "0123456789abcdef0123456789abcdef";
+    try store.writeFile(testing.io, .{ .sub_path = hex32, .data = "abc" });
+    try store.writeFile(testing.io, .{ .sub_path = "tmpAbCd", .data = "" });
+    try store.writeFile(testing.io, .{ .sub_path = "0123", .data = "" });
+    const listing = try listStore(testing.io, arena_state.allocator(), tmp.dir);
+    try testing.expectEqual(@as(usize, 1), listing.files.len);
+    try testing.expectEqualStrings(hex32, listing.files[0].name);
+    try testing.expectEqual(@as(u64, 3), listing.files[0].size);
+    try testing.expectEqual(@as(usize, 2), listing.temporary.len);
+}
+
+test "listing an absent store is empty" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const listing = try listStore(testing.io, arena_state.allocator(), tmp.dir);
+    try testing.expectEqual(@as(usize, 0), listing.files.len);
+    try testing.expectEqual(@as(usize, 0), listing.temporary.len);
+}
+
+test "records round-trip on disk" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const r: record.Record = .{ .kernel = "6.18.67_1", .vmlinuz = @splat('a'), .initramfs = @splat('b') };
+    try writeRecord(testing.io, tmp.dir, 7, r);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = records_dir ++ "/tmpXyz", .data = "" });
+    var malformed: u32 = 0;
+    const found = try readRecords(testing.io, arena_state.allocator(), tmp.dir, &malformed);
+    try testing.expectEqual(@as(usize, 1), found.records.len);
+    try testing.expectEqual(@as(u32, 7), found.records[0].num);
+    try testing.expectEqualStrings("6.18.67_1", found.records[0].record.kernel);
+    try testing.expectEqualSlices(u8, &r.initramfs, &found.records[0].record.initramfs);
+    try testing.expectEqual(@as(usize, 1), found.temporary.len);
+}
+
+test "a malformed record reports its number" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, records_dir);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = records_dir ++ "/4", .data = "junk\n" });
+    var malformed: u32 = 0;
+    try testing.expectError(error.Malformed, readRecords(testing.io, arena_state.allocator(), tmp.dir, &malformed));
+    try testing.expectEqual(@as(u32, 4), malformed);
+}

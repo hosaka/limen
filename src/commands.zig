@@ -471,6 +471,7 @@ fn activeSnapshotInput(
         .overlay = initramfs.overlayParams(),
         .append = ctx.config.snapshot_cmdline_append,
         .tz = read.tz,
+        .missing_modules = read.missing_modules,
     };
 }
 
@@ -540,7 +541,7 @@ fn describeRefusal(w: *Io.Writer, config: Config, target: state.Target, refused:
             try list_mod.formatSize(w, reserve_bytes);
         },
         .max_entries => try w.print("snapshot {d} is older than the newest {d}", .{ refused.num, config.max_entries }),
-        .snapshot_deleted, .store_file_missing => try w.print("snapshot {d} cannot be captured: {s}", .{ refused.num, dropReasonText(refused.reason) }),
+        .snapshot_deleted, .no_modules, .store_file_missing => try w.print("snapshot {d} cannot be captured: {s}", .{ refused.num, dropReasonText(refused.reason) }),
     }
 }
 
@@ -650,6 +651,7 @@ fn printKernelWarnings(ctx: *const Context, target: state.Target, discovery: lay
 fn dropReasonText(drop_reason: snapshots.DropReason) []const u8 {
     return switch (drop_reason) {
         .snapshot_deleted => "snapshot deleted",
+        .no_modules => "no modules for its kernel",
         .store_file_missing => "store file missing",
         .max_entries => "more than max_entries",
         .reserve => "below the space reserve",

@@ -9,7 +9,9 @@ boot/limen/store/7b240eedc600957ebeb0e2b9b1c8b57a <<< initramfs 6.18.60_1
 boot/limen/store/4dda06d531b134faa5e633931bea5494 <<< vmlinuz 6.18.67_1
 boot/limen/store/c4d8cd0e00463475c347484431ed5fb2 <<< initramfs 6.18.67_1
 .snapshots/2/info.xml <<< <?xml version="1.0"?><snapshot><type>single</type><num>2</num><date>2026-12-01 09:00:00</date><description>before update</description><cleanup>number</cleanup></snapshot>
+.snapshots/2/snapshot/usr/lib/modules/6.18.60_1/modules.builtin
 .snapshots/5/info.xml <<< <?xml version="1.0"?><snapshot><type>single</type><num>5</num><date>2026-12-02 10:30:00</date><description>after update</description><cleanup>number</cleanup></snapshot>
+.snapshots/5/snapshot/usr/lib/modules/6.18.67_1/modules.builtin
 --- file boot/limen/records/2
 limen 1
 kernel 6.18.60_1

@@ -85,9 +85,11 @@ pub const Input = struct {
     tz: ?*const std.tz.Tz,
     /// Records removed by hand; the files only they use become unreferenced.
     eliminated: []const u32 = &.{},
+    /// Records whose snapshot has no modules for the record's kernel.
+    missing_modules: []const u32 = &.{},
 };
 
-pub const DropReason = enum { snapshot_deleted, store_file_missing, max_entries, reserve };
+pub const DropReason = enum { snapshot_deleted, no_modules, store_file_missing, max_entries, reserve };
 pub const Drop = struct { num: u32, reason: DropReason };
 
 pub const Planned = struct {
@@ -214,6 +216,18 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
             try kept.append(arena, c);
         } else {
             try drops.append(arena, .{ .num = c.stored.num, .reason = .snapshot_deleted });
+        }
+    }
+
+    // Snapshots are read-only, so this catches a record left by an older snapshot whose number snapper reused: its
+    // entry would boot the new snapshot with a kernel that has no modules there.
+    const existing = kept;
+    kept = .empty;
+    for (existing.items) |c| {
+        if (c.is_capture or std.mem.findScalar(u32, input.missing_modules, c.stored.num) == null) {
+            try kept.append(arena, c);
+        } else {
+            try drops.append(arena, .{ .num = c.stored.num, .reason = .no_modules });
         }
     }
 
@@ -484,6 +498,36 @@ test "a missing store file drops its record" {
     const files = [_]store.StoreFile{ file('a', 1), file('b', 1) };
     const planned = try planOk(arena_state.allocator(), baseInput(&snaps, &records, &files));
     try expectDrops(&.{2}, .store_file_missing, planned);
+}
+
+test "a record whose snapshot lacks its kernel's modules is dropped" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{ snap(1, null), snap(2, null), snap(3, null) };
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'a', 'c'), storedRecord(3, 'a', 'b') };
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1), file('c', 5) };
+    var in = baseInput(&snaps, &records, &files);
+    in.missing_modules = &.{2};
+    const planned = try planOk(arena_state.allocator(), in);
+    try expectDrops(&.{2}, .no_modules, planned);
+    try testing.expectEqual(2, planned.kept.len);
+    try testing.expectEqualStrings(storeName('c'), planned.delete_store[0]);
+    try testing.expect(std.mem.find(u8, planned.entries, "//2  ") == null);
+}
+
+test "a capture replaces a record whose snapshot lacks its kernel's modules" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{snap(2, null)};
+    const records = [_]store.Stored{storedRecord(2, 'a', 'b')};
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1) };
+    const captures = [_]Capture{.{ .num = 2, .record = storedRecord(2, 'a', 'b').record, .new_files = &.{} }};
+    var in = baseInput(&snaps, &records, &files);
+    in.captures = &captures;
+    in.missing_modules = &.{2};
+    const planned = try planOk(arena_state.allocator(), in);
+    try testing.expectEqual(0, planned.drops.len);
+    try testing.expectEqual(1, planned.kept.len);
 }
 
 test "max_entries drops the oldest" {

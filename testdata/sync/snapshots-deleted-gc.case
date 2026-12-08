@@ -11,6 +11,7 @@ boot/limen/store/c4d8cd0e00463475c347484431ed5fb2 <<< initramfs 6.18.67_1
 boot/limen/store/0edea3c8b80ade4dada3ad532720736f <<< initramfs 6.18.67_1 rebuilt
 .snapshots/2/
 .snapshots/4/info.xml <<< <?xml version="1.0"?><snapshot><type>single</type><num>4</num><date>2026-12-03 18:45:00</date><description>after update</description><cleanup>number</cleanup></snapshot>
+.snapshots/4/snapshot/usr/lib/modules/6.18.67_1/modules.builtin
 --- file boot/limen/records/2
 limen 1
 kernel 6.18.60_1

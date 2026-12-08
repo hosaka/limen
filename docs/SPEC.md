@@ -614,19 +614,24 @@ pair plus dracut's temporary output), so limen reserves an absolute amount:
 Planning, in this order:
 
 1. Drop records whose snapshot no longer exists (no `info.xml`), reason "snapshot deleted".
-2. Drop records whose store file is missing (deleted or renamed by hand), reason "store file missing", so
+2. Drop records whose snapshot has no modules for the record's kernel (no
+   `<snapshots_dir>/N/snapshot/usr/lib/modules/<ver>/modules.builtin`), reason "no modules for its kernel".
+   Snapshots are read-only, so such a record belongs to an older snapshot whose number snapper reused
+   ([section 9.2](#92-snapper-plugin)), and its entry would boot the new snapshot with a kernel that has no
+   modules there. The check looks only for the record's own kernel, one lookup per record.
+3. Drop records whose store file is missing (deleted or renamed by hand), reason "store file missing", so
    limine.conf never names a missing file; `capture N` makes a new record.
-3. If more than `max_entries` records remain (default 10, `0` = no limit), drop the oldest (lowest snapshot
+4. If more than `max_entries` records remain (default 10, `0` = no limit), drop the oldest (lowest snapshot
    number) until the limit holds, reason "more than max_entries".
-4. Free space after the plan = current free space (statfs `f_bavail × f_bsize`) − bytes of new store files +
+5. Free space after the plan = current free space (statfs `f_bavail × f_bsize`) − bytes of new store files +
    bytes of store files that become unreferenced. While that is below `reserve` and records remain, drop the
    oldest record, reason "below the space reserve".
-5. `sync` (for example after a kernel install made the ESP fuller) prunes the same way.
+6. `sync` (for example after a kernel install made the ESP fuller) prunes the same way.
 
 A record whose snapshot has an invalid `info.xml` stays, without an entry and with a warning, until the snapshot
 is deleted or pruning drops it. A malformed record fails the run ([section 5.3](#53-state-on-the-esp)).
 
-A capture whose own record steps 3 or 4 would drop fails and changes nothing, rather than adding an entry that
+A capture whose own record steps 4 or 5 would drop fails and changes nothing, rather than adding an entry that
 the same run removes again: `snapshot 1 is older than the newest 10`, or
 `not enough space on /boot for snapshot 5: 2 MiB short of the reserve of 262 MiB`. The shortfall is rounded up,
 so it never reads as 0 MiB. The snapshot exists but gets no entry.

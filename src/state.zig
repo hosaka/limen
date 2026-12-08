@@ -252,6 +252,8 @@ pub fn readTimeZone(io: Io, arena: Allocator, root: Dir) ?std.tz.Tz {
 pub const SnapshotState = struct {
     snapshots: []const snapshots.Snapshot,
     records: []const store.Stored,
+    /// Records whose snapshot exists but has no modules for the record's kernel.
+    missing_modules: []const u32,
     store_files: []const store.StoreFile,
     /// Relative to the ESP.
     temporary_files: []const []const u8,
@@ -278,6 +280,37 @@ fn readRecords(io: Io, arena: Allocator, target: Target, failure: *ReadFailure) 
     };
 }
 
+fn hasSnapshot(found: []const snapshots.Snapshot, num: u32) bool {
+    for (found) |snapshot| {
+        if (snapshot.num == num) return true;
+    }
+    return false;
+}
+
+// One check per record, of the record's own kernel, so that a sync does not list every snapshot's modules.
+fn recordsMissingModules(
+    io: Io,
+    arena: Allocator,
+    target: Target,
+    config: Config,
+    found: []const snapshots.Snapshot,
+    records: []const store.Stored,
+    failure: *ReadFailure,
+) ![]const u32 {
+    var missing: std.ArrayList(u32) = .empty;
+    for (records) |stored| {
+        if (!hasSnapshot(found, stored.num)) continue;
+        const marker = try std.fmt.allocPrint(arena, "{s}/{d}/{s}/{s}", .{
+            relative(config.snapshots_dir), stored.num, snapshot_leaf, try layout.modulesMarker(arena, stored.record.kernel),
+        });
+        target.root.access(io, marker, .{}) catch |err| switch (err) {
+            error.FileNotFound => try missing.append(arena, stored.num),
+            else => return noteFailure(failure, arena, &.{ target.root_display, "/", marker }, err),
+        };
+    }
+    return missing.items;
+}
+
 pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Config, with_modules: bool, warn: *Io.Writer, failure: *ReadFailure) !SnapshotState {
     const records = try readRecords(io, arena, target, failure);
     const listing = store.listStore(io, arena, target.esp) catch |err|
@@ -296,9 +329,11 @@ pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Confi
         stored.* = zone;
         break :blk stored;
     } else null;
+    const found = try readSnapshots(io, arena, target, config, with_modules, warn, failure);
     return .{
-        .snapshots = try readSnapshots(io, arena, target, config, with_modules, warn, failure),
+        .snapshots = found,
         .records = records.records,
+        .missing_modules = try recordsMissingModules(io, arena, target, config, found, records.records, failure),
         .store_files = store_files,
         .temporary_files = temporary.items,
         .largest = layout.largestFiles(.{ .esp_files = esp_root_files, .versions_with_modules = &.{} }),
@@ -551,6 +586,31 @@ test "readSnapshotState lists records, store files and leftovers" {
     try testing.expectEqualStrings("limen/store/5f3c9a0e1b2d4c6f", read.temporary_files[1]);
     try testing.expectEqual(@as(u64, 1), read.largest.vmlinuz);
     try testing.expect(read.tz == null);
+}
+
+test "readSnapshotState finds the records whose snapshot lacks their kernel's modules" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, "BOOTX64.EFI");
+    const xml = "<snapshot><type>single</type><num>{d}</num><date>2026-12-08 11:37:00</date></snapshot>";
+    for ([_]u32{ 3, 4, 5 }) |num| {
+        try put(tmp.dir, try std.fmt.allocPrint(arena, "boot/limen/records/{d}", .{num}), record_text);
+        try put(tmp.dir, try std.fmt.allocPrint(arena, ".snapshots/{d}/info.xml", .{num}), try std.fmt.allocPrint(arena, xml, .{num}));
+    }
+    try put(tmp.dir, "boot/limen/records/6", record_text);
+    try put(tmp.dir, ".snapshots/3/snapshot/usr/lib/modules/6.18.67_1/modules.builtin", "");
+    try put(tmp.dir, ".snapshots/4/snapshot/usr/lib/modules/6.12.68_1/modules.builtin", "");
+    const target = try openFixture(arena, tmp.dir, .{});
+    defer target.esp.close(testing.io);
+    defer target.conf.?.dir.close(testing.io);
+    var warn: Io.Writer.Allocating = .init(arena);
+    var failure: ReadFailure = undefined;
+    const read = try readSnapshotState(testing.io, arena, target, .{}, false, &warn.writer, &failure);
+    // Record 6 has no snapshot: it is dropped as deleted, so its modules are not looked for.
+    try testing.expectEqualSlices(u32, &.{ 4, 5 }, read.missing_modules);
 }
 
 test "a malformed record is named" {

@@ -156,7 +156,6 @@ exec {lock}>"$image.lock"
 [ -z "$owner" ] || chown "$owner_uid:$owner_gid" "$image.lock"
 flock -n "$lock" || error "another build or fetch of void-$hash is running"
 header "building $image (recipe revision $revision)"
-current_step="building $image"
 rm -rf --one-file-system "$work"
 mkdir -p "$mnt"
 trap cleanup EXIT

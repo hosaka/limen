@@ -54,10 +54,10 @@ boot_guest() {
 }
 
 print_tail() {
-  info "== $1 (last 40 lines)"
+  header "$1 (last 40 lines)"
   # The firmware and Limine draw on the serial line with terminal control sequences, which must not reach the
   # terminal.
-  tail -n 40 "$RUN_DIR/$1" 2>/dev/null | LC_ALL=C tr -cd '[:print:]\t\n' || true
+  tail -n 40 "$RUN_DIR/$1" 2>/dev/null | LC_ALL=C tr -cd '[:print:]\t\n' >&2 || true
 }
 
 failed=0

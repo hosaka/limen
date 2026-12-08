@@ -7,7 +7,10 @@ image, with QEMU's network restricted to a forwarded SSH port on 127.0.0.1. The 
 setup, the EFI variables or the disks of the machine that runs them.
 
 Only one image exists so far, `void`: a Void Linux install on btrfs with an EFI system partition, Limine, two
-kernels (one installed, one in a local package repository inside the image) and a `tester` user.
+kernels (one installed, one in a local package repository inside the image) and a `tester` user. snapper and dbus are installed: the config `root` for `/` (`ALLOW_USERS="tester"`) is copied
+from snapper's default template onto the existing `@snapshots` mounted at `/.snapshots`, `SNAPPER_CONFIGS="root"`
+is set in `/etc/conf.d/snapper`, and the runit service `dbus` is enabled, which starts `snapperd` on demand. The
+image holds neither limen nor its dracut snippet or plugin: the scenarios install them.
 
 The commands below run from the repository root.
 

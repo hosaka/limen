@@ -190,7 +190,7 @@ cp "$recipe/fixtures/xbps.conf" "$mnt/etc/xbps.d/10-limen-image.conf"
 cp /var/db/xbps/keys/* "$mnt/var/db/xbps/keys/"
 
 step "installing the base system"
-xbps_install -c "$cache" base-system limine dracut btrfs-progs efibootmgr openssh util-linux
+xbps_install -c "$cache" base-system limine dracut btrfs-progs efibootmgr openssh util-linux snapper dbus
 
 step "preparing the boot files"
 # cp, not install: the ESP is FAT, which refuses chmod
@@ -257,10 +257,21 @@ chroot "$mnt" chown -R tester:tester /home/tester/.ssh
 chroot "$mnt" ssh-keygen -A
 read -r key_type key _ <"$mnt/etc/ssh/ssh_host_ed25519_key.pub"
 echo "limen-vm $key_type $key" >"$work/known_hosts"
-for service in sshd dhcpcd; do
+for service in sshd dhcpcd dbus; do
   [ -d "$mnt/etc/sv/$service" ] || error "the image has no service $service"
   ln -s "/etc/sv/$service" "$mnt/etc/runit/runsvdir/default/"
 done
+
+step "configuring snapper"
+# create-config refuses the /.snapshots that already is the @snapshots subvolume, so the config comes from the template.
+# dbus starts snapperd on demand, which is why only dbus is enabled as a service.
+mkdir -p "$mnt/etc/snapper/configs" "$mnt/etc/conf.d"
+chroot "$mnt" cp /usr/share/snapper/config-templates/default /etc/snapper/configs/root
+sed -i -e 's|^SUBVOLUME=.*|SUBVOLUME="/"|' -e 's|^ALLOW_USERS=.*|ALLOW_USERS="tester"|' "$mnt/etc/snapper/configs/root"
+echo 'SNAPPER_CONFIGS="root"' >"$mnt/etc/conf.d/snapper"
+grep -qxF 'SUBVOLUME="/"' "$mnt/etc/snapper/configs/root" || error "the snapper config does not set SUBVOLUME"
+grep -qxF 'ALLOW_USERS="tester"' "$mnt/etc/snapper/configs/root" || error "the snapper config does not set ALLOW_USERS"
+grep -qxF 'SNAPPER_CONFIGS="root"' "$mnt/etc/conf.d/snapper" || error "/etc/conf.d/snapper does not set SNAPPER_CONFIGS"
 
 step "booting the image once"
 install -D -m 755 "$recipe/firstboot/run" "$mnt/etc/sv/limen-firstboot/run"

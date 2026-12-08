@@ -58,4 +58,10 @@ msg=$(
 t_eq 1 "$status" "build.sh without sudo and doas exits 1"
 t_eq "[build.sh] must run as root, and neither sudo nor doas is available" "$msg" "build.sh names the problem"
 t_fails "build.sh without sudo and doas creates nothing" test -e "$out"
+
+# build.sh needs root to run, so its snapper setup is checked in the text.
+t_ok "build.sh installs snapper in the base system" grep -qE '^xbps_install .* base-system .*\bsnapper\b' test/vm/void/build.sh
+t_ok "build.sh installs dbus in the base system" grep -qE '^xbps_install .* base-system .*\bdbus\b' test/vm/void/build.sh
+t_ok "build.sh enables dbus next to sshd and dhcpcd" grep -qE '^for service in .*\bdbus\b' test/vm/void/build.sh
+t_ok "build.sh has a configuring snapper step" grep -q '^step "configuring snapper"' test/vm/void/build.sh
 t_done

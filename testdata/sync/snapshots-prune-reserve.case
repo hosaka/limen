@@ -87,7 +87,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 --- stdout
 limen: using /boot/EFI/limine/limine.conf
 limen: kernel 6.18.67_1: vmlinuz-6.18.67_1, initramfs-6.18.67_1.img
-limen: reserve 0 MiB (twice the largest vmlinuz, 0 MiB, plus the largest initramfs, 0 MiB), 0 MiB free on /boot
+limen: reserve 0 MiB (twice (largest vmlinuz 0 MiB + largest initramfs 0 MiB)), 0 MiB free on /boot
 limen: kernel 6.18.67_1 is the default, no older kernels
 limen: dropped the entry of snapshot 1: below the space reserve
 limen: 1 snapshot entry, dropped 1 (below the space reserve), removed 2 unreferenced store files (0 MiB)

@@ -739,11 +739,11 @@ fn printSnapshotDecisions(
     try list_mod.formatSize(w, input.reserve);
     switch (ctx.config.reserve) {
         .auto => {
-            try w.writeAll(" (twice the largest vmlinuz, ");
+            try w.writeAll(" (twice (largest vmlinuz ");
             try list_mod.formatSize(w, largest.vmlinuz);
-            try w.writeAll(", plus the largest initramfs, ");
+            try w.writeAll(" + largest initramfs ");
             try list_mod.formatSize(w, largest.initramfs);
-            try w.writeAll(")");
+            try w.writeAll("))");
         },
         .mib => try w.writeAll(" (configured)"),
     }

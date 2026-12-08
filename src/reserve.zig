@@ -13,7 +13,7 @@ pub fn bytes(r: config.Reserve, largest: layout.Sizes) u64 {
     };
 }
 
-test "auto reserve is twice the largest vmlinuz plus the largest initramfs" {
+test "auto reserve is twice the largest vmlinuz and the largest initramfs together" {
     const largest: layout.Sizes = .{ .vmlinuz = 16 * mib, .initramfs = 116 * mib };
     try testing.expectEqual(@as(u64, 264 * mib), bytes(.auto, largest));
     try testing.expectEqual(@as(u64, 300 * mib), bytes(.{ .mib = 300 }, largest));

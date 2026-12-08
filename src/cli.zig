@@ -1,7 +1,7 @@
 const std = @import("std");
 const testing = std.testing;
 
-pub const Command = enum { sync, list, init, kernel_hook };
+pub const Command = enum { sync, list, init, capture, eliminate, kernel_hook };
 
 pub const Options = struct {
     dry_run: bool = false,
@@ -9,6 +9,8 @@ pub const Options = struct {
     config_path: ?[]const u8 = null,
     root: []const u8 = "/",
     cmdline: ?[]const u8 = null,
+    force: bool = false,
+    numbers: []const u32 = &.{},
 };
 
 pub const Invocation = struct { command: Command, options: Options };
@@ -21,7 +23,7 @@ pub const Parsed = union(enum) {
 };
 
 pub const help_text =
-    \\Usage: limen [options] <command>
+    \\Usage: limen [options] <command> [arguments]
     \\
     \\Keeps the Limine boot menu in sync with the installed kernels.
     \\
@@ -32,6 +34,11 @@ pub const help_text =
     \\  init                 Add the kernels block and the command line macro to
     \\                       limine.conf. --cmdline <value> sets the macro's value
     \\                       (default: the running kernel's command line).
+    \\  capture <N>...       Store the kernel and initramfs for snapper snapshot N and
+    \\                       add its entry. --force captures a snapshot again that
+    \\                       already has an entry.
+    \\  eliminate <N>...     Remove the entry of snapshot N; the snapshot itself is
+    \\                       kept.
     \\
     \\Integration entry points (called by hook scripts, not meant to be typed):
     \\  kernel-hook [<argument>...]
@@ -56,9 +63,19 @@ const value_options = [_]struct { short: ?[]const u8, long: []const u8, option: 
     .{ .short = null, .long = "--cmdline", .option = .cmdline },
 };
 
+fn takesNumbers(command: Command) bool {
+    return command == .capture or command == .eliminate;
+}
+
+fn snapshotNumber(arg: []const u8) ?u32 {
+    for (arg) |c| if (!std.ascii.isDigit(c)) return null;
+    return std.fmt.parseInt(u32, arg, 10) catch null;
+}
+
 pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocator.Error!Parsed {
     var options: Options = .{};
     var command: ?Command = null;
+    var numbers: std.ArrayList(u32) = .empty;
 
     var i: usize = 0;
     next_arg: while (i < args.len) : (i += 1) {
@@ -72,6 +89,10 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
         }
         if (std.mem.eql(u8, arg, "-v") or std.mem.eql(u8, arg, "--verbose")) {
             options.verbose = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--force")) {
+            options.force = true;
             continue;
         }
 
@@ -99,13 +120,21 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
 
         if (std.mem.startsWith(u8, arg, "-")) return usageError(arena, "unknown option '{s}'", .{arg});
 
-        if (command) |chosen| return usageError(arena, "'{s}' takes no arguments", .{@tagName(chosen)});
+        if (command) |chosen| {
+            if (!takesNumbers(chosen)) return usageError(arena, "'{s}' takes no arguments", .{@tagName(chosen)});
+            try numbers.append(arena, snapshotNumber(arg) orelse return usageError(arena, "'{s}' is not a snapshot number", .{arg}));
+            continue;
+        }
         command = if (std.mem.eql(u8, arg, "sync"))
             .sync
         else if (std.mem.eql(u8, arg, "list"))
             .list
         else if (std.mem.eql(u8, arg, "init"))
             .init
+        else if (std.mem.eql(u8, arg, "capture"))
+            .capture
+        else if (std.mem.eql(u8, arg, "eliminate"))
+            .eliminate
         else if (std.mem.eql(u8, arg, "kernel-hook"))
             .kernel_hook
         else
@@ -115,6 +144,11 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
 
     const chosen = command orelse return .{ .usage_error = "missing command" };
     if (options.cmdline != null and chosen != .init) return .{ .usage_error = "'--cmdline' only applies to init" };
+    if (options.force and chosen != .capture) return .{ .usage_error = "'--force' only applies to capture" };
+    if (takesNumbers(chosen) and numbers.items.len == 0) {
+        return usageError(arena, "'{s}' needs at least one snapshot number", .{@tagName(chosen)});
+    }
+    options.numbers = numbers.items;
     return .{ .run = .{ .command = chosen, .options = options } };
 }
 
@@ -173,6 +207,14 @@ test "usage errors" {
         .{ .args = &.{ "init", "--cmdline=a\nb" }, .message = "option '--cmdline' must be a single line" },
         .{ .args = &.{ "init", "--cmdline", "a\rb" }, .message = "option '--cmdline' must be a single line" },
         .{ .args = &.{ "init", "extra" }, .message = "'init' takes no arguments" },
+        .{ .args = &.{"capture"}, .message = "'capture' needs at least one snapshot number" },
+        .{ .args = &.{ "-n", "eliminate" }, .message = "'eliminate' needs at least one snapshot number" },
+        .{ .args = &.{ "capture", "4", "x" }, .message = "'x' is not a snapshot number" },
+        .{ .args = &.{ "eliminate", "+4" }, .message = "'+4' is not a snapshot number" },
+        .{ .args = &.{ "capture", "1_0" }, .message = "'1_0' is not a snapshot number" },
+        .{ .args = &.{ "capture", "4294967296" }, .message = "'4294967296' is not a snapshot number" },
+        .{ .args = &.{ "sync", "--force" }, .message = "'--force' only applies to capture" },
+        .{ .args = &.{ "eliminate", "4", "--force" }, .message = "'--force' only applies to capture" },
     };
     for (cases) |c| try testing.expectEqualStrings(c.message, (try parse(arena, c.args)).usage_error);
 }
@@ -186,4 +228,20 @@ test "init takes --cmdline anywhere on the line" {
     try testing.expectEqualStrings("root=x rw", spaced.run.options.cmdline.?);
     const inline_value = try parse(arena, &.{ "--cmdline=y", "init" });
     try testing.expectEqualStrings("y", inline_value.run.options.cmdline.?);
+}
+
+test "capture and eliminate take snapshot numbers" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const captured = try parse(arena, &.{ "capture", "4", "12" });
+    try testing.expectEqual(Command.capture, captured.run.command);
+    try testing.expectEqualSlices(u32, &.{ 4, 12 }, captured.run.options.numbers);
+    try testing.expect(!captured.run.options.force);
+    const forced = try parse(arena, &.{ "--force", "capture", "4", "-n", "4294967295" });
+    try testing.expect(forced.run.options.force and forced.run.options.dry_run);
+    try testing.expectEqualSlices(u32, &.{ 4, 4294967295 }, forced.run.options.numbers);
+    const eliminated = try parse(arena, &.{ "eliminate", "7" });
+    try testing.expectEqual(Command.eliminate, eliminated.run.command);
+    try testing.expectEqualSlices(u32, &.{7}, eliminated.run.options.numbers);
 }

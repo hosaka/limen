@@ -65,7 +65,8 @@ pub fn environment(arena: Allocator, config: Config, live: ?Live) Allocator.Erro
     return .{ .support = .{ .active = .{ .subvol_prefix = active_prefix } }, .booted = booted };
 }
 
-pub const NewFile = struct { digest: record.Digest, size: u64 };
+/// A file a capture adds to the store; `source` is its name in the ESP root.
+pub const NewFile = struct { digest: record.Digest, size: u64, source: []const u8 };
 pub const Capture = struct { num: u32, record: record.Record, new_files: []const NewFile };
 
 pub const Input = struct {
@@ -82,6 +83,8 @@ pub const Input = struct {
     overlay: []const []const u8,
     append: []const u8,
     tz: ?*const std.tz.Tz,
+    /// Records removed by hand; the files only they use become unreferenced.
+    eliminated: []const u32 = &.{},
 };
 
 pub const DropReason = enum { snapshot_deleted, store_file_missing, max_entries, reserve };
@@ -95,6 +98,9 @@ pub const Planned = struct {
     freed_bytes: u64,
     unrendered: []const u32,
     entries: []const u8,
+    /// The block without the dropped and the captured entries, set when captures add store files while others are
+    /// deleted: it is written before the copies so that the freed space is there first.
+    interim_entries: ?[]const u8,
 };
 
 pub const Outcome = union(enum) {
@@ -174,10 +180,26 @@ fn unreferencedBytes(kept: []const Candidate, input: Input) u64 {
     return total;
 }
 
+fn addsFiles(kept: []const Candidate, input: Input) bool {
+    for (kept) |c| {
+        if (c.is_capture and findCapture(input, c.stored.num).?.new_files.len > 0) return true;
+    }
+    return false;
+}
+
+fn withoutCaptures(arena: Allocator, kept: []const Candidate) Allocator.Error![]const store.Stored {
+    var records: std.ArrayList(store.Stored) = .empty;
+    for (kept) |c| {
+        if (!c.is_capture) try records.append(arena, c.stored);
+    }
+    return records.items;
+}
+
 pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
     var candidates: std.ArrayList(Candidate) = .empty;
     for (input.records) |stored| {
-        if (findCapture(input, stored.num) == null) try candidates.append(arena, .{ .stored = stored, .is_capture = false });
+        const replaced = findCapture(input, stored.num) != null or std.mem.findScalar(u32, input.eliminated, stored.num) != null;
+        if (!replaced) try candidates.append(arena, .{ .stored = stored, .is_capture = false });
     }
     for (input.captures) |c| {
         try candidates.append(arena, .{ .stored = .{ .num = c.num, .record = c.record }, .is_capture = true });
@@ -247,19 +269,26 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
         .freed_bytes = unreferencedBytes(kept.items, input),
         .unrendered = unrendered.items,
         .entries = try renderEntries(arena, input, kept_records),
+        .interim_entries = if (addsFiles(kept.items, input) and delete_store.items.len > 0)
+            try renderEntries(arena, input, try withoutCaptures(arena, kept.items))
+        else
+            null,
     } };
+}
+
+pub fn skips(skip: SkipTypes, kind: snapper.Kind) bool {
+    return switch (kind) {
+        .single => skip.single,
+        .pre => skip.pre,
+        .post => skip.post,
+    };
 }
 
 /// Null when nothing keeps a capture from giving the snapshot an entry. The snapshot must have been read with its
 /// module directories.
 pub fn noEntryReason(snapshot: Snapshot, skip: SkipTypes, kernels: []const layout.Kernel) ?[]const u8 {
     const info = snapshot.info orelse return "invalid info.xml";
-    const skipped = switch (info.kind) {
-        .single => skip.single,
-        .pre => skip.pre,
-        .post => skip.post,
-    };
-    if (skipped) return "skip_types";
+    if (skips(skip, info.kind)) return "skip_types";
     if (layout.newestCapturable(kernels, snapshot.versions_with_modules) == null) return "no modules for any kernel on the ESP";
     return null;
 }
@@ -349,6 +378,10 @@ fn snap(num: u32, description: ?[]const u8) Snapshot {
 
 fn file(c: u8, size: u64) store.StoreFile {
     return .{ .name = storeName(c), .size = size };
+}
+
+fn newFile(c: u8, size: u64) NewFile {
+    return .{ .digest = digestOf(c), .size = size, .source = "vmlinuz-6.18.67_1" };
 }
 
 fn baseInput(snaps: []const Snapshot, records: []const store.Stored, files: []const store.StoreFile) Input {
@@ -500,7 +533,7 @@ test "a capture the reserve would drop is refused" {
     const snaps = [_]Snapshot{ snap(1, null), snap(2, null) };
     const records = [_]store.Stored{storedRecord(1, 'a', 'b')};
     const files = [_]store.StoreFile{ file('a', 50 * mib), file('b', 50 * mib) };
-    const new_files = [_]NewFile{ .{ .digest = digestOf('c'), .size = 60 * mib }, .{ .digest = digestOf('d'), .size = 60 * mib } };
+    const new_files = [_]NewFile{ newFile('c', 60 * mib), newFile('d', 60 * mib) };
     const captures = [_]Capture{.{ .num = 2, .record = storedRecord(2, 'c', 'd').record, .new_files = &new_files }};
     var in = baseInput(&snaps, &records, &files);
     in.captures = &captures;
@@ -517,7 +550,7 @@ test "a capture that fits is planned with its new bytes" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const snaps = [_]Snapshot{snap(2, null)};
-    const new_files = [_]NewFile{ .{ .digest = digestOf('c'), .size = 10 * mib }, .{ .digest = digestOf('d'), .size = 20 * mib } };
+    const new_files = [_]NewFile{ newFile('c', 10 * mib), newFile('d', 20 * mib) };
     const captures = [_]Capture{.{ .num = 2, .record = storedRecord(2, 'c', 'd').record, .new_files = &new_files }};
     var in = baseInput(&snaps, &.{}, &.{});
     in.captures = &captures;
@@ -540,6 +573,78 @@ test "a capture older than max_entries is refused" {
     const outcome = try plan(arena_state.allocator(), in);
     try testing.expectEqual(1, outcome.capture_refused.num);
     try testing.expectEqual(DropReason.max_entries, outcome.capture_refused.reason);
+}
+
+test "captures sharing a new file count it once" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{ snap(5, null), snap(6, null) };
+    const new_files = [_]NewFile{ newFile('c', 10 * mib), newFile('d', 20 * mib) };
+    const captures = [_]Capture{
+        .{ .num = 5, .record = storedRecord(5, 'c', 'd').record, .new_files = &new_files },
+        .{ .num = 6, .record = storedRecord(6, 'c', 'd').record, .new_files = &new_files },
+    };
+    var in = baseInput(&snaps, &.{}, &.{});
+    in.captures = &captures;
+    in.free = 30 * mib;
+    const planned = try planOk(arena_state.allocator(), in);
+    try testing.expectEqual(30 * mib, planned.new_bytes);
+    try testing.expectEqual(2, planned.kept.len);
+}
+
+test "an eliminated record goes with the files only it used" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{ snap(1, null), snap(2, null) };
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'a', 'c') };
+    const files = [_]store.StoreFile{ file('a', 5), file('b', 7), file('c', 11) };
+    var in = baseInput(&snaps, &records, &files);
+    in.eliminated = &.{1};
+    const planned = try planOk(arena_state.allocator(), in);
+    try testing.expectEqual(0, planned.drops.len);
+    try testing.expectEqual(1, planned.kept.len);
+    try testing.expectEqual(2, planned.kept[0].num);
+    try testing.expectEqual(1, planned.delete_store.len);
+    try testing.expectEqualStrings(storeName('b'), planned.delete_store[0]);
+    try testing.expectEqual(7, planned.freed_bytes);
+    try testing.expect(std.mem.find(u8, planned.entries, "//1  ") == null);
+}
+
+test "a capture that adds files while others are deleted renders the block without both first" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{ snap(2, null), snap(3, null) };
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'e', 'f') };
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1), file('e', 1), file('f', 1) };
+    const new_files = [_]NewFile{ newFile('c', 1), newFile('d', 1) };
+    const captures = [_]Capture{.{ .num = 3, .record = storedRecord(3, 'c', 'd').record, .new_files = &new_files }};
+    var in = baseInput(&snaps, &records, &files);
+    in.captures = &captures;
+    const planned = try planOk(arena_state.allocator(), in);
+    try expectDrops(&.{1}, .snapshot_deleted, planned);
+    const interim = planned.interim_entries.?;
+    try testing.expect(std.mem.find(u8, interim, "//2  ") != null);
+    try testing.expect(std.mem.find(u8, interim, "//3  ") == null);
+    try testing.expect(std.mem.find(u8, planned.entries, "//3  ") != null);
+}
+
+test "one phase is enough when a capture adds no files or nothing is deleted" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const snaps = [_]Snapshot{ snap(2, null), snap(3, null) };
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'e', 'f') };
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1), file('e', 1), file('f', 1) };
+    const shared = [_]Capture{.{ .num = 3, .record = storedRecord(3, 'e', 'f').record, .new_files = &.{} }};
+    var in = baseInput(&snaps, &records, &files);
+    in.captures = &shared;
+    try testing.expect((try planOk(arena, in)).interim_entries == null);
+
+    const new_files = [_]NewFile{ newFile('c', 1), newFile('d', 1) };
+    const adding = [_]Capture{.{ .num = 3, .record = storedRecord(3, 'c', 'd').record, .new_files = &new_files }};
+    var nothing_deleted = baseInput(&snaps, records[1..], files[2..]);
+    nothing_deleted.captures = &adding;
+    try testing.expect((try planOk(arena, nothing_deleted)).interim_entries == null);
 }
 
 test "invalid metadata keeps the record without an entry" {

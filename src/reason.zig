@@ -14,6 +14,8 @@ pub fn reason(err: anyerror) []const u8 {
         error.OutOfMemory => "out of memory",
         error.Malformed => "malformed record",
         error.UnknownFormat => "unknown record format",
+        error.SourceChanged => "the source changed while it was copied",
+        error.CopyCorrupt => "the copy did not read back the same",
         else => @errorName(err),
     };
 }
@@ -37,6 +39,11 @@ test "directory errors" {
 test "record errors" {
     try std.testing.expectEqualStrings("malformed record", reason(error.Malformed));
     try std.testing.expectEqualStrings("unknown record format", reason(error.UnknownFormat));
+}
+
+test "store copy errors" {
+    try std.testing.expectEqualStrings("the source changed while it was copied", reason(error.SourceChanged));
+    try std.testing.expectEqualStrings("the copy did not read back the same", reason(error.CopyCorrupt));
 }
 
 test "other errors fall back to the error name" {

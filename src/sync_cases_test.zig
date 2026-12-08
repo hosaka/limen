@@ -6,6 +6,7 @@ const testing = std.testing;
 const build_options = @import("build_options");
 const cli = @import("cli.zig");
 const commands = @import("commands.zig");
+const snapshot_commands = @import("snapshot_commands.zig");
 const config_file = @import("config.zig");
 const esp_files = @import("esp.zig");
 const lock = @import("lock.zig");
@@ -18,19 +19,21 @@ const limen_path = "boot/limen";
 const store_path = "boot/limen/store";
 const section_prefix = "--- ";
 const file_section_prefix = "file ";
+const expected_file_prefix = "expected ";
 
 // A case file is a list of sections, each started by a "--- name" line: tree (files, one per line, "path <<< content"
 // or a trailing "/" for a directory), "file <path>" (a file whose content is the whole section), config,
 // limine.conf (input), mountinfo and cmdline (the running system; without both the root is not the running
 // system), space ("<free> <total>" of the ESP in bytes), command (the command line after "limen", default sync),
-// expected (final limine.conf) or error (stderr of a failing run), stdout and stderr of the first run, log (the
-// first run's log line without its timestamp) and remaining (every file under boot/limen after the first run,
-// sorted).
+// expected (final limine.conf) or error (stderr of a failing run), "expected <path>" (a file's content after the
+// first run), stdout and stderr of the first run, log (the first run's log line without its timestamp) and
+// remaining (every file under boot/limen after the first run, sorted).
 const File = struct { path: []const u8, content: []const u8 };
 
 const Case = struct {
     tree: []const u8 = "",
     files: []const File = &.{},
+    expected_files: []const File = &.{},
     config: ?[]const u8 = null,
     limine_conf: ?[]const u8 = null,
     mountinfo: ?[]const u8 = null,
@@ -45,9 +48,11 @@ const Case = struct {
     remaining: ?[]const u8 = null,
 };
 
+const CaseFiles = struct { input: std.ArrayList(File) = .empty, expected: std.ArrayList(File) = .empty };
+
 fn parseCase(arena: Allocator, text: []const u8) !Case {
     var result: Case = .{};
-    var files: std.ArrayList(File) = .empty;
+    var files: CaseFiles = .{};
     var section: ?[]const u8 = null;
     var start: usize = 0;
     var offset: usize = 0;
@@ -63,13 +68,16 @@ fn parseCase(arena: Allocator, text: []const u8) !Case {
         offset = next;
     }
     if (section) |name| try setSection(arena, &result, &files, name, text[start..]);
-    result.files = files.items;
+    result.files = files.input.items;
+    result.expected_files = files.expected.items;
     return result;
 }
 
-fn setSection(arena: Allocator, result: *Case, files: *std.ArrayList(File), name: []const u8, content: []const u8) !void {
+fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const u8, content: []const u8) !void {
     if (std.mem.startsWith(u8, name, file_section_prefix)) {
-        try files.append(arena, .{ .path = name[file_section_prefix.len..], .content = content });
+        try files.input.append(arena, .{ .path = name[file_section_prefix.len..], .content = content });
+    } else if (std.mem.startsWith(u8, name, expected_file_prefix)) {
+        try files.expected.append(arena, .{ .path = name[expected_file_prefix.len..], .content = content });
     } else if (std.mem.eql(u8, name, "tree")) {
         result.tree = content;
     } else if (std.mem.eql(u8, name, "config")) {
@@ -221,9 +229,12 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .live = setup.live,
         .space_override = setup.space,
     };
+    const options = setup.invocation.options;
     const exit = switch (setup.invocation.command) {
         .sync => commands.sync(&ctx, .interactive),
         .kernel_hook => commands.sync(&ctx, .hook),
+        .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),
+        .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
         else => return error.UnsupportedCaseCommand,
     };
     return .{ .exit = exit, .out = out.written(), .err = err.written() };
@@ -277,6 +288,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     }
     if (case.stdout) |stdout| try testing.expectEqualStrings(stdout, first.out);
     try testing.expectEqualStrings(case.stderr orelse "", first.err);
+    for (case.expected_files) |file| try testing.expectEqualStrings(file.content, try readAll(arena, root, file.path));
     if (case.log) |expected_log| {
         const log_text = try readAll(arena, root, log.path);
         const first_line = log_text[0 .. std.mem.findScalar(u8, log_text, '\n') orelse log_text.len];
@@ -290,6 +302,12 @@ fn runCase(arena: Allocator, case: Case) !void {
 
     // The ESP's free space follows the store, so the second run sees what the first one removed or added.
     if (setup.space) |*space| space.free = space.free + initial_store_bytes - store_listing.file_bytes;
+    // Repeating a capture or an eliminate is not a no-op by design, but the sync they include must leave nothing
+    // for a sync to do.
+    switch (setup.invocation.command) {
+        .capture, .eliminate => setup.invocation.command = .sync,
+        else => {},
+    }
     const settled_tree = try snapshotTree(arena, root);
     const second = try run(arena, root, setup);
     try testing.expectEqual(commands.Exit.ok, second.exit);

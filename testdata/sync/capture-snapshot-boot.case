@@ -1,0 +1,36 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+usr/lib/modules/6.18.67_1/modules.builtin
+run/
+var/log/
+.snapshots/4/info.xml <<< <?xml version="1.0"?><snapshot><type>single</type><num>4</num><date>2026-12-03 18:45:00</date><description>after update</description><cleanup>number</cleanup></snapshot>
+.snapshots/4/snapshot/usr/lib/modules/6.18.67_1/modules.builtin
+--- mountinfo
+28 1 0:50 / / rw,relatime - overlay overlay rw,lowerdir=/run/rootfsbase,upperdir=/run/overlayfs,workdir=/run/ovlwork
+33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
+35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=259,subvol=/@snapshots
+--- cmdline
+root=UUID=abc rootflags=subvol=/@snapshots/4/snapshot rw quiet rd.overlay=1
+--- command
+capture 4
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+# BEGIN limen snapshots
+# END limen snapshots
+
+/Windows
+    protocol: efi
+--- error
+limen: booted into snapshot 4, the ESP was not changed

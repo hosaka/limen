@@ -1,5 +1,4 @@
 const std = @import("std");
-const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const layout = @import("layout.zig");
@@ -27,7 +26,8 @@ pub const SyncInput = struct {
     temporary_files: []const []const u8 = &.{},
 };
 
-pub const StoreCopy = struct { source: Io.Dir, name: []const u8, digest: record.Digest };
+/// `source` is the file's name in the ESP root.
+pub const StoreCopy = struct { source: []const u8, digest: record.Digest };
 
 pub const SnapshotEntries = struct {
     kept: []const store.Stored,
@@ -40,6 +40,9 @@ pub const Plan = struct {
     efi_updates: []const EfiBinary,
     current_conf: []const u8,
     new_conf: ?[]const u8,
+    /// limine.conf without the dropped and the new snapshot entries, written before the store copies when a capture
+    /// adds store files while others are deleted.
+    interim_conf: ?[]const u8 = null,
     kernels: []const layout.Kernel,
     skipped: []const layout.Kernel,
     store_copies: []const StoreCopy = &.{},
@@ -94,9 +97,12 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
                 .capture_refused => |refused| return .{ .problem = .{ .capture_refused = refused } },
             };
             snapshot_entries = planned.entries;
-            const record_deletes = try arena.alloc(u32, planned.drops.len);
-            for (planned.drops, record_deletes) |drop, *num| num.* = drop.num;
-            plan.record_deletes = record_deletes;
+            if (planned.interim_entries) |interim| {
+                plan.interim_conf = try replaceBlocks(arena, input.conf_text, parsed, entries.written(), interim);
+            }
+            plan.store_copies = try storeCopies(arena, snapshot_input.captures);
+            plan.record_writes = try recordWrites(arena, snapshot_input);
+            plan.record_deletes = try recordDeletes(arena, snapshot_input, planned.drops);
             plan.store_deletes = planned.delete_store;
             plan.temporary_deletes = input.temporary_files;
             plan.drops = planned.drops;
@@ -112,6 +118,50 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
     const text = try replaceBlocks(arena, input.conf_text, parsed, entries.written(), snapshot_entries);
     plan.new_conf = if (std.mem.eql(u8, text, input.conf_text)) null else text;
     return .{ .ok = plan };
+}
+
+fn storeCopies(arena: Allocator, captures: []const snapshots.Capture) Allocator.Error![]const StoreCopy {
+    var copies: std.ArrayList(StoreCopy) = .empty;
+    for (captures) |c| {
+        next_file: for (c.new_files) |new_file| {
+            for (copies.items) |*copy| {
+                if (std.mem.eql(u8, copy.digest[0..store.name_len], new_file.digest[0..store.name_len])) continue :next_file;
+            }
+            try copies.append(arena, .{ .source = new_file.source, .digest = new_file.digest });
+        }
+    }
+    return copies.items;
+}
+
+fn findRecord(records: []const store.Stored, num: u32) ?record.Record {
+    for (records) |stored| {
+        if (stored.num == num) return stored.record;
+    }
+    return null;
+}
+
+fn sameRecord(a: record.Record, b: record.Record) bool {
+    return std.mem.eql(u8, a.kernel, b.kernel) and std.mem.eql(u8, &a.vmlinuz, &b.vmlinuz) and std.mem.eql(u8, &a.initramfs, &b.initramfs);
+}
+
+fn recordWrites(arena: Allocator, input: snapshots.Input) Allocator.Error![]const store.Stored {
+    var writes: std.ArrayList(store.Stored) = .empty;
+    for (input.captures) |c| {
+        if (findRecord(input.records, c.num)) |existing| {
+            if (sameRecord(existing, c.record)) continue;
+        }
+        try writes.append(arena, .{ .num = c.num, .record = c.record });
+    }
+    return writes.items;
+}
+
+fn recordDeletes(arena: Allocator, input: snapshots.Input, drops: []const snapshots.Drop) Allocator.Error![]const u32 {
+    var deletes: std.ArrayList(u32) = .empty;
+    for (input.eliminated) |num| {
+        if (findRecord(input.records, num) != null) try deletes.append(arena, num);
+    }
+    for (drops) |drop| try deletes.append(arena, drop.num);
+    return deletes.items;
 }
 
 fn replaceBlocks(arena: Allocator, text: []const u8, parsed: limine_conf.Parsed, kernel_entries: []const u8, snapshot_entries: ?[]const u8) Allocator.Error![]const u8 {
@@ -310,6 +360,76 @@ test "a snapshots block before the kernels block" {
         conf_prefix ++ "# BEGIN limen snapshots\n# END limen snapshots\n" ++ synced_kernels ++ "/Windows\n",
         plan.new_conf.?,
     );
+}
+
+const digest_d: record.Digest = @splat('d');
+
+test "captures become record writes and store copies" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ synced_kernels ++ snapshots_block;
+    const records = [_]store.Stored{.{ .num = 2, .record = .{ .kernel = "6.18.67_1", .vmlinuz = digest_a, .initramfs = digest_b } }};
+    const files = [_]store.StoreFile{ .{ .name = digest_a[0..32], .size = 3 }, .{ .name = digest_b[0..32], .size = 5 } };
+    const new_files = [_]snapshots.NewFile{
+        .{ .digest = digest_c, .size = 7, .source = "vmlinuz-6.18.70_1" },
+        .{ .digest = digest_d, .size = 9, .source = "initramfs-6.18.70_1.img" },
+    };
+    const new_record: record.Record = .{ .kernel = "6.18.70_1", .vmlinuz = digest_c, .initramfs = digest_d };
+    const captures = [_]snapshots.Capture{
+        .{ .num = 2, .record = records[0].record, .new_files = &.{} },
+        .{ .num = 3, .record = new_record, .new_files = &new_files },
+        .{ .num = 4, .record = new_record, .new_files = &new_files },
+    };
+    var snapshot_input = snapshotInput(&.{ snapshot(2), snapshot(3), snapshot(4) }, &records, &files);
+    snapshot_input.captures = &captures;
+    var input = kernelsOnly(conf);
+    input.snapshots = .{ .active = snapshot_input };
+    const plan = (try planSync(arena_state.allocator(), input)).ok;
+    // Capturing 2 again gives the record it has, so it is not rewritten.
+    try testing.expectEqual(2, plan.record_writes.len);
+    try testing.expectEqual(3, plan.record_writes[0].num);
+    try testing.expectEqual(4, plan.record_writes[1].num);
+    try testing.expectEqual(2, plan.store_copies.len);
+    try testing.expectEqualStrings("vmlinuz-6.18.70_1", plan.store_copies[0].source);
+    try testing.expectEqualSlices(u8, &digest_c, &plan.store_copies[0].digest);
+    try testing.expectEqualStrings("initramfs-6.18.70_1.img", plan.store_copies[1].source);
+    try testing.expect(plan.interim_conf == null);
+}
+
+test "a capture that frees store files first plans limine.conf without the old and the new entries" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ synced_kernels ++ snapshots_block;
+    const new_files = [_]snapshots.NewFile{.{ .digest = digest_d, .size = 9, .source = "vmlinuz-6.18.70_1" }};
+    const captures = [_]snapshots.Capture{.{ .num = 3, .record = .{ .kernel = "6.18.70_1", .vmlinuz = digest_d, .initramfs = digest_b }, .new_files = &new_files }};
+    var snapshot_input = snapshotInput(&.{ snapshot(2), snapshot(3) }, &two_records, &three_files);
+    snapshot_input.captures = &captures;
+    var input = kernelsOnly(conf);
+    input.snapshots = .{ .active = snapshot_input };
+    const plan = (try planSync(arena_state.allocator(), input)).ok;
+    try testing.expectEqualSlices(u32, &.{1}, plan.record_deletes);
+    const interim = plan.interim_conf.?;
+    try testing.expect(std.mem.startsWith(u8, interim, conf_prefix ++ synced_kernels ++ "# BEGIN limen snapshots\n"));
+    try testing.expect(std.mem.find(u8, interim, "//2  ") != null);
+    try testing.expect(std.mem.find(u8, interim, "//1  ") == null);
+    try testing.expect(std.mem.find(u8, interim, "//3  ") == null);
+    try testing.expect(std.mem.find(u8, plan.new_conf.?, "//3  ") != null);
+}
+
+test "eliminated records are deleted" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ synced_kernels ++ snapshots_block;
+    var snapshot_input = snapshotInput(&.{ snapshot(1), snapshot(2) }, &two_records, &three_files);
+    snapshot_input.eliminated = &.{2};
+    var input = kernelsOnly(conf);
+    input.snapshots = .{ .active = snapshot_input };
+    const plan = (try planSync(arena_state.allocator(), input)).ok;
+    try testing.expectEqualSlices(u32, &.{2}, plan.record_deletes);
+    try testing.expectEqual(0, plan.drops.len);
+    try testing.expectEqual(1, plan.store_deletes.len);
+    try testing.expectEqualStrings(digest_b[0..32], plan.store_deletes[0]);
+    try testing.expectEqual(1, plan.snapshot_entries.?.rendered);
 }
 
 test "a refused capture is a problem" {

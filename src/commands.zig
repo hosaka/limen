@@ -39,11 +39,11 @@ pub const Context = struct {
     space_override: ?esp_files.Space = null,
 };
 
-const Outcome = struct {
+pub const Outcome = struct {
     text: []const u8 = "",
 
     // The stderr message and the log outcome share this one formatting so they cannot drift.
-    fn fail(self: *Outcome, ctx: *const Context, comptime fmt: []const u8, args: anytype) Exit {
+    pub fn fail(self: *Outcome, ctx: *const Context, comptime fmt: []const u8, args: anytype) Exit {
         const message = std.fmt.allocPrint(ctx.arena, fmt, args) catch "out of memory";
         ctx.err.print("limen: {s}\n", .{message}) catch {};
         self.text = std.fmt.allocPrint(ctx.arena, "error: {s}", .{message}) catch "error: out of memory";
@@ -118,6 +118,21 @@ pub fn list(ctx: *const Context) Exit {
 }
 
 pub fn sync(ctx: *const Context, mode: Mode) Exit {
+    const job: SyncJob = .{ .mode = mode };
+    return runLocked(ctx, mode, if (mode == .hook) "kernel-hook" else "sync", job);
+}
+
+const SyncJob = struct {
+    mode: Mode,
+
+    pub fn run(self: SyncJob, ctx: *const Context, target: state.Target, conf: state.Conf, outcome: *Outcome) Exit {
+        return syncLocked(ctx, target, conf, self.mode, outcome);
+    }
+};
+
+/// Opens the ESP and limine.conf, then holds the lock while `job.run(ctx, target, conf, outcome)` reads, plans and
+/// executes, and logs its outcome under the command's name.
+pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, job: anytype) Exit {
     const io = ctx.io;
     var read_failure: state.ReadFailure = undefined;
     const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config, &read_failure) catch |err| {
@@ -140,8 +155,8 @@ pub fn sync(ctx: *const Context, mode: Mode) Exit {
     defer if (lock_file) |file| file.close(io);
 
     var outcome: Outcome = .{};
-    const exit = syncLocked(ctx, target, conf, mode, &outcome);
-    if (!ctx.dry_run) appendLog(ctx, if (mode == .hook) "kernel-hook" else "sync", outcome.text);
+    const exit = job.run(ctx, target, conf, &outcome);
+    if (!ctx.dry_run) appendLog(ctx, command, outcome.text);
     return exit;
 }
 
@@ -159,7 +174,7 @@ fn printMissingEsp(ctx: *const Context) void {
     ctx.err.print("limen: the ESP {s} does not exist\n", .{esp_display}) catch {};
 }
 
-fn failRead(ctx: *const Context, outcome: *Outcome, err: anyerror, failure: state.ReadFailure) Exit {
+pub fn failRead(ctx: *const Context, outcome: *Outcome, err: anyerror, failure: state.ReadFailure) Exit {
     return outcome.fail(ctx, "{s}", .{readFailureMessage(ctx, err, failure)});
 }
 
@@ -167,6 +182,9 @@ fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failure: 
     if (failure.deleting) {
         const conf_state = if (failure.conf_replaced) "was updated" else "is unchanged";
         return outcome.fail(ctx, "could not delete {s}: {s}, {s} {s}", .{ failure.path, reason(failure.err), conf.display, conf_state });
+    }
+    if (failure.interim) {
+        return outcome.fail(ctx, "could not write {s}: {s}, {s} was updated without the new entries", .{ failure.path, reason(failure.err), conf.display });
     }
     if (failure.conf_replaced) {
         return outcome.fail(ctx, "could not sync {s} after replacing it: {s}", .{ conf.display, reason(failure.err) });
@@ -281,7 +299,7 @@ fn printInitHint(ctx: *const Context, conf_text: []const u8) void {
     ctx.err.print("Run 'limen init' to add it, or add these lines before the first entry:\n{s}", .{lines}) catch {};
 }
 
-const SnapshotRead = struct {
+pub const SnapshotRead = struct {
     snapshots: plan_mod.Snapshots = .copy,
     temporary_files: []const []const u8 = &.{},
     largest: layout.Sizes = .{ .vmlinuz = 0, .initramfs = 0 },
@@ -289,7 +307,14 @@ const SnapshotRead = struct {
 
 // Records and the store are read only when the snapshots block is limen's to plan: in a snapshot boot, with
 // support inactive or without the snapshots pair they stay untouched, malformed records included.
-fn readSnapshotInput(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput, env: snapshots.Environment, failure: *state.ReadFailure) !SnapshotRead {
+pub fn readSnapshotInput(
+    ctx: *const Context,
+    target: state.Target,
+    input: plan_mod.SyncInput,
+    env: snapshots.Environment,
+    with_modules: bool,
+    failure: *state.ReadFailure,
+) !SnapshotRead {
     if (env.booted != .normal) return .{};
     const subvol_prefix = switch (env.support) {
         .off => return .{ .snapshots = .empty },
@@ -302,7 +327,7 @@ fn readSnapshotInput(ctx: *const Context, target: state.Target, input: plan_mod.
     };
     if (parsed.snapshots == null) return .{};
 
-    const read = try state.readSnapshotState(ctx.io, ctx.arena, target, ctx.config, ctx.verbose, ctx.err, failure);
+    const read = try state.readSnapshotState(ctx.io, ctx.arena, target, ctx.config, with_modules, ctx.err, failure);
     const space = ctx.space_override orelse esp_files.space(target.esp) catch |err| {
         failure.* = .{ .path = target.esp_display, .err = err };
         return err;
@@ -329,15 +354,14 @@ fn readSnapshotInput(ctx: *const Context, target: state.Target, input: plan_mod.
 }
 
 fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, mode: Mode, outcome: *Outcome) Exit {
-    const io = ctx.io;
     const env = snapshots.environment(ctx.arena, ctx.config, ctx.live) catch
         return outcome.fail(ctx, "could not read the system state: out of memory, nothing was changed", .{});
     var read_failure: state.ReadFailure = undefined;
-    var input = state.readSyncInput(io, ctx.arena, target, conf, ctx.config, &read_failure) catch |err| {
+    var input = state.readSyncInput(ctx.io, ctx.arena, target, conf, ctx.config, &read_failure) catch |err| {
         return failRead(ctx, outcome, err, read_failure);
     };
     input.booted = env.booted;
-    const snapshot_read = readSnapshotInput(ctx, target, input, env, &read_failure) catch |err| {
+    const snapshot_read = readSnapshotInput(ctx, target, input, env, ctx.verbose, &read_failure) catch |err| {
         return failRead(ctx, outcome, err, read_failure);
     };
     input.snapshots = snapshot_read.snapshots;
@@ -347,22 +371,79 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, mode:
         return outcome.fail(ctx, "planning failed: out of memory, nothing was changed", .{});
     const plan = switch (result) {
         .ok => |plan| plan,
-        .problem => |problem| switch (problem) {
-            .snapshot_boot => |num| return refuseSnapshotBoot(ctx, mode, outcome, num),
-            .conf => |conf_problem| {
-                printKernelWarnings(ctx, target, input.discovery);
-                const exit = outcome.fail(ctx, "{s}, nothing was changed", .{describeProblem(ctx, conf_problem, conf.display)});
-                if (conf_problem == .no_kernels_block) printInitHint(ctx, input.conf_text);
-                return exit;
-            },
-            .no_kernels => {
-                printKernelWarnings(ctx, target, input.discovery);
-                return outcome.fail(ctx, "no kernels with modules in {s}, nothing was changed", .{target.esp_display});
-            },
-            // sync plans no captures.
-            .capture_refused => unreachable,
-        },
+        .problem => |problem| return failProblem(ctx, target, conf, mode, input, problem, outcome),
     };
+    return finish(ctx, target, conf, input, snapshot_read.largest, plan, .{}, outcome);
+}
+
+pub fn failProblem(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    mode: Mode,
+    input: plan_mod.SyncInput,
+    problem: plan_mod.Problem,
+    outcome: *Outcome,
+) Exit {
+    switch (problem) {
+        .snapshot_boot => |num| return refuseSnapshotBoot(ctx, mode, outcome, num),
+        .conf => |conf_problem| {
+            printKernelWarnings(ctx, target, input.discovery);
+            const exit = outcome.fail(ctx, "{s}, nothing was changed", .{describeProblem(ctx, conf_problem, conf.display)});
+            if (conf_problem == .no_kernels_block) printInitHint(ctx, input.conf_text);
+            return exit;
+        },
+        .no_kernels => {
+            printKernelWarnings(ctx, target, input.discovery);
+            return outcome.fail(ctx, "no kernels with modules in {s}, nothing was changed", .{target.esp_display});
+        },
+        .capture_refused => |refused| {
+            const reserve_bytes = switch (input.snapshots) {
+                .active => |snapshot_input| snapshot_input.reserve,
+                .copy, .empty => 0,
+            };
+            var text: Io.Writer.Allocating = .init(ctx.arena);
+            describeRefusal(&text.writer, ctx.config, target, refused, reserve_bytes) catch
+                return outcome.fail(ctx, "planning failed: out of memory, nothing was changed", .{});
+            return outcome.fail(ctx, "{s}, nothing was changed", .{text.written()});
+        },
+    }
+}
+
+fn describeRefusal(w: *Io.Writer, config: Config, target: state.Target, refused: plan_mod.CaptureRefused, reserve_bytes: u64) Io.Writer.Error!void {
+    switch (refused.reason) {
+        .reserve => {
+            try w.print("not enough space on {s} for snapshot {d}: ", .{ target.esp_display, refused.num });
+            try list_mod.formatSize(w, refused.missing);
+            try w.writeAll(" short of the reserve of ");
+            try list_mod.formatSize(w, reserve_bytes);
+        },
+        .max_entries => try w.print("snapshot {d} is older than the newest {d}", .{ refused.num, config.max_entries }),
+        .snapshot_deleted, .store_file_missing => try w.print("snapshot {d} cannot be captured: {s}", .{ refused.num, dropReasonText(refused.reason) }),
+    }
+}
+
+/// What a command adds to the lines of the sync it includes.
+pub const Preface = struct {
+    /// Printed before the lines of a dry run.
+    planned: []const u8 = "",
+    /// Printed before the lines of a run that carried out the plan.
+    done: []const u8 = "",
+    /// Put before the sync's outcome in the log line.
+    log: []const u8 = "",
+};
+
+/// Explains, prints (dry run) or executes a plan and reports it, with the command's preface first.
+pub fn finish(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    input: plan_mod.SyncInput,
+    largest: layout.Sizes,
+    plan: plan_mod.Plan,
+    preface: Preface,
+    outcome: *Outcome,
+) Exit {
     printKernelWarnings(ctx, target, input.discovery);
 
     if (ctx.verbose) {
@@ -376,7 +457,7 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, mode:
         }
         switch (input.snapshots) {
             .active => |snapshot_input| if (plan.snapshot_entries) |entries| {
-                printSnapshotDecisions(ctx, target, snapshot_input, snapshot_read.largest, entries, plan.drops, plan.kernels) catch {};
+                printSnapshotDecisions(ctx, target, snapshot_input, largest, entries, plan.drops, plan.kernels) catch {};
             },
             .copy, .empty => {},
         }
@@ -384,6 +465,7 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, mode:
 
     const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
     if (ctx.dry_run) {
+        ctx.out.writeAll(preface.planned) catch {};
         for (plan.efi_updates) |binary| {
             ctx.out.print("limen: would update {s}/{s} from the limine package\n", .{ conf_dir_display, binary.name }) catch {};
         }
@@ -398,12 +480,13 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, mode:
     }
 
     var failure: execute_mod.Failure = undefined;
-    execute_mod.execute(io, ctx.arena, target, conf, plan, &failure) catch {
+    execute_mod.execute(ctx.io, ctx.arena, target, conf, plan, &failure) catch {
         printUpdatedEfi(ctx, conf_dir_display, plan.efi_updates[0..failure.efi_written]);
-        if (failure.deleting) printDrops(ctx.out, plan.drops) catch {};
+        if (failure.deleting or failure.interim) printDrops(ctx.out, plan.drops) catch {};
         return failWrite(ctx, outcome, conf, failure);
     };
 
+    ctx.out.writeAll(preface.done) catch {};
     printUpdatedEfi(ctx, conf_dir_display, plan.efi_updates);
     printDefaultKernel(ctx, plan);
     printDrops(ctx.out, plan.drops) catch {};
@@ -414,11 +497,11 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, mode:
     } else {
         ctx.out.print("limen: {s} unchanged\n", .{conf.display}) catch {};
     }
-    outcome.text = logOutcome(ctx.arena, plan, conf_state) catch "";
+    outcome.text = logOutcome(ctx.arena, preface.log, plan, conf_state) catch "";
     return .ok;
 }
 
-fn refuseSnapshotBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, num: ?u32) Exit {
+pub fn refuseSnapshotBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, num: ?u32) Exit {
     const message = if (num) |n|
         std.fmt.allocPrint(ctx.arena, "booted into snapshot {d}, the ESP was not changed", .{n}) catch "out of memory"
     else
@@ -529,6 +612,7 @@ fn printSnapshotDecisions(
 
     for (input.snapshots) |snapshot| {
         if (hasEntry(entries, snapshot.num) or isDropped(drops, snapshot.num)) continue;
+        if (std.mem.findScalar(u32, input.eliminated, snapshot.num) != null) continue;
         const why = snapshots.noEntryReason(snapshot, ctx.config.skip_types, kernels) orelse "not captured";
         try w.print("limen: snapshot {d} has no entry ({s})\n", .{ snapshot.num, why });
     }
@@ -549,9 +633,10 @@ fn isDropped(drops: []const snapshots.Drop, num: u32) bool {
     return false;
 }
 
-fn logOutcome(arena: Allocator, plan: plan_mod.Plan, conf_state: []const u8) Allocator.Error![]const u8 {
+fn logOutcome(arena: Allocator, prefix: []const u8, plan: plan_mod.Plan, conf_state: []const u8) Allocator.Error![]const u8 {
     var text: Io.Writer.Allocating = .init(arena);
     const w = &text.writer;
+    if (prefix.len > 0) w.print("{s}, ", .{prefix}) catch return error.OutOfMemory;
     w.print("default {s}, {d} older, {d} EFI updated, limine.conf {s}", .{
         plan.kernels[0].version,
         plan.kernels.len - 1,
@@ -1071,4 +1156,61 @@ test "init reports a block-only addition" {
         "${CMDLINE}=root=x\n\n/Windows\n",
         "the limen kernels block",
     );
+}
+
+test "a copy that fails after space was freed says limine.conf lacks the new entries" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+    var read_failure: state.ReadFailure = undefined;
+    const target = (try state.openTarget(testing.io, arena, tmp.dir, "", .{}, &read_failure)).?;
+    defer target.esp.close(testing.io);
+    const conf = target.conf.?;
+    defer conf.dir.close(testing.io);
+
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    const input: plan_mod.SyncInput = .{
+        .conf_text = stale_conf,
+        .macro_name = "CMDLINE",
+        .title = "Linux",
+        .discovery = .{ .kernels = &.{}, .skipped = &.{} },
+        .efi = &.{},
+    };
+    // The source's digest is not this one, so the copy fails after the interim limine.conf was written.
+    const plan: plan_mod.Plan = .{
+        .efi_updates = &.{},
+        .current_conf = stale_conf,
+        .new_conf = synced_conf,
+        .interim_conf = "interim\n",
+        .kernels = &.{},
+        .skipped = &.{},
+        .store_copies = &.{.{ .source = "vmlinuz-6.18.67_1", .digest = @splat('0') }},
+        .drops = &.{.{ .num = 3, .reason = .reserve }},
+    };
+    var outcome: Outcome = .{};
+    const preface: Preface = .{ .done = "limen: captured\n" };
+    try testing.expectEqual(Exit.failure, finish(&ctx, target, conf, input, .{ .vmlinuz = 0, .initramfs = 0 }, plan, preface, &outcome));
+    try testing.expectEqualStrings(
+        "limen: could not write /boot/limen/store/00000000000000000000000000000000: the source changed while it was copied, " ++
+            "/boot/EFI/limine/limine.conf was updated without the new entries\n",
+        err.written(),
+    );
+    try testing.expectEqualStrings("limen: dropped the entry of snapshot 3: below the space reserve\n", out.written());
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("interim\n", try tmp.dir.readFile(testing.io, conf_path, &buf));
 }

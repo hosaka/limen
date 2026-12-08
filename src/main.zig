@@ -2,6 +2,7 @@ const std = @import("std");
 const build_options = @import("build_options");
 const cli = @import("cli.zig");
 const commands = @import("commands.zig");
+const snapshot_commands = @import("snapshot_commands.zig");
 const config = @import("config.zig");
 const init_mod = @import("init.zig");
 const snapshots = @import("snapshots.zig");
@@ -70,6 +71,8 @@ pub fn main(init: std.process.Init) !void {
                 .sync => "sync",
                 .init => "init",
                 .list => "list",
+                .capture => "capture",
+                .eliminate => "eliminate",
                 .kernel_hook => "kernel-hook",
             };
             if (command != .list and !options.dry_run and std.os.linux.geteuid() != 0) {
@@ -93,6 +96,8 @@ pub fn main(init: std.process.Init) !void {
                 .list => commands.list(&ctx),
                 .init => commands.init(&ctx, options.cmdline),
                 .sync => commands.sync(&ctx, .interactive),
+                .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),
+                .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
                 .kernel_hook => commands.sync(&ctx, .hook),
             });
         },
@@ -145,5 +150,6 @@ test {
     _ = @import("snapshots.zig");
     _ = @import("log.zig");
     _ = @import("commands.zig");
+    _ = @import("snapshot_commands.zig");
     _ = @import("sync_cases_test.zig");
 }

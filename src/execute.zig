@@ -15,43 +15,80 @@ pub const Failure = struct {
     efi_written: usize,
     /// The failure came after limine.conf, while deleting what it no longer names.
     deleting: bool,
+    /// limine.conf holds the plan's interim text: without the dropped entries and without the new ones.
+    interim: bool,
 };
 
 pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf, p: plan.Plan, failure: *Failure) error{Failed}!void {
     failure.conf_replaced = false;
     failure.efi_written = 0;
     failure.deleting = false;
-    const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
+    failure.interim = false;
+    if (p.interim_conf) |interim| return executeFreeingFirst(io, arena, target, conf, p, interim, failure);
 
     // limine.conf may only name files that exist (invariant 12.1.3): what it will name lands first, what it
     // no longer names goes last.
+    try writeStore(io, arena, target, p, failure);
+    try writeEfi(io, arena, conf, p, failure);
+    if (p.new_conf) |new_conf| try replaceConf(io, arena, conf, p.current_conf, new_conf, true, failure);
+    try deleteUnreferenced(io, arena, target, p, failure);
+}
+
+// Copying the new store files before deleting the freed ones would let free space dip below the reserve by up to
+// the freed bytes on the way (invariant 12.1.5), so the space is freed first: limine.conf stops naming the dropped
+// entries without naming the new ones yet, the files it no longer names are deleted, and only then are the new
+// files copied and named. limine.conf never names a missing file in between (invariant 12.1.3).
+fn executeFreeingFirst(io: Io, arena: Allocator, target: state.Target, conf: state.Conf, p: plan.Plan, interim: []const u8, failure: *Failure) error{Failed}!void {
+    try writeEfi(io, arena, conf, p, failure);
+    const interim_written = !std.mem.eql(u8, interim, p.current_conf);
+    if (interim_written) {
+        try replaceConf(io, arena, conf, p.current_conf, interim, true, failure);
+        failure.interim = true;
+    }
+    try deleteUnreferenced(io, arena, target, p, failure);
+    failure.deleting = false;
+
+    try writeStore(io, arena, target, p, failure);
+    const final = p.new_conf orelse p.current_conf;
+    // limine.conf.old keeps the text from before the run, so only the first write copies it.
+    if (!std.mem.eql(u8, final, interim)) try replaceConf(io, arena, conf, interim, final, !interim_written, failure);
+}
+
+fn writeStore(io: Io, arena: Allocator, target: state.Target, p: plan.Plan, failure: *Failure) error{Failed}!void {
     if (p.store_copies.len > 0) try copyIntoStore(io, arena, target, p.store_copies, failure);
     for (p.record_writes) |stored| {
         store.writeRecord(io, target.esp, stored.num, stored.record) catch |err|
             return failAt(failure, arena, target, try recordPath(arena, stored.num, failure), err);
     }
+}
 
-    // Binaries land before limine.conf so an interrupted run never leaves a new conf
-    // paired with old binaries.
+// Binaries land before limine.conf so an interrupted run never leaves a new conf paired with old binaries.
+fn writeEfi(io: Io, arena: Allocator, conf: state.Conf, p: plan.Plan, failure: *Failure) error{Failed}!void {
+    const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
     for (p.efi_updates) |binary| {
         esp.writeAtomic(io, conf.dir, binary.name, binary.package_bytes) catch |err|
             return fail(failure, arena, &.{ conf_dir_display, "/", binary.name }, err);
         failure.efi_written += 1;
     }
+}
 
-    if (p.new_conf) |new_conf| {
+fn replaceConf(io: Io, arena: Allocator, conf: state.Conf, old_text: []const u8, new_text: []const u8, backup: bool, failure: *Failure) error{Failed}!void {
+    if (backup) {
         const backup_name = std.mem.concat(arena, u8, &.{ conf.name, ".old" }) catch |err|
             return fail(failure, arena, &.{conf.display}, err);
-        esp.writeAtomic(io, conf.dir, backup_name, p.current_conf) catch |err|
+        esp.writeAtomic(io, conf.dir, backup_name, old_text) catch |err|
             return fail(failure, arena, &.{ conf.display, ".old" }, err);
-        esp.writeAndRename(io, conf.dir, conf.name, new_conf) catch |err|
-            return fail(failure, arena, &.{conf.display}, err);
-        failure.conf_replaced = true;
-        esp.syncDir(io, conf.dir) catch |err|
-            return fail(failure, arena, &.{conf.display}, err);
     }
+    esp.writeAndRename(io, conf.dir, conf.name, new_text) catch |err|
+        return fail(failure, arena, &.{conf.display}, err);
+    failure.conf_replaced = true;
+    failure.interim = false;
+    esp.syncDir(io, conf.dir) catch |err|
+        return fail(failure, arena, &.{conf.display}, err);
+}
 
-    // A deletion lost in a crash is planned again by the next run, so the directories are not synced after it.
+// A deletion lost in a crash is planned again by the next run, so the directories are not synced after it.
+fn deleteUnreferenced(io: Io, arena: Allocator, target: state.Target, p: plan.Plan, failure: *Failure) error{Failed}!void {
     failure.deleting = true;
     for (p.record_deletes) |num| try deleteFromEsp(io, arena, target, try recordPath(arena, num, failure), failure);
     for (p.store_deletes) |name| try deleteFromEsp(io, arena, target, try storePath(arena, name, failure), failure);
@@ -74,7 +111,7 @@ fn copyIntoStore(io: Io, arena: Allocator, target: state.Target, copies: []const
         return failAt(failure, arena, target, store.store_dir, err);
     defer store_dir.close(io);
     for (copies) |copy| {
-        _ = store.copyVerified(io, copy.source, copy.name, store_dir, copy.digest) catch |err|
+        _ = store.copyVerified(io, target.esp, copy.source, store_dir, copy.digest) catch |err|
             return failAt(failure, arena, target, try storePath(arena, copy.digest[0..store.name_len], failure), err);
     }
 }
@@ -229,9 +266,9 @@ fn exists(dir: Io.Dir, path: []const u8) !bool {
     return true;
 }
 
-fn snapshotPlan(digest: record.Digest, source: Io.Dir) plan.Plan {
+fn snapshotPlan(arena: Allocator, digest: record.Digest) !plan.Plan {
     var p = record_3;
-    p.store_copies = &.{.{ .source = source, .name = "vmlinuz-6.18.67_1", .digest = digest }};
+    p.store_copies = try arena.dupe(plan.StoreCopy, &.{.{ .source = "vmlinuz-6.18.67_1", .digest = digest }});
     p.store_deletes = &.{&unreferenced_name};
     p.temporary_deletes = &.{leftover};
     return p;
@@ -247,7 +284,7 @@ test "store copies and records land before limine.conf, unreferenced files go af
     try populateLimen(tmp.dir);
     const target = testTarget(&tmp);
     const digest = try store.hashFile(io, tmp.dir, "vmlinuz-6.18.67_1");
-    var p = snapshotPlan(digest, tmp.dir);
+    var p = try snapshotPlan(arena, digest);
     const written = [_]store.Stored{.{ .num = 7, .record = .{ .kernel = "6.18.67_1", .vmlinuz = digest, .initramfs = digest } }};
     p.record_writes = &written;
     var failure: Failure = undefined;
@@ -273,7 +310,8 @@ test "a failed limine.conf write deletes nothing" {
     const target = testTarget(&tmp);
     const digest = try store.hashFile(io, tmp.dir, "vmlinuz-6.18.67_1");
     var failure: Failure = undefined;
-    try testing.expectError(error.Failed, execute(io, arena_state.allocator(), target, target.conf.?, snapshotPlan(digest, tmp.dir), &failure));
+    const arena = arena_state.allocator();
+    try testing.expectError(error.Failed, execute(io, arena, target, target.conf.?, try snapshotPlan(arena, digest), &failure));
     try testing.expect(!failure.deleting);
     try testing.expect(try exists(tmp.dir, store.store_dir ++ "/" ++ digest[0..32]));
     try testing.expect(try exists(tmp.dir, store.records_dir ++ "/3"));
@@ -298,4 +336,73 @@ test "a failed deletion is reported after limine.conf was replaced" {
     try testing.expectEqualStrings("/boot/limen/records/3", failure.path);
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("new\n", try tmp.dir.readFile(io, "limine.conf", &buf));
+}
+
+fn readOrMissing(arena: Allocator, dir: Io.Dir, path: []const u8) ![]const u8 {
+    return dir.readFileAlloc(testing.io, path, arena, .limited(4096)) catch |err| switch (err) {
+        error.FileNotFound => "(missing)",
+        else => err,
+    };
+}
+
+const zeros_name: [32]u8 = @splat('0');
+
+fn twoPhasePlan(arena: Allocator, digest: record.Digest) !plan.Plan {
+    var p = try snapshotPlan(arena, digest);
+    p.interim_conf = "interim\n";
+    p.record_writes = try arena.dupe(store.Stored, &.{.{ .num = 7, .record = .{ .kernel = "6.18.67_1", .vmlinuz = digest, .initramfs = digest } }});
+    return p;
+}
+
+test "a capture that frees store files deletes them before it copies" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try populateLimen(tmp.dir);
+    const target = testTarget(&tmp);
+    // A digest the source does not have makes the copy fail, which shows what had happened before it.
+    var p = try twoPhasePlan(arena, @splat('0'));
+    var failure: Failure = undefined;
+    try testing.expectError(error.Failed, execute(io, arena, target, target.conf.?, p, &failure));
+    try testing.expectEqualStrings("interim\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
+    try testing.expectEqualStrings("old\n", try readOrMissing(arena, tmp.dir, "limine.conf.old"));
+    try testing.expect(!try exists(tmp.dir, store.records_dir ++ "/3"));
+    try testing.expect(!try exists(tmp.dir, store.store_dir ++ "/" ++ &unreferenced_name));
+    try testing.expect(!try exists(tmp.dir, leftover));
+    try testing.expect(!try exists(tmp.dir, store.records_dir ++ "/7"));
+    try testing.expect(failure.interim);
+    try testing.expect(failure.conf_replaced);
+    try testing.expect(!failure.deleting);
+    try testing.expectEqualStrings("/boot/limen/store/" ++ zeros_name, failure.path);
+
+    // Run again with the source's digest: the second phase lands, and limine.conf.old still holds the first text.
+    try tmp.dir.writeFile(io, .{ .sub_path = "limine.conf", .data = "old\n" });
+    try tmp.dir.deleteFile(io, "limine.conf.old");
+    p = try twoPhasePlan(arena, try store.hashFile(io, tmp.dir, "vmlinuz-6.18.67_1"));
+    try execute(io, arena, target, target.conf.?, p, &failure);
+    try testing.expectEqualStrings("new\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
+    try testing.expectEqualStrings("old\n", try readOrMissing(arena, tmp.dir, "limine.conf.old"));
+    try testing.expect(try exists(tmp.dir, store.records_dir ++ "/7"));
+    try testing.expect(!failure.interim);
+}
+
+test "an interim text equal to limine.conf leaves the backup to the final write" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try populateLimen(tmp.dir);
+    const target = testTarget(&tmp);
+    var p = try twoPhasePlan(arena, try store.hashFile(io, tmp.dir, "vmlinuz-6.18.67_1"));
+    p.interim_conf = "old\n";
+    var failure: Failure = undefined;
+    try execute(io, arena, target, target.conf.?, p, &failure);
+    try testing.expectEqualStrings("new\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
+    try testing.expectEqualStrings("old\n", try readOrMissing(arena, tmp.dir, "limine.conf.old"));
+    try testing.expect(!try exists(tmp.dir, store.store_dir ++ "/" ++ &unreferenced_name));
 }

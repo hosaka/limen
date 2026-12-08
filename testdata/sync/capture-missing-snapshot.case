@@ -1,0 +1,51 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+usr/lib/modules/6.18.67_1/modules.builtin
+run/
+var/log/
+boot/limen/store/4dda06d531b134faa5e633931bea5494 <<< vmlinuz 6.18.67_1
+boot/limen/store/c4d8cd0e00463475c347484431ed5fb2 <<< initramfs 6.18.67_1
+.snapshots/4/info.xml <<< <?xml version="1.0"?><snapshot><type>single</type><num>4</num><date>2026-12-03 18:45:00</date><description>after update</description><cleanup>number</cleanup></snapshot>
+.snapshots/9/
+--- file boot/limen/records/4
+limen 1
+kernel 6.18.67_1
+vmlinuz 4dda06d531b134faa5e633931bea54942e3af1419530e0722aba477ec3cf05e0a8e54ec979eafc0919e6be6bb0170e402d7a791b5061523c1d1f2d88f9a98cd3
+initramfs c4d8cd0e00463475c347484431ed5fb21076782a34633ebc436fcba7ae0d3adefb16c5577d51098782c5b84f58377c41e0d69efe357c80817771abc523358b09
+--- mountinfo
+28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@
+33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
+35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=259,subvol=/@snapshots
+--- cmdline
+root=UUID=abc rootflags=subvol=/@ rw quiet
+--- command
+capture 9
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+# BEGIN limen snapshots
+/Linux snapshots
+    comment: read-only root with a RAM overlay, changes are lost at reboot
+//4  2026-12-03 18:45 UTC  after update
+    comment: snapper snapshot 4 (single), kernel 6.18.67_1
+    protocol: linux
+    path: boot():/limen/store/4dda06d531b134faa5e633931bea5494#4dda06d531b134faa5e633931bea54942e3af1419530e0722aba477ec3cf05e0a8e54ec979eafc0919e6be6bb0170e402d7a791b5061523c1d1f2d88f9a98cd3
+    module_path: boot():/limen/store/c4d8cd0e00463475c347484431ed5fb2#c4d8cd0e00463475c347484431ed5fb21076782a34633ebc436fcba7ae0d3adefb16c5577d51098782c5b84f58377c41e0d69efe357c80817771abc523358b09
+    cmdline: root=UUID=abc rootflags=subvol=/@snapshots/4/snapshot rw quiet rd.overlay=1
+# END limen snapshots
+
+/Windows
+    protocol: efi
+--- error
+limen: snapshot 9 does not exist in /.snapshots, nothing was changed

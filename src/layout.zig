@@ -7,8 +7,8 @@ const versioned = @import("layout/versioned.zig");
 pub const modules_dir = "usr/lib/modules";
 
 pub const EspFile = struct { name: []const u8, size: u64 };
-pub const ModuleDir = struct { name: []const u8, has_modules_builtin: bool };
-pub const Input = struct { esp_files: []const EspFile, module_dirs: []const ModuleDir };
+pub const Input = struct { esp_files: []const EspFile, versions_with_modules: []const []const u8 };
+pub const Sizes = struct { vmlinuz: u64, initramfs: u64 };
 pub const Kernel = struct { version: []const u8, vmlinuz: EspFile, initramfs: ?EspFile };
 pub const Discovery = struct { kernels: []const Kernel, skipped: []const Kernel };
 
@@ -30,10 +30,32 @@ pub fn discover(arena: Allocator, input: Input) Allocator.Error!Discovery {
     return .{ .kernels = kernels, .skipped = skipped };
 }
 
-fn buildInput(arena: Allocator, names: []const []const u8, module_dirs: []const ModuleDir) !Input {
+pub fn modulesMarker(arena: Allocator, ver: []const u8) Allocator.Error![]const u8 {
+    return switch (active) {
+        .versioned => try versioned.modulesMarker(arena, ver),
+    };
+}
+
+pub fn largestFiles(input: Input) Sizes {
+    return switch (active) {
+        .versioned => versioned.largestFiles(input),
+    };
+}
+
+pub fn newestCapturable(kernels: []const Kernel, versions_with_modules: []const []const u8) ?Kernel {
+    var newest: ?Kernel = null;
+    for (kernels) |kernel| {
+        if (kernel.initramfs == null) continue;
+        if (!versioned.hasModules(versions_with_modules, kernel.version)) continue;
+        if (newest == null or version.order(kernel.version, newest.?.version) == .gt) newest = kernel;
+    }
+    return newest;
+}
+
+fn buildInput(arena: Allocator, names: []const []const u8, versions_with_modules: []const []const u8) !Input {
     const files = try arena.alloc(EspFile, names.len);
     for (names, files) |name, *file| file.* = .{ .name = name, .size = 1 };
-    return .{ .esp_files = files, .module_dirs = module_dirs };
+    return .{ .esp_files = files, .versions_with_modules = versions_with_modules };
 }
 
 test "kernels newest first, initramfs optional" {
@@ -43,7 +65,7 @@ test "kernels newest first, initramfs optional" {
     const d = try discover(arena, try buildInput(
         arena,
         &.{ "vmlinuz-6.18.9_1", "vmlinuz-6.18.10_1", "initramfs-6.18.10_1.img", "config-6.18.10_1" },
-        &.{ .{ .name = "6.18.9_1", .has_modules_builtin = true }, .{ .name = "6.18.10_1", .has_modules_builtin = true } },
+        &.{ "6.18.9_1", "6.18.10_1" },
     ));
     try testing.expectEqual(@as(usize, 2), d.kernels.len);
     try testing.expectEqualStrings("6.18.10_1", d.kernels[0].version);
@@ -60,7 +82,7 @@ test "a vmlinuz without modules.builtin is skipped" {
     const d = try discover(arena, try buildInput(
         arena,
         &.{ "vmlinuz-6.18.25_1", "vmlinuz-6.18.26_1" },
-        &.{.{ .name = "6.18.25_1", .has_modules_builtin = false }},
+        &.{},
     ));
     try testing.expectEqual(@as(usize, 0), d.kernels.len);
     try testing.expectEqualStrings("6.18.26_1", d.skipped[0].version);
@@ -74,12 +96,39 @@ test "look-alikes are never kernels" {
     const d = try discover(arena, try buildInput(
         arena,
         &.{ "vmlinuz-6.18.67_1.bak", "vmlinuz-", "initramfs-6.18.66_1.img", "vmlinuz-6.18.67_1", "initramfs-6.18.67_1.img" },
-        &.{.{ .name = "6.18.67_1", .has_modules_builtin = true }},
+        &.{"6.18.67_1"},
     ));
     try testing.expectEqual(@as(usize, 1), d.kernels.len);
     try testing.expectEqualStrings("6.18.67_1", d.kernels[0].version);
     try testing.expectEqual(@as(usize, 1), d.skipped.len);
     try testing.expectEqualStrings("6.18.67_1.bak", d.skipped[0].version);
+}
+
+const mib: u64 = 1024 * 1024;
+
+test "an initramfs without a vmlinuz counts for the reserve" {
+    const reserve = @import("reserve.zig");
+    const input: Input = .{
+        .esp_files = &.{
+            .{ .name = "initramfs-6.12.1_1.img", .size = 120 * mib },
+            .{ .name = "vmlinuz-6.18.67_1", .size = 15 * mib },
+        },
+        .versions_with_modules = &.{},
+    };
+    try testing.expectEqual(@as(u64, 270 * mib), reserve.bytes(.auto, largestFiles(input)));
+}
+
+test "capture picks the newest kernel the snapshot has modules for" {
+    const file: EspFile = .{ .name = "x", .size = 1 };
+    const kernels = [_]Kernel{
+        .{ .version = "6.18.67_1", .vmlinuz = file, .initramfs = file },
+        .{ .version = "6.12.68_1", .vmlinuz = file, .initramfs = file },
+        .{ .version = "6.6.1_1", .vmlinuz = file, .initramfs = null },
+    };
+    const picked = newestCapturable(&kernels, &.{"6.12.68_1"}).?;
+    try testing.expectEqualStrings("6.12.68_1", picked.version);
+    try testing.expect(newestCapturable(&kernels, &.{}) == null);
+    try testing.expect(newestCapturable(&kernels, &.{"6.6.1_1"}) == null);
 }
 
 test {

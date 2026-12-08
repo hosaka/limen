@@ -105,7 +105,7 @@ pub fn list(ctx: *const Context) Exit {
         .booted_kernel = readBootedKernel(ctx),
         .esp_display = target.esp_display,
         .space = esp_files.space(target.esp) catch null,
-        .reserve_bytes = reserve.bytes(ctx.config.reserve, discovery),
+        .reserve_bytes = reserve.bytes(ctx.config.reserve, layout.largestFiles(layout_input)),
         .conf_display = if (target.conf) |conf| conf.display else null,
         .discovery = discovery,
     }) catch return .failure;

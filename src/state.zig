@@ -75,24 +75,24 @@ pub fn openTarget(io: Io, arena: Allocator, root: Dir, root_display: []const u8,
     };
 }
 
-fn listModuleDirs(io: Io, arena: Allocator, root: Dir, root_display: []const u8, failure: *ReadFailure) ![]layout.ModuleDir {
+fn listVersionsWithModules(io: Io, arena: Allocator, root: Dir, root_display: []const u8, failure: *ReadFailure) ![]const []const u8 {
     const modules_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ root_display, layout.modules_dir });
     const maybe_modules = openDirIfPresent(io, root, layout.modules_dir) catch |err|
         return noteFailure(failure, arena, &.{modules_display}, err);
     const modules = maybe_modules orelse return &.{};
     defer modules.close(io);
-    var dirs: std.ArrayList(layout.ModuleDir) = .empty;
+    var versions: std.ArrayList([]const u8) = .empty;
     var it = modules.iterate();
     while (it.next(io) catch |err| return noteFailure(failure, arena, &.{modules_display}, err)) |entry| {
         if (entry.kind != .directory) continue;
-        const marker = try std.fmt.allocPrint(arena, "{s}/modules.builtin", .{entry.name});
-        const has_builtin = if (modules.access(io, marker, .{})) true else |err| switch (err) {
+        const marker = try layout.modulesMarker(arena, entry.name);
+        const has_marker = if (root.access(io, marker, .{})) true else |err| switch (err) {
             error.FileNotFound => false,
-            else => return noteFailure(failure, arena, &.{ modules_display, "/", entry.name }, err),
+            else => return noteFailure(failure, arena, &.{ root_display, "/", marker }, err),
         };
-        try dirs.append(arena, .{ .name = try arena.dupe(u8, entry.name), .has_modules_builtin = has_builtin });
+        if (has_marker) try versions.append(arena, try arena.dupe(u8, entry.name));
     }
-    return dirs.items;
+    return versions.items;
 }
 
 fn listFiles(io: Io, arena: Allocator, dir: Dir, display: []const u8, failure: *ReadFailure) ![]layout.EspFile {
@@ -102,7 +102,7 @@ fn listFiles(io: Io, arena: Allocator, dir: Dir, display: []const u8, failure: *
 pub fn readLayoutInput(io: Io, arena: Allocator, target: Target, failure: *ReadFailure) !layout.Input {
     return .{
         .esp_files = try listFiles(io, arena, target.esp, target.esp_display, failure),
-        .module_dirs = try listModuleDirs(io, arena, target.root, target.root_display, failure),
+        .versions_with_modules = try listVersionsWithModules(io, arena, target.root, target.root_display, failure),
     };
 }
 

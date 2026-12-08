@@ -59,9 +59,11 @@ jobs:
           xbps-install -Sy bash zig0.17 mise util-linux curl jq binutils
 
       - name: Install tools
+        env:
+          MISE_GITHUB_TOKEN: ${{ secrets.MISE_GITHUB_TOKEN }}
         run: |
-          # the runner exports the Forgejo job token as GITHUB_TOKEN, which mise would send to api.github.com
-          unset GITHUB_TOKEN GITHUB_API_TOKEN MISE_GITHUB_TOKEN
+          # the runner exports the Forgejo job token as GITHUB_TOKEN, which mise would otherwise send to api.github.com
+          unset GITHUB_TOKEN GITHUB_API_TOKEN
           mise trust
           mise install
 
@@ -71,7 +73,7 @@ jobs:
           BUMP: ${{ inputs.bump }}
         run: |
           set -eu
-          unset GITHUB_TOKEN GITHUB_API_TOKEN MISE_GITHUB_TOKEN
+          unset GITHUB_TOKEN GITHUB_API_TOKEN
           current=$(sed -n 's/^    \.version = "\(.*\)",$/\1/p' build.zig.zon)
           # changie computes the next version from its newest .changes/v*.md
           # (v0.0.0 before the first release), so the two must agree or the
@@ -106,7 +108,7 @@ jobs:
           TAG: ${{ steps.next.outputs.tag }}
         run: |
           set -eu
-          unset GITHUB_TOKEN GITHUB_API_TOKEN MISE_GITHUB_TOKEN
+          unset GITHUB_TOKEN GITHUB_API_TOKEN
           mise exec -- changie batch "$BUMP"
           mise exec -- changie merge
           if ! grep -q "^    \.version = \"${TAG#v}\",$" build.zig.zon; then
@@ -116,7 +118,7 @@ jobs:
 
       - name: Lint
         run: |
-          unset GITHUB_TOKEN GITHUB_API_TOKEN MISE_GITHUB_TOKEN
+          unset GITHUB_TOKEN GITHUB_API_TOKEN
           mise exec -- just lint
 
       - name: Unit tests

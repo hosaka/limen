@@ -62,9 +62,11 @@ jobs:
           done
 
       - name: Lint
+        env:
+          MISE_GITHUB_TOKEN: ${{ secrets.MISE_GITHUB_TOKEN }}
         run: |
-          # the runner exports the Forgejo job token as GITHUB_TOKEN, which mise would send to api.github.com
-          unset GITHUB_TOKEN GITHUB_API_TOKEN MISE_GITHUB_TOKEN
+          # the runner exports the Forgejo job token as GITHUB_TOKEN, which mise would otherwise send to api.github.com
+          unset GITHUB_TOKEN GITHUB_API_TOKEN
           mise trust
           mise install
           mise exec -- just lint

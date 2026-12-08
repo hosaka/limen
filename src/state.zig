@@ -10,6 +10,7 @@ const os_release = @import("os_release.zig");
 const plan = @import("plan.zig");
 const snapper = @import("snapper.zig");
 const snapshots = @import("snapshots.zig");
+const store = @import("store.zig");
 
 const conf_limit: Io.Limit = .limited(1024 * 1024);
 const efi_limit: Io.Limit = .limited(16 * 1024 * 1024);
@@ -30,6 +31,11 @@ fn noteFailure(failure: *ReadFailure, arena: Allocator, parts: []const []const u
 
 pub fn displayPath(arena: Allocator, root_display: []const u8, path: []const u8) Allocator.Error![]const u8 {
     return std.mem.concat(arena, u8, &.{ root_display, path });
+}
+
+/// The display path of `path`, which is relative to the ESP.
+pub fn espDisplayPath(arena: Allocator, target: Target, path: []const u8) Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, target.esp_display, "/"), path });
 }
 
 // procfs files report a size of 0, so only a streaming read returns their content.
@@ -243,6 +249,63 @@ pub fn readTimeZone(io: Io, arena: Allocator, root: Dir) ?std.tz.Tz {
     return std.tz.Tz.parse(arena, &reader.interface) catch null;
 }
 
+pub const SnapshotState = struct {
+    snapshots: []const snapshots.Snapshot,
+    records: []const store.Stored,
+    store_files: []const store.StoreFile,
+    /// Relative to the ESP.
+    temporary_files: []const []const u8,
+    largest: layout.Sizes,
+    tz: ?*const std.tz.Tz,
+};
+
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
+
+fn byName(_: void, a: store.StoreFile, b: store.StoreFile) bool {
+    return std.mem.lessThan(u8, a.name, b.name);
+}
+
+fn readRecords(io: Io, arena: Allocator, target: Target, failure: *ReadFailure) !store.Records {
+    var malformed: u32 = undefined;
+    return store.readRecords(io, arena, target.esp, &malformed) catch |err| {
+        const path = switch (err) {
+            error.Malformed, error.UnknownFormat => try std.fmt.allocPrint(arena, "{s}/{d}", .{ store.records_dir, malformed }),
+            else => store.records_dir,
+        };
+        return noteFailure(failure, arena, &.{try espDisplayPath(arena, target, path)}, err);
+    };
+}
+
+pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Config, with_modules: bool, warn: *Io.Writer, failure: *ReadFailure) !SnapshotState {
+    const records = try readRecords(io, arena, target, failure);
+    const listing = store.listStore(io, arena, target.esp) catch |err|
+        return noteFailure(failure, arena, &.{try espDisplayPath(arena, target, store.store_dir)}, err);
+    const store_files = try arena.dupe(store.StoreFile, listing.files);
+    std.mem.sort(store.StoreFile, store_files, {}, byName);
+
+    var temporary: std.ArrayList([]const u8) = .empty;
+    for (listing.temporary) |name| try temporary.append(arena, try std.fmt.allocPrint(arena, "{s}/{s}", .{ store.store_dir, name }));
+    for (records.temporary) |name| try temporary.append(arena, try std.fmt.allocPrint(arena, "{s}/{s}", .{ store.records_dir, name }));
+    std.mem.sort([]const u8, temporary.items, {}, lessThan);
+
+    const esp_root_files = try listFiles(io, arena, target.esp, target.esp_display, failure);
+    const tz: ?*const std.tz.Tz = if (readTimeZone(io, arena, target.root)) |zone| blk: {
+        const stored = try arena.create(std.tz.Tz);
+        stored.* = zone;
+        break :blk stored;
+    } else null;
+    return .{
+        .snapshots = try readSnapshots(io, arena, target, config, with_modules, warn, failure),
+        .records = records.records,
+        .store_files = store_files,
+        .temporary_files = temporary.items,
+        .largest = layout.largestFiles(.{ .esp_files = esp_root_files, .versions_with_modules = &.{} }),
+        .tz = tz,
+    };
+}
+
 fn put(dir: Dir, path: []const u8, data: []const u8) !void {
     if (std.fs.path.dirname(path)) |parent| try dir.createDirPath(testing.io, parent);
     try dir.writeFile(testing.io, .{ .sub_path = path, .data = data });
@@ -454,6 +517,57 @@ test "readTimeZone is null without a usable etc/localtime" {
     try testing.expect(readTimeZone(testing.io, arena, tmp.dir) == null);
     try put(tmp.dir, "etc/localtime", "not a zone");
     try testing.expect(readTimeZone(testing.io, arena, tmp.dir) == null);
+}
+
+const hex_a: [128]u8 = @splat('a');
+const hex_b: [128]u8 = @splat('b');
+const record_text = "limen 1\nkernel 6.18.67_1\nvmlinuz " ++ hex_a ++ "\ninitramfs " ++ hex_b ++ "\n";
+
+test "readSnapshotState lists records, store files and leftovers" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, "BOOTX64.EFI");
+    try put(tmp.dir, "boot/limen/records/4", record_text);
+    try put(tmp.dir, "boot/limen/records/8d2e4f6a1c3b5e7f", "partial");
+    try put(tmp.dir, "boot/limen/store/" ++ hex_b[0..32], "bb");
+    try put(tmp.dir, "boot/limen/store/" ++ hex_a[0..32], "a");
+    try put(tmp.dir, "boot/limen/store/5f3c9a0e1b2d4c6f", "partial");
+    const target = try openFixture(arena, tmp.dir, .{});
+    defer target.esp.close(testing.io);
+    defer target.conf.?.dir.close(testing.io);
+    var warn: Io.Writer.Allocating = .init(arena);
+    var failure: ReadFailure = undefined;
+    const read = try readSnapshotState(testing.io, arena, target, .{}, false, &warn.writer, &failure);
+    try testing.expectEqual(@as(usize, 1), read.records.len);
+    try testing.expectEqual(@as(u32, 4), read.records[0].num);
+    try testing.expectEqual(@as(usize, 2), read.store_files.len);
+    try testing.expectEqualStrings(hex_a[0..32], read.store_files[0].name);
+    try testing.expectEqual(@as(u64, 2), read.store_files[1].size);
+    try testing.expectEqual(@as(usize, 2), read.temporary_files.len);
+    try testing.expectEqualStrings("limen/records/8d2e4f6a1c3b5e7f", read.temporary_files[0]);
+    try testing.expectEqualStrings("limen/store/5f3c9a0e1b2d4c6f", read.temporary_files[1]);
+    try testing.expectEqual(@as(u64, 1), read.largest.vmlinuz);
+    try testing.expect(read.tz == null);
+}
+
+test "a malformed record is named" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, "BOOTX64.EFI");
+    try put(tmp.dir, "boot/limen/records/3", "limen 2\n");
+    const target = try openFixture(arena, tmp.dir, .{});
+    defer target.esp.close(testing.io);
+    defer target.conf.?.dir.close(testing.io);
+    var warn: Io.Writer.Allocating = .init(arena);
+    var failure: ReadFailure = undefined;
+    try testing.expectError(error.UnknownFormat, readSnapshotState(testing.io, arena, target, .{}, false, &warn.writer, &failure));
+    try testing.expectEqualStrings("/boot/limen/records/3", failure.path);
 }
 
 test "a limine.conf candidate that cannot be checked is named" {

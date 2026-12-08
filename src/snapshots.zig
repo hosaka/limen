@@ -4,6 +4,8 @@ const testing = std.testing;
 const build_options = @import("build_options");
 const cmdline = @import("cmdline.zig");
 const Config = @import("config.zig").Config;
+const SkipTypes = @import("config.zig").SkipTypes;
+const layout = @import("layout.zig");
 const mountinfo = @import("mountinfo.zig");
 const limine_conf = @import("limine_conf.zig");
 const record = @import("record.zig");
@@ -246,6 +248,20 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
         .unrendered = unrendered.items,
         .entries = try renderEntries(arena, input, kept_records),
     } };
+}
+
+/// Null when nothing keeps a capture from giving the snapshot an entry. The snapshot must have been read with its
+/// module directories.
+pub fn noEntryReason(snapshot: Snapshot, skip: SkipTypes, kernels: []const layout.Kernel) ?[]const u8 {
+    const info = snapshot.info orelse return "invalid info.xml";
+    const skipped = switch (info.kind) {
+        .single => skip.single,
+        .pre => skip.pre,
+        .post => skip.post,
+    };
+    if (skipped) return "skip_types";
+    if (layout.newestCapturable(kernels, snapshot.versions_with_modules) == null) return "no modules for any kernel on the ESP";
+    return null;
 }
 
 fn renderEntries(arena: Allocator, input: Input, kept: []const store.Stored) Allocator.Error![]const u8 {
@@ -599,6 +615,21 @@ test "planning twice is stable" {
     try testing.expectEqual(0, second.drops.len);
     try testing.expectEqual(0, second.delete_store.len);
     try testing.expectEqualStrings(first.entries, second.entries);
+}
+
+test "why a snapshot gets no entry" {
+    const esp_file: layout.EspFile = .{ .name = "x", .size = 1 };
+    const kernels = [_]layout.Kernel{.{ .version = "6.18.67_1", .vmlinuz = esp_file, .initramfs = esp_file }};
+    const skip_pre: SkipTypes = .{ .pre = true };
+    var pre = snap(2, null);
+    pre.info.?.kind = .pre;
+    try testing.expectEqualStrings("skip_types", noEntryReason(pre, skip_pre, &kernels).?);
+    try testing.expect(noEntryReason(pre, .{}, &kernels) == null);
+    var old = snap(3, null);
+    old.versions_with_modules = &.{"6.12.68_1"};
+    try testing.expectEqualStrings("no modules for any kernel on the ESP", noEntryReason(old, .{}, &kernels).?);
+    const invalid: Snapshot = .{ .num = 4, .info = null, .versions_with_modules = &.{} };
+    try testing.expectEqualStrings("invalid info.xml", noEntryReason(invalid, .{}, &kernels).?);
 }
 
 const flat_mountinfo =

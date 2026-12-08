@@ -50,7 +50,7 @@ limen [options] <command>
 
 | Command                    | Purpose                                                              |
 | -------------------------- | -------------------------------------------------------------------- |
-| `sync`                     | Rebuild limine.conf: update the EFI binary and render the kernels block. |
+| `sync`                     | Rebuild limine.conf: update the EFI binary and render the kernels and snapshots blocks. |
 | `list`                     | Show the ESP, limine.conf and the installed kernels.                 |
 | `init`                     | Add the kernels block and the command line macro to limine.conf.     |
 | `kernel-hook [<argument>...]` | Entry point for kernel hook scripts; not meant to be typed.       |

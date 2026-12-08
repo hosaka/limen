@@ -156,14 +156,23 @@ pub fn describe(w: *std.Io.Writer, problem: Problem, macro_name: []const u8, con
     }
 }
 
-pub fn replaceKernelsBlock(gpa: Allocator, text: []const u8, parsed: Parsed, entries: []const u8) Allocator.Error![]u8 {
+fn replaceBlock(gpa: Allocator, text: []const u8, span: Span, begin: []const u8, end: []const u8, entries: []const u8) Allocator.Error![]u8 {
     var out: std.Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
     const w = &out.writer;
-    w.writeAll(text[0..parsed.kernels.start]) catch return error.OutOfMemory;
-    w.print("{s}\n{s}{s}\n", .{ kernels_begin, entries, kernels_end }) catch return error.OutOfMemory;
-    w.writeAll(text[parsed.kernels.end..]) catch return error.OutOfMemory;
+    w.writeAll(text[0..span.start]) catch return error.OutOfMemory;
+    w.print("{s}\n{s}{s}\n", .{ begin, entries, end }) catch return error.OutOfMemory;
+    w.writeAll(text[span.end..]) catch return error.OutOfMemory;
     return out.toOwnedSlice();
+}
+
+pub fn replaceKernelsBlock(gpa: Allocator, text: []const u8, parsed: Parsed, entries: []const u8) Allocator.Error![]u8 {
+    return replaceBlock(gpa, text, parsed.kernels, kernels_begin, kernels_end, entries);
+}
+
+/// `parsed` must have a snapshots block.
+pub fn replaceSnapshotsBlock(gpa: Allocator, text: []const u8, parsed: Parsed, entries: []const u8) Allocator.Error![]u8 {
+    return replaceBlock(gpa, text, parsed.snapshots.?, snapshots_begin, snapshots_end, entries);
 }
 
 pub fn sanitizeLine(arena: Allocator, s: []const u8) Allocator.Error![]const u8 {
@@ -227,6 +236,22 @@ test "the snapshots block is found and left alone" {
     const p = parse(text, "CMDLINE").ok;
     try testing.expect(p.snapshots != null);
     try testing.expect(std.mem.endsWith(u8, try replaceKernelsBlock(arena, text, p, "/Linux\n"), "# BEGIN limen snapshots\nkeep me\n# END limen snapshots\n"));
+}
+
+test "the snapshots block is replaced and the rest kept byte for byte" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = base ++ "# BEGIN limen snapshots \r\nold\n# END limen snapshots\t\n/Other\n";
+    const p = parse(text, "CMDLINE").ok;
+    try testing.expectEqualStrings(
+        base ++ "# BEGIN limen snapshots\n/Linux snapshots\n# END limen snapshots\n/Other\n",
+        try replaceSnapshotsBlock(arena, text, p, "/Linux snapshots\n"),
+    );
+    try testing.expectEqualStrings(
+        base ++ "# BEGIN limen snapshots\n# END limen snapshots\n/Other\n",
+        try replaceSnapshotsBlock(arena, text, p, ""),
+    );
 }
 
 test "problems" {

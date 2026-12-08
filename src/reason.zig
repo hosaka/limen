@@ -12,6 +12,8 @@ pub fn reason(err: anyerror) []const u8 {
         error.FileSystem => "file system error",
         error.SymLinkLoop => "too many levels of symbolic links",
         error.OutOfMemory => "out of memory",
+        error.Malformed => "malformed record",
+        error.UnknownFormat => "unknown record format",
         else => @errorName(err),
     };
 }
@@ -30,6 +32,11 @@ test "file system errors" {
 
 test "directory errors" {
     try std.testing.expectEqualStrings("not a directory", reason(error.NotDir));
+}
+
+test "record errors" {
+    try std.testing.expectEqualStrings("malformed record", reason(error.Malformed));
+    try std.testing.expectEqualStrings("unknown record format", reason(error.UnknownFormat));
 }
 
 test "other errors fall back to the error name" {

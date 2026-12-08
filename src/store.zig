@@ -11,7 +11,7 @@ pub const limen_dir = "limen";
 pub const store_dir = "limen/store";
 pub const records_dir = "limen/records";
 
-const name_len = 32;
+pub const name_len = 32;
 const chunk_len = 64 * 1024;
 
 pub const Blake2b512 = std.crypto.hash.blake2.Blake2b512;

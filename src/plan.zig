@@ -102,7 +102,7 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
             }
             plan.store_copies = try storeCopies(arena, snapshot_input.captures);
             plan.record_writes = try recordWrites(arena, snapshot_input);
-            plan.record_deletes = try recordDeletes(arena, snapshot_input, planned.drops);
+            plan.record_deletes = try recordDeletes(arena, snapshot_input, planned.drops, planned.interim_entries != null);
             plan.store_deletes = planned.delete_store;
             plan.temporary_deletes = input.temporary_files;
             plan.drops = planned.drops;
@@ -155,12 +155,21 @@ fn recordWrites(arena: Allocator, input: snapshots.Input) Allocator.Error![]cons
     return writes.items;
 }
 
-fn recordDeletes(arena: Allocator, input: snapshots.Input, drops: []const snapshots.Drop) Allocator.Error![]const u32 {
+fn recordDeletes(arena: Allocator, input: snapshots.Input, drops: []const snapshots.Drop, two_phases: bool) Allocator.Error![]const u32 {
     var deletes: std.ArrayList(u32) = .empty;
     for (input.eliminated) |num| {
         if (findRecord(input.records, num) != null) try deletes.append(arena, num);
     }
     for (drops) |drop| try deletes.append(arena, drop.num);
+    // The first phase deletes the store files that only a replaced record names, so the record goes with them: if
+    // the second phase fails, no record is left that names a missing file. In one phase, deletions come after the
+    // record writes and would remove the new record.
+    if (two_phases) {
+        for (input.captures) |c| {
+            const existing = findRecord(input.records, c.num) orelse continue;
+            if (!sameRecord(existing, c.record)) try deletes.append(arena, c.num);
+        }
+    }
     return deletes.items;
 }
 
@@ -414,6 +423,34 @@ test "a capture that frees store files first plans limine.conf without the old a
     try testing.expect(std.mem.find(u8, interim, "//1  ") == null);
     try testing.expect(std.mem.find(u8, interim, "//3  ") == null);
     try testing.expect(std.mem.find(u8, plan.new_conf.?, "//3  ") != null);
+}
+
+test "a record replaced by a two-phase capture is deleted in the first phase" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const conf = conf_prefix ++ synced_kernels ++ snapshots_block;
+    const new_files = [_]snapshots.NewFile{.{ .digest = digest_d, .size = 9, .source = "vmlinuz-6.18.70_1" }};
+    const captures = [_]snapshots.Capture{.{ .num = 2, .record = .{ .kernel = "6.18.70_1", .vmlinuz = digest_d, .initramfs = digest_b }, .new_files = &new_files }};
+
+    // Snapshot 1 is gone, so its record's files go while the capture adds one: two phases.
+    var two_phases = snapshotInput(&.{snapshot(2)}, &two_records, &three_files);
+    two_phases.captures = &captures;
+    var input = kernelsOnly(conf);
+    input.snapshots = .{ .active = two_phases };
+    const plan = (try planSync(arena, input)).ok;
+    try testing.expect(plan.interim_conf != null);
+    try testing.expectEqualSlices(u32, &.{ 1, 2 }, plan.record_deletes);
+    try testing.expectEqual(2, plan.record_writes[0].num);
+
+    // In one phase the deletions come after the record writes, so the replaced record is only rewritten.
+    var one_phase = snapshotInput(&.{ snapshot(1), snapshot(2) }, &two_records, &three_files);
+    one_phase.captures = &captures;
+    input.snapshots = .{ .active = one_phase };
+    const single = (try planSync(arena, input)).ok;
+    try testing.expect(single.interim_conf == null);
+    try testing.expectEqual(0, single.record_deletes.len);
+    try testing.expectEqual(2, single.record_writes[0].num);
 }
 
 test "eliminated records are deleted" {

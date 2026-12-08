@@ -1008,8 +1008,9 @@ blocks. In a block limen renders, a record whose store file is missing is droppe
 Invariants 3 and 5 pull in opposite directions when a run copies new store files and also deletes others, for
 example a capture that prunes an older entry for space: copying first would let free space dip below the
 reserve by the deleted bytes on the way. Such a run has two phases. First limine.conf is written without the
-dropped entries and without the new ones, and the files it no longer names are deleted; then the new store
-files are copied, the records written, and limine.conf written with the new entries. limine.conf never names a
+dropped entries and without the new ones, and the records and files it no longer names are deleted, including a
+record that a capture replaces; then the new store files are copied, the records written, and limine.conf written
+with the new entries. limine.conf never names a
 missing file in between, free space never drops below the reserve, and `limine.conf.old` keeps the text from
 before the run. If the second phase fails, limine.conf stays without the new entries and the message says so.
 

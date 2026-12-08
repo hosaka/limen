@@ -99,7 +99,7 @@ A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/void/lib.s
 | Recipe | Runs |
 | --- | --- |
 | `just test` | `zig build test` and `test/vm/selftest.sh` |
-| `just vm-image [image]` | `test/vm/<image>/build.sh` through `doas`, passing `XBPS_MIRROR_URL` along (use `sudo` with the script directly if you have no `doas`) |
+| `just vm-image [image]` | `test/vm/<image>/build.sh` through `doas`, passing `XBPS_MIRROR_URL`, `VM_OUT` and `OVMF_DIR` along (use `sudo` with the script directly if you have no `doas`) |
 | `just vm-fetch [image]` | `test/vm/fetch.sh` |
 | `just vm-test [image] [scenario...]` | `test/vm/run.sh` |
 | `just vm-shell [image]` | `test/vm/shell.sh` |
@@ -117,7 +117,7 @@ The image defaults to `void`.
 | --- | --- | --- |
 | `VM_OUT` | all scripts | `<repo>/out/vm` |
 | `OVMF_DIR` | `run.sh`, `shell.sh`, `build.sh` | `/usr/share/edk2/x64` |
-| `ZIG` | `run.sh` | `zig` |
+| `ZIG` | `run.sh`, `just test`, `just build` | `zig` |
 | `XBPS_MIRROR_URL` | `build.sh` | `https://repo-default.voidlinux.org`; a URL, or `host/path` without a scheme for `https://host/path`. The repository is `<mirror>/current` |
 | `QEMU_DISPLAY` | `shell.sh` | `gtk` |
 | `VM_IMAGE_TOKEN` | `fetch.sh`, `publish.sh` | none; sent as an API token, required to publish |

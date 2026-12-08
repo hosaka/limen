@@ -195,10 +195,6 @@ pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, co
 const info_file = "info.xml";
 const snapshot_leaf = "snapshot";
 
-fn isNumeric(name: []const u8) ?u32 {
-    return std.fmt.parseInt(u32, name, 10) catch null;
-}
-
 fn byNum(_: void, a: snapshots.Snapshot, b: snapshots.Snapshot) bool {
     return a.num < b.num;
 }
@@ -229,7 +225,7 @@ pub fn readSnapshots(io: Io, arena: Allocator, target: Target, config: Config, w
     var it = dir.iterate();
     while (it.next(io) catch |err| return noteFailure(failure, arena, &.{display}, err)) |entry| {
         if (entry.kind != .directory) continue;
-        const num = isNumeric(entry.name) orelse continue;
+        const num = store.canonicalNumber(entry.name) orelse continue;
         const info_path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ entry.name, info_file });
         const info_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ display, info_path });
         const text = try readIfPresent(io, arena, dir, info_path, info_display, .limited(64 * 1024), failure) orelse continue;
@@ -517,6 +513,9 @@ test "readSnapshots skips what is not a snapshot" {
     try tmp.dir.createDirPath(testing.io, ".snapshots/lost+found");
     try put(tmp.dir, ".snapshots/4.tmp/info.xml", try std.fmt.allocPrint(arena, xml, .{4}));
     try tmp.dir.createDirPath(testing.io, ".snapshots/5");
+    for ([_][]const u8{ "05", "+5", "0_5" }) |lookalike| {
+        try put(tmp.dir, try std.fmt.allocPrint(arena, ".snapshots/{s}/info.xml", .{lookalike}), try std.fmt.allocPrint(arena, xml, .{5}));
+    }
     try put(tmp.dir, ".snapshots/6/info.xml", try std.fmt.allocPrint(arena, xml, .{7}));
     try put(tmp.dir, ".snapshots/3/info.xml", try std.fmt.allocPrint(arena, xml, .{3}));
     try put(tmp.dir, ".snapshots/3/snapshot/usr/lib/modules/6.18.67_1/modules.builtin", "");

@@ -545,8 +545,9 @@ snapper writes `<snapshots_dir>/N/info.xml`, world-readable, for example:
 top-level elements `num`, `type`, `date`, `description` and `pre_num`, which decodes the five predefined
 entities and numeric character references, and ignores `userdata`. Invalid or missing `num`/`date` makes the
 snapshot invalid (warn, no entry), and so does a `num` that differs from the directory's name. Only a
-directory named by a decimal number that holds an `info.xml` is a snapshot; anything else in `snapshots_dir`
-(`lost+found`, `4.tmp`, a number without `info.xml`) is ignored.
+directory named by a decimal number (without a sign or leading zeros, as snapper names them) that holds an
+`info.xml` is a snapshot; anything else in `snapshots_dir` (`lost+found`, `4.tmp`, `04`, a number without
+`info.xml`) is ignored.
 
 Do not call the snapper CLI or D-Bus. The snapper man page says plugins must not use snapper, and reading the
 files directly means no deadlocks, no asynchronous runs and no debouncing (the reasons upstream needs

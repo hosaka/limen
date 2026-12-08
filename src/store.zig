@@ -112,7 +112,8 @@ pub fn listStore(io: Io, arena: Allocator, esp_dir: Dir) !Listing {
 pub const Stored = struct { num: u32, record: record.Record };
 pub const Records = struct { records: []const Stored, temporary: []const []const u8 };
 
-fn recordNumber(name: []const u8) ?u32 {
+/// The number that `name` spells in canonical decimal, without a sign, leading zeros or underscores.
+pub fn canonicalNumber(name: []const u8) ?u32 {
     const num = std.fmt.parseInt(u32, name, 10) catch return null;
     var buf: [10]u8 = undefined;
     const canonical = std.fmt.bufPrint(&buf, "{d}", .{num}) catch return null;
@@ -134,7 +135,7 @@ pub fn readRecords(io: Io, arena: Allocator, esp_dir: Dir, malformed: *u32) !Rec
     var it = dir.iterate();
     while (try it.next(io)) |entry| {
         if (entry.kind != .file) continue;
-        const num = recordNumber(entry.name) orelse {
+        const num = canonicalNumber(entry.name) orelse {
             try temporary.append(arena, try arena.dupe(u8, entry.name));
             continue;
         };

@@ -310,7 +310,12 @@ pub fn failRead(ctx: *const Context, outcome: *Outcome, err: anyerror, failure: 
 
 fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failure: execute_mod.Failure) Exit {
     if (failure.deleting) {
-        const conf_state = if (failure.conf_replaced) "was updated" else "is unchanged";
+        const conf_state = if (failure.interim)
+            "was updated without the new entries"
+        else if (failure.conf_replaced)
+            "was updated"
+        else
+            "is unchanged";
         return outcome.fail(ctx, "could not delete {s}: {s}, {s} {s}", .{ failure.path, reason(failure.err), conf.display, conf_state });
     }
     if (failure.interim) {
@@ -1510,6 +1515,62 @@ test "a copy that fails after space was freed says limine.conf lacks the new ent
         err.written(),
     );
     try testing.expectEqualStrings("limen: dropped the entry of snapshot 3: below the space reserve\n", out.written());
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("interim\n", try tmp.dir.readFile(testing.io, conf_path, &buf));
+}
+
+test "a deletion that fails before the copies says limine.conf lacks the new entries" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+    try tmp.dir.createDirPath(testing.io, "boot/limen/records/3/x");
+    var read_failure: state.ReadFailure = undefined;
+    const target = (try state.openTarget(testing.io, arena, tmp.dir, "", .{}, &read_failure)).?;
+    defer target.esp.close(testing.io);
+    const conf = target.conf.?;
+    defer conf.dir.close(testing.io);
+
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    const input: plan_mod.SyncInput = .{
+        .conf_text = stale_conf,
+        .macro_name = "CMDLINE",
+        .title = "Linux",
+        .discovery = .{ .kernels = &.{}, .skipped = &.{} },
+        .efi = &.{},
+    };
+    // records/3 is a directory with an entry, so deleting it fails in the first phase, after the interim text.
+    const plan: plan_mod.Plan = .{
+        .efi_updates = &.{},
+        .current_conf = stale_conf,
+        .new_conf = synced_conf,
+        .interim_conf = "interim\n",
+        .kernels = &.{},
+        .skipped = &.{},
+        .store_copies = &.{.{ .source = "vmlinuz-6.18.67_1", .digest = @splat('0') }},
+        .record_deletes = &.{3},
+        .drops = &.{.{ .num = 3, .reason = .reserve }},
+    };
+    var outcome: Outcome = .{};
+    try testing.expectEqual(Exit.failure, finish(&ctx, target, conf, input, .{ .vmlinuz = 0, .initramfs = 0 }, plan, .{}, &outcome));
+    try testing.expectEqualStrings(
+        "limen: could not delete /boot/limen/records/3: is a directory, /boot/EFI/limine/limine.conf was updated without the new entries\n",
+        err.written(),
+    );
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings("interim\n", try tmp.dir.readFile(testing.io, conf_path, &buf));
 }

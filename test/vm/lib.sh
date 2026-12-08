@@ -53,10 +53,11 @@ vm_port() {
   cat "$RUN_DIR/port"
 }
 
+# The keepalives end a command within a minute of the guest going silent, which ConnectTimeout does not cover.
 vm_ssh_options() {
-  VM_SSH_OPTIONS=(-i "$IMAGE_DIR/id_ed25519" -o IdentitiesOnly=yes -o IdentityAgent=none
+  VM_SSH_OPTIONS=(-F none -i "$IMAGE_DIR/id_ed25519" -o IdentitiesOnly=yes -o IdentityAgent=none
     -o "UserKnownHostsFile=$IMAGE_DIR/known_hosts" -o HostKeyAlias=limen-vm -o StrictHostKeyChecking=yes
-    -o BatchMode=yes -o ConnectTimeout=5 -o LogLevel=ERROR)
+    -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=10 -o ServerAliveCountMax=6 -o LogLevel=ERROR)
 }
 
 # vm_ssh <user> <command>
@@ -67,9 +68,9 @@ vm_ssh() {
   ssh "${VM_SSH_OPTIONS[@]}" -p "$port" "$1@127.0.0.1" "$2" </dev/null
 }
 
-# vm_probe <command>: for polls and power commands, which race the guest coming up or going away. ConnectTimeout
-# ends only the connect and the key exchange; a connection the guest drops later could hang ssh for good. The
-# status of a power command says nothing either way.
+# vm_probe <command>: for polls and power commands, which race the guest coming up or going away. A connection
+# the guest drops holds ssh until the keepalives give up, too long for a poll. The status of a power command says
+# nothing either way.
 vm_probe() {
   local port
   port=$(vm_port) || return

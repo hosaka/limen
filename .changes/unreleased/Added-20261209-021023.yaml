@@ -1,3 +1,0 @@
-kind: Added
-body: 'Keep the Limine boot menu in sync with the installed kernels: `limen sync` rewrites only its own block of limine.conf, keeps the previous file as `limine.conf.old` and updates the Limine EFI binary'
-time: 2026-12-09T02:10:23.750205057+09:00

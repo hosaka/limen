@@ -1,3 +1,0 @@
-kind: Added
-body: '`limen sync --dry-run` shows what would change without writing anything, and `limen list` shows the ESP and the kernel entries'
-time: 2026-12-09T02:10:24.8724815+09:00

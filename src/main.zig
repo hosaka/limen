@@ -50,15 +50,9 @@ pub fn main(init: std.process.Init) !void {
             const config_display = options.config_path orelse
                 try std.fmt.allocPrint(arena, "{s}/etc/limen.conf", .{root_display});
             const config_dir = if (options.config_path == null) root_dir else cwd;
-            const config_text = config_dir.readFileAlloc(io, config_path, arena, .limited(config_limit)) catch |err| switch (err) {
-                error.FileNotFound => if (options.config_path == null) "" else {
-                    try stderr.print("limen: cannot read {s}: {s}\n", .{ config_path, reason(err) });
-                    break :blk 2;
-                },
-                else => {
-                    try stderr.print("limen: cannot read {s}: {s}\n", .{ config_path, reason(err) });
-                    break :blk 2;
-                },
+            const config_text = config_dir.readFileAlloc(io, config_path, arena, .limited(config_limit)) catch |err| if (err == error.FileNotFound and options.config_path == null) "" else {
+                try stderr.print("limen: cannot read {s}: {s}\n", .{ config_display, reason(err) });
+                break :blk 2;
             };
             const loaded = switch (try config.parse(arena, config_text)) {
                 .ok => |c| c,

@@ -312,6 +312,7 @@ fn runCase(arena: Allocator, case: Case) !void {
         try testing.expectEqualStrings(case.stderr orelse "", first.err);
     }
     try testing.expectEqualStrings(expected, final_conf);
+    if (dry_run) try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
     if (!std.mem.eql(u8, expected, input)) {
         try testing.expectEqualStrings(input, try readAll(arena, root, conf_path ++ ".old"));
     }

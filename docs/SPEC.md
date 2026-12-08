@@ -11,8 +11,8 @@ loader lives. *e limine*, "out of the threshold", gives the subcommand that remo
 `eliminate`.
 
 This document is the hand-over for implementation. Everything marked **verified** was checked on the target
-machine on 2026-12-07/08; everything else is design. Read the whole document before writing code, then work
-through the milestones in [section 14](#14-milestones) in order.
+machine on 2026-12-07/08, or in the test VM where it says so; everything else is design. Read the whole
+document before writing code, then work through the milestones in [section 14](#14-milestones) in order.
 
 License: `GPL-3.0-or-later` (the upstream tools it replaces are GPLv3 too). Follow the commit and comment
 conventions in [`AGENTS.md`](../AGENTS.md).
@@ -46,7 +46,9 @@ conventions in [`AGENTS.md`](../AGENTS.md).
    thin hook script that only runs it, which replaces the bash script in the user's chezmoi repo.
 2. **Bootable snapshots.** When snapper creates a snapshot of `/`, limen stores the kernel and initramfs the
    snapshot needs on the ESP and adds a boot entry that boots the snapshot read-only with a RAM overlay. When
-   snapper deletes the snapshot, the entry and any files no other entry needs disappear.
+   snapper deletes the snapshot, the entry and any files no other entry needs disappear. Snapshot entries are
+   optional: limine.conf opts in with the snapshots markers ([section 6.2](#62-what-limen-reads-and-writes)),
+   and kernel entries work without snapper.
 3. **Never break booting.** limine.conf is replaced atomically with a backup, the bootloader binary is replaced
    atomically, the ESP always keeps room for the next kernel install, and nothing on the ESP is changed while
    booted into a snapshot except by an explicit recovery command.
@@ -97,9 +99,9 @@ Files worth reading, relative to each repository root:
 
 - `install/arch-linux/usr/lib/snapper/plugins/10-limine-snapper-sync`: the snapper plugin. Maps
   `create-snapshot-post`, `delete-snapshot-post`, `modify-snapshot-post` and `set-default-snapshot-pre` to
-  sync actions and skips "writable copy of #N" snapshots. limen keeps the action mapping and drops the
-  `systemd-run`/`setsid` backgrounding, which exists only because upstream v1 called the snapper CLI from
-  inside the plugin.
+  sync actions and skips "writable copy of #N" snapshots. limen keeps the mapping of the three `-post` actions
+  (section 9.2) and drops the `systemd-run`/`setsid` backgrounding, which exists only because upstream v1
+  called the snapper CLI from inside the plugin.
 - `install/arch-linux/etc/limine-snapper-sync.conf`: the configuration surface, with long comments that
   explain each concept. limen's equivalents: `LIMIT_USAGE_PERCENT` becomes `reserve`, `MAX_SNAPSHOT_ENTRIES`
   becomes `max_entries`, `SNAPSHOT_KERNEL_PARAMETERS+` becomes `snapshot_cmdline_append`, and
@@ -267,7 +269,8 @@ binary must build static by default (`zig build` for the native Linux target wit
 There is no compile-time switch for snapshot support: limen does not link libsnapper or libbtrfs, it reads
 plain files. Snapshot support turns on at runtime when it applies (see
 [section 8.1](#81-when-snapshot-support-is-active)), so the same binary works on ext4 or btrfs-without-snapper
-installs and only manages kernel entries there.
+installs and only manages kernel entries there. Where support is active, snapshot entries still need the
+snapshots markers in limine.conf ([section 6.2](#62-what-limen-reads-and-writes)).
 
 ### 5.2 Rebuild from state
 
@@ -389,9 +392,12 @@ whitespace ignored):
 
 and the line that defines the command line macro, `${CMDLINE}=…` (macro name configurable). Each marker
 must appear at most once, each BEGIN before its END, and the blocks must not overlap. The kernels block is
-required. The snapshots block is required when snapshot support is active and optional otherwise. Everything
-outside the blocks is copied through byte for byte, so the user keeps full control of global options, other
-entries (Windows) and their order.
+required. The snapshots block is optional: the pair is the opt-in for snapshot entries, so snapper is not
+required. Without the pair, `sync` and `kernel-hook` manage the kernels block only and leave the records and
+the store alone, with no error, even when snapshot support is active
+([section 8.1](#81-when-snapshot-support-is-active)); `capture` and `eliminate` fail with a message that shows
+the two lines to add, and the snapper plugin exits 0. Everything outside the blocks is copied through byte for
+byte, so the user keeps full control of global options, other entries (Windows) and their order.
 
 The macro line must exist exactly once, with a non-empty value (limine expands an undefined or empty macro to
 an empty string, which would boot without `root=`). Its value is the base command line for kernel entries
@@ -402,7 +408,11 @@ When neither kernels marker is present, `sync` and `kernel-hook` fail with a mes
 and shows the lines it would add. `limen init [--cmdline VALUE]` adds the macro line (if missing) and the
 two kernels markers right before the first menu entry (comment lines directly above that entry stay with it,
 so the lines go above them), or at the end of the file; when only the macro is missing it goes directly
-above `# BEGIN limen kernels`. The rest stays byte for byte; see the [limen init design](superpowers/specs/2026-12-08-limen-init-design.md).
+above `# BEGIN limen kernels`. When snapshot support is active, `init` adds the two snapshots markers directly
+below the kernels markers it adds. It adds them only together with the kernels pair: a file that already has
+the kernels pair gets no snapshots pair from `init`, and a snapshots pair already in the file is kept. To get
+snapshot entries in such a file, the user adds the two snapshots lines by hand. The rest stays byte for byte;
+see the [limen init design](superpowers/specs/2026-12-08-limen-init-design.md).
 
 The blocks hold only entries, with no header comment: the marker lines already say who owns them.
 Indentation inside entries is 4 spaces. Line endings are LF.
@@ -477,8 +487,20 @@ With `snapshots = auto` (the default), snapshot support is active when all of th
 - `snapshots_dir` (default `/.snapshots`) is on btrfs according to `/proc/self/mountinfo`,
 - in normal mode, `/` is on the same btrfs filesystem (same `major:minor` in mountinfo).
 
-`snapshots = off` disables it. Then the snapshots block, if present, is rendered empty (the marker lines
-only).
+limen reads `/proc/self/mountinfo` and `/proc/cmdline` only when `--root` resolves to `/`, so any other root
+leaves support inactive.
+
+Inactive is not off. `snapshots = off` disables support: the snapshots block, if present, is rendered empty
+(the marker lines only), and the records and the store are kept. When support is inactive for another reason
+(another `--root`, `snapshots_dir` not on btrfs or on another filesystem than `/`), the block is copied through
+unchanged and the records and the store are left alone, so a kernel installed into a chroot (`xbps-install -r`)
+cannot wipe the running system's snapshot entries. `capture` and `eliminate` refuse in both cases with
+`snapshot support is not active (<reason>), nothing was changed`, where the reason is `snapshots = off`,
+`the root is not the running system`, `/.snapshots is not on btrfs` or
+`/.snapshots is not on the same btrfs file system as /`.
+
+Active support alone adds no entries: limine.conf must also have the snapshots pair
+([section 6.2](#62-what-limen-reads-and-writes)).
 
 ### 8.2 Snapshot subvolume paths
 
@@ -520,36 +542,63 @@ snapper writes `<snapshots_dir>/N/info.xml`, world-readable, for example:
 `userdata` are optional. `date` is UTC. There is no XML parser in std. Write a small extractor for the
 top-level elements `num`, `type`, `date`, `description` and `pre_num`, which decodes the five predefined
 entities and numeric character references, and ignores `userdata`. Invalid or missing `num`/`date` makes the
-snapshot invalid (warn, no entry).
+snapshot invalid (warn, no entry), and so does a `num` that differs from the directory's name. Only a
+directory named by a decimal number that holds an `info.xml` is a snapshot; anything else in `snapshots_dir`
+(`lost+found`, `4.tmp`, a number without `info.xml`) is ignored.
 
 Do not call the snapper CLI or D-Bus. The snapper man page says plugins must not use snapper, and reading the
 files directly means no deadlocks, no asynchronous runs and no debouncing (the reasons upstream needs
 `systemd-run`).
 
-### 8.4 Capture
+### 8.4 Capture and eliminate
 
-`capture N` (from the plugin on `create-snapshot-post`, or by hand):
+`capture N…` (from the plugin on `create-snapshot-post`, or by hand) needs a normal boot
+([section 8.8](#88-booted-into-a-snapshot)), active snapshot support and the snapshots pair in limine.conf;
+without the pair it fails with `<limine.conf> has no snapshots block: add the lines '# BEGIN limen snapshots'
+and '# END limen snapshots', nothing was changed`. The numbers are sorted and a repeated number counts once.
+For each N:
 
-1. Read `<snapshots_dir>/N/info.xml`. It must exist and be valid. If its type is listed in `skip_types`, stop
-   without an error (the plugin path) or with a message saying why (interactive).
+1. Read `<snapshots_dir>/N/info.xml`. It must exist and be valid (`snapshot N does not exist in /.snapshots`,
+   `/.snapshots/N/info.xml is not valid`). If a record for N already exists, N is left alone unless `--force`
+   is given, because re-capturing an old snapshot with today's initramfs is a deliberate act: limen prints
+   `snapshot N already has an entry (--force captures it again)`, captures the other numbers, and exits 0. If
+   N's type is listed in `skip_types`, an interactive capture fails with
+   `snapshot N is a <type> snapshot, which skip_types leaves out`; the plugin exits 0. `skip_types` applies
+   only here: records of a type added to `skip_types` later stay until they are pruned or eliminated.
 2. Pick the kernel: the newest version that has `<esp>/vmlinuz-<ver>`, `<esp>/initramfs-<ver>.img` **and**
    `<snapshots_dir>/N/snapshot/usr/lib/modules/<ver>/modules.builtin`. The modules check runs against the
    snapshot, not the live root, which also makes capturing an older existing snapshot by hand safe. Snapshot 2
-   on the target system, for example, only has modules for 6.12.68_1 and must be refused.
+   on the target system, for example, only has modules for 6.12.68_1 and must be refused
+   (`snapshot 2 has no modules for a kernel on the ESP that has an initramfs`).
 3. Hash both source files with BLAKE2b-512, reading only. If `store/<prefix>` already exists with the same
    size, nothing is written to the store. This is the common case (an hourly timeline snapshot with an
-   unchanged kernel) and must stay cheap and quiet. Otherwise copy the file to a temporary file in `store/`
-   while hashing it again, sync it, read the copy back and hash it, and rename it into place only when all
-   three digests match. A mismatch (including a source that changed between the two reads, e.g. dracut still
-   writing it) deletes the copy and fails.
-4. Write `records/N` atomically.
-5. Run the rest of `sync` (render, prune, gc).
+   unchanged kernel) and must stay cheap and quiet. Otherwise the executor copies the file to a temporary file
+   in `store/` while hashing it again, syncs it, reads the copy back and hashes it, and renames it into place
+   only when all three digests match. A mismatch (including a source that changed between the two reads, e.g.
+   dracut still writing it) deletes the copy and fails. A file that several captures of one run need is copied
+   once, and its bytes count for the first of them.
+4. Plan the rest of `sync` with `records/N` added (render, prune, gc; [section 8.5](#85-space-guard-and-pruning)).
+   A capture that pruning would drop in the same run fails instead (section 8.5).
+5. Execute: store copies and `records/N` (written atomically) before limine.conf, deletions after it
+   ([section 12.1](#121-safety-invariants), including the two-phase order when the run also deletes store
+   files).
 
-If a record for N already exists, capture does nothing unless `--force` is given (re-capturing an old
-snapshot with today's initramfs is a deliberate act).
+Any refusal other than "already has an entry" fails the whole run, and nothing is changed. On success limen
+prints `captured snapshot N (kernel V, B new bytes)` per snapshot, then the lines of `sync`. With `--dry-run`
+it prints what it would capture, copy and write and the new limine.conf; it still hashes the sources, but takes
+no lock and changes nothing.
+
+The plugin's capture differs in one way ([section 9.2](#92-snapper-plugin)): at `create-snapshot-post N`, snapper
+has just created N, so a record N that exists belongs to an older snapshot whose number snapper reused, and the
+plugin captures N as with `--force`.
 
 The initramfs comes from the ESP, not from the snapshot, so it must contain the overlay module: limen ships a
 dracut snippet that adds it (`dist/dracut/limen.conf`, see [section 9.4](#94-installation)).
+
+`eliminate N…` removes `records/N` and with it N's entry; store files that no remaining record uses are
+deleted, and the snapshot itself is kept. It needs the same as `capture`. Every N must have a record:
+otherwise it fails with `snapshot N has no entry, nothing was changed` and changes nothing. On success it prints
+`removed the entry of snapshot N (the snapshot itself is kept)`, then the lines of `sync`.
 
 ### 8.5 Space guard and pruning
 
@@ -557,24 +606,33 @@ The ESP must always keep room to install the next kernel. Upstream's percentage 
 (`LIMIT_USAGE_PERCENT=85`) is wrong for small ESPs (on a 1 GiB ESP it leaves ~150 MiB for a 131 MiB kernel
 pair plus dracut's temporary output), so limen reserves an absolute amount:
 
-- `reserve = auto` (default): 2 × (largest `vmlinuz-*` + largest `initramfs-*.img` in the ESP root). This
-  matches linux-base's `50-bootsize` warning threshold, so the warning stays quiet. With today's files that is
-  ~262 MiB of 4 GiB.
+- `reserve = auto` (default): 2 × (largest `vmlinuz-*` + largest `initramfs-*.img` in the ESP root). Every
+  such file counts, an initramfs without a vmlinuz too. This matches linux-base's `50-bootsize` warning
+  threshold, so the warning stays quiet. With today's files that is ~262 MiB of 4 GiB.
 - `reserve = <MiB>` sets it explicitly.
 
 Planning, in this order:
 
-1. Drop records whose snapshot no longer exists (no `info.xml`).
-2. If more than `max_entries` records remain (default 10, `0` = no limit), drop the oldest (lowest snapshot
-   number) until the limit holds.
-3. Free space after the plan = current free space (statfs `f_bavail × f_bsize`) − bytes of new store files +
+1. Drop records whose snapshot no longer exists (no `info.xml`), reason "snapshot deleted".
+2. Drop records whose store file is missing (deleted or renamed by hand), reason "store file missing", so
+   limine.conf never names a missing file; `capture N` makes a new record.
+3. If more than `max_entries` records remain (default 10, `0` = no limit), drop the oldest (lowest snapshot
+   number) until the limit holds, reason "more than max_entries".
+4. Free space after the plan = current free space (statfs `f_bavail × f_bsize`) − bytes of new store files +
    bytes of store files that become unreferenced. While that is below `reserve` and records remain, drop the
-   oldest record. If the record being captured would itself be dropped, capture fails with an error that says
-   how much space is missing; the snapshot exists but gets no entry.
-4. `sync` (for example after a kernel install made the ESP fuller) prunes the same way.
+   oldest record, reason "below the space reserve".
+5. `sync` (for example after a kernel install made the ESP fuller) prunes the same way.
+
+A record whose snapshot has an invalid `info.xml` stays, without an entry and with a warning, until the snapshot
+is deleted or pruning drops it. A malformed record fails the run ([section 5.3](#53-state-on-the-esp)).
+
+A capture whose own record steps 3 or 4 would drop fails and changes nothing, rather than adding an entry that
+the same run removes again: `snapshot 1 is older than the newest 10`, or
+`not enough space on /boot for snapshot 5: 2 MiB short of the reserve of 262 MiB`. The shortfall is rounded up,
+so it never reads as 0 MiB. The snapshot exists but gets no entry.
 
 Dropping a record never touches the snapshot itself; it only removes the boot entry. Every dropped record is
-reported on stdout.
+reported on stdout (`dropped the entry of snapshot N: <reason>`).
 
 ### 8.6 Snapshot command line
 
@@ -623,7 +681,8 @@ description is cut to 60 characters. Store paths carry the full digest as limine
 # END limen snapshots
 ```
 
-With no records, the block holds only its marker lines: a limine directory needs at least one sub-entry.
+When no record renders an entry (none exist, or only records whose `info.xml` is invalid), the block holds only
+its marker lines: a limine directory needs at least one sub-entry.
 
 The hash suffix is BLAKE2b-512 in lowercase hex, the same output as `b2sum`. CONFIG.md ("Paths") documents the
 suffix; M2 must confirm on hardware that limine accepts limen's digests and the long path lines (see
@@ -633,12 +692,18 @@ suffix; M2 must confirm on hardware that limine accepts limen's digests and the 
 
 limen is in **snapshot mode** when the `subvol=` in the last `rootflags=` of `/proc/cmdline` (leading `/`
 normalized) matches `<snapshot subvolume prefix>/<N>/snapshot`. As a second signal, `/` is an `overlay` mount
-in mountinfo.
+in mountinfo; then N is unknown.
 
 In snapshot mode, the ESP and limine.conf belong to the live system, and `/` is a temporary copy of an old
-one. So `sync`, `capture` and `eliminate` refuse (exit 1 interactively; exit 0 with a warning from the hook
-and plugin entry points, so a package install inside the snapshot boot doesn't fail). `list` and
-`restore-kernels` work, and `list` shows which snapshot is booted.
+one. So `sync`, `capture`, `eliminate` and `init` refuse with `booted into snapshot N, the ESP was not changed`
+(or `booted into a snapshot, …` when N is unknown) and exit 1. `init` refuses because the running command line
+carries the snapshot's `rootflags` and overlay parameters, which it would copy into `${CMDLINE}`. The entry
+points exit 0, so a package install inside the snapshot boot doesn't fail: `kernel-hook` prints the message
+as a warning, the snapper plugin only logs it (snapper shows no plugin output). `list` and `restore-kernels`
+work, and `list` shows which snapshot is booted.
+
+With the nested layout, `/.snapshots` lies inside the `/` mount, which is the overlay in a snapshot boot. Then
+snapshot mode still holds through the overlay, but support reads as inactive and N may be unknown.
 
 ### 8.9 Restoring kernels
 
@@ -677,7 +742,7 @@ build or a release archive puts it, then `/usr/bin`, where a distribution packag
 The `60-` prefix orders it after `20-initramfs` (dracut) and `50-bootsize`. `kernel-hook` is `sync`, with the
 lenient exit codes of an integration entry point: exit 0 when there is no limine.conf (another boot loader, or
 an image build chroot) and in snapshot mode. `ROOTDIR` is `.` and the working directory is the target root, so
-`--root .` resolves to `/` on a normal update and snapshot support stays on.
+`--root .` resolves to `/` on a normal update and snapshot support stays active.
 
 `kernel-hook` accepts and ignores any arguments: xbps passes the package name and version, other
 distributions' hook mechanisms pass other things, and limen rebuilds from state either way. Only the script
@@ -697,31 +762,62 @@ done
 exit 0
 ```
 
-The arguments are `<action> <subvolume> <fstype> [<number>…]` (snapper(8), section PLUGINS). limen acts only
-when `subvolume` equals `snapper_subvolume` (default `/`) and `fstype` is `btrfs`:
+How snapper calls it is **verified** in the test VM
+([appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)). snapper runs plugins as root: through D-Bus,
+snapperd runs them, also when an unprivileged user asked; with `--no-dbus`, the snapper client does. Every
+create, modify and delete calls each plugin three times per snapshot, `<op>-snapshot-pre`, `<op>-snapshot` and
+`<op>-snapshot-post`, with exactly `<action> <subvolume> <fstype> <number>`: one number per call, also for a
+range delete or a cleanup. The snapshot's type and description are not in the arguments; limen reads
+`info.xml`. Under snapperd the environment has no `PATH` and the working directory is dbus's, which is why the
+script runs limen by absolute path.
+
+limen acts only on the three `-post` actions, and only when `subvolume` equals `snapper_subvolume` (default `/`),
+`fstype` is `btrfs` and the number is one decimal snapshot number:
 
 | Action | limen does |
 |---|---|
-| `create-snapshot-post / btrfs N` | `capture N` (nothing for a type in `skip_types`) |
-| `delete-snapshot-post / btrfs N` | `eliminate N` |
-| `modify-snapshot-post / btrfs N` | `sync` (description may have changed) |
-| anything else | nothing, exit 0 |
+| `create-snapshot-post / btrfs N` | `capture N`, replacing a record N that already exists; for a type in `skip_types`, remove record N if there is one and capture nothing |
+| `delete-snapshot-post / btrfs N` | drop N's record, if there is one, then `sync` |
+| `modify-snapshot-post / btrfs N` | `sync` (the description may have changed) |
+| anything else, including every `-pre` and middle action | nothing, exit 0 |
 
-Exit codes: 0 when the action does not apply (other config, other action, snapshot support off, snapshot
-mode, not running as root); 1 on a real failure (ESP full, I/O error), so `snapper create` reports it. Capture
-copies ~130 MiB when the kernel changed and nothing otherwise. That is fast enough to run synchronously inside
-snapper; there is no need to background it.
+At `create-snapshot-post`, `info.xml` holds the description and the snapshot subvolume is already read-only.
+Any record N is stale then: snapper numbers a new snapshot after the highest existing one, so deleting the
+newest snapshot frees its number for the next, and a record of the deleted one survives when its
+`delete-snapshot-post` failed or the plugin was not installed yet. At `delete-snapshot-post` the snapshot is
+already gone, so N's record goes even if an empty `/.snapshots/N` is left; a missing record is no error.
 
-The man page says it is undefined whether plugins run in the snapper client or in snapperd. The existing
-snapshots were created by uid 1000 through snapperd (D-Bus). M2 must verify which process runs the plugin and
-as which user.
+Exit codes:
+
+- **0 with no output** when the call does not apply: another action, subvolume or fstype; not exactly one
+  snapshot number; not running as root; no ESP, or no limine.conf unless `limine_conf` names one; a limine.conf
+  without the snapshots pair (checked before anything else in limine.conf, so installing the plugin before
+  `limen init` never fails snapper); snapshot support off or inactive; snapshot mode; a type in `skip_types`.
+  Where the call got as far as the lock, the reason is in `/var/log/limen.log`.
+- **1** on a real failure: a capture refused by the reserve or `max_entries`, no kernel on the ESP with modules
+  in the snapshot, an invalid `info.xml`, a malformed record, a broken limine.conf that has the snapshots pair,
+  an I/O error. snapper then prints `Server-side plugin '/usr/lib/snapper/plugins/50-limen' failed.` and exits
+  1, but still creates or deletes the snapshot. A snapshot left without an entry gets one with
+  `limen capture N`; a record left behind by a failed delete is dropped by the next `sync` or plugin call.
+
+snapper never shows a plugin's output; it only writes it to `/var/log/snapper.log`. So the reason for a failure
+is in `/var/log/limen.log`, except for failures before the lock, which write no log line: a broken
+`/etc/limen.conf` (exit 2), an ESP that cannot be opened, the lock timeout. Their message is only in
+`/var/log/snapper.log`.
+
+Capture copies ~130 MiB when the kernel changed and nothing otherwise. snapper waits for the plugin with no
+timeout, so this runs synchronously inside snapper; there is no need to background it. snapperd serializes
+its D-Bus calls, but a `--no-dbus` client runs plugins alongside it, so the plugin takes limen's lock like every
+mutating command ([section 12.3](#123-locking)).
 
 ### 9.3 Logging
 
-Hook and plugin output is easy to miss (xbps prints it; snapperd does not). Every mutating run appends one
-line to `/var/log/limen.log` (timestamp, command, outcome, e.g. "captured 4 (kernel 6.18.67_1, 0 new bytes)",
-"dropped 1, 2", "limine.conf unchanged"). Warnings and errors also go to stderr. `/var/log` is its own
-subvolume here, so the log also survives a snapshot boot.
+Hook and plugin output is easy to miss: xbps prints it, but snapper never shows it to its caller and only writes
+it to `/var/log/snapper.log`. Every mutating run that takes the lock appends one line to `/var/log/limen.log`
+(timestamp, command, outcome, e.g. "captured 4 (kernel 6.18.67_1, 0 new bytes)", "dropped 1, 2",
+"limine.conf unchanged"), also a plugin call that does not apply once it has the lock, with the reason (e.g.
+"snapshot 6 is a post snapshot, which skip_types leaves out, nothing was changed"). Warnings and errors also go
+to stderr. `/var/log` is its own subvolume here, so the log also survives a snapshot boot.
 
 ### 9.4 Installation
 
@@ -735,13 +831,21 @@ dist/dracut/limen.conf                         → /etc/dracut.conf.d/limen.conf
 dist/limen.conf                                → /etc/limen.conf (all keys commented out, with defaults)
 ```
 
+All of them ship in the repository and in the release archive (under `share/limen/`). The snapper plugin and
+the dracut snippet are only needed for snapshot entries.
+
 `dist/dracut/limen.conf` is `add_dracutmodules+=" overlayfs "`. dracut's `overlayfs` module returns
 255 from `check()`, so it is only included when requested, and it does nothing unless `rd.overlay` is on the
-command line.
+command line. With `rd.overlay=1` it puts the overlay over an ordinary block-device root, which is what a
+snapshot entry boots ([section 8.6](#86-snapshot-command-line)). The snippet takes effect when the initramfs is
+next generated, and a capture copies the initramfs that is on the ESP at that moment.
 
-limen's build does not install into `/etc` or `/usr/lib`. On the target machine these files will be deployed
-by the user's chezmoi `system/` tree, which already holds an equivalent `etc/dracut.conf.d/overlayfs.conf`
-(added 2026-12-08). An xbps-src template is [Later](#15-later).
+snapper's package on Void does not create `/usr/lib/snapper/plugins/`, so installing the plugin may need a
+`mkdir -p` first ([appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)).
+
+limen's build does not install into `/etc` or `/usr/lib`. On the target machine the user's chezmoi `system/`
+tree deploys these files; it already holds an equivalent `etc/dracut.conf.d/overlayfs.conf`. An xbps-src
+template is [Later](#15-later).
 
 limen does not migrate from other tools: it expects a limine.conf the user maintains by hand and adds its
 marker lines and macro to.
@@ -759,11 +863,12 @@ Commands:
                        max_entries and the space reserve, delete unreferenced store files.
   list                 Show kernels, snapshots with and without entries, store size, ESP free space
                        and reserve, and whether a snapshot is booted.
-  init                 Add the kernels block and the command line macro to limine.conf.
+  init                 Add the kernels block and the command line macro to limine.conf, and the
+                       snapshots block when snapshot support is active.
                        --cmdline <value> sets the macro's value (default: the running kernel's
                        command line).
   capture <N>...       Store the kernel and initramfs for snapper snapshot N and add its entry.
-                       --force re-captures a snapshot that already has a record.
+                       --force captures a snapshot again that already has an entry.
   eliminate <N>...     Remove the entry and record of snapshot N; the snapshot itself is kept.
   restore-kernels <N>  Copy snapshot N's kernel and initramfs back to the ESP root and make the
                        kernels block match N's modules (recovery, see the rollback procedure).
@@ -771,21 +876,21 @@ Commands:
 
 Integration entry points (called by the files in dist/, not meant to be typed):
   kernel-hook [<argument>...]   arguments are accepted and ignored
-  snapper-plugin <action> <subvolume> <fstype> [<number>...]
+  snapper-plugin <action> <subvolume> <fstype> <number>
 
 Options:
   -n, --dry-run        Print the planned file actions and the new limine.conf; change nothing.
   -c, --config <file>  Config file (default /etc/limen.conf; a missing default file means defaults).
-  -r, --root <dir>     Operate on the system mounted at <dir> (default /). Snapshot support is off
-                       unless <dir> resolves to /.
+  -r, --root <dir>     Operate on the system mounted at <dir> (default /). Snapshot support is
+                       inactive unless <dir> resolves to /.
   -v, --verbose        Explain decisions (skipped kernels, pruned records, reserve computation).
   -h, --help
   -V, --version
 ```
 
-Exit codes: 0 success or nothing to do; 1 error (the message says what was and wasn't changed); 2 usage or
-configuration error. `kernel-hook` and `snapper-plugin` map "does not apply" cases to 0 as described in
-section 9.
+Exit codes: 0 success or nothing to do (`capture` of snapshots that all have an entry already); 1 error (the
+message says what was and wasn't changed); 2 usage or configuration error. `kernel-hook` and `snapper-plugin`
+map "does not apply" cases to 0 as described in section 9.
 
 Example `list` output on the target system after M2:
 
@@ -804,12 +909,38 @@ snapshots
   1  2026-01-31 22:41  single  Plain Niri             no entry
 ```
 
+The first line is `booted   normal (kernel V)` or `booted   snapshot N (kernel V)`, with V from
+`/proc/sys/kernel/osrelease` (`booted   snapshot (kernel V)` when N is unknown). `list --root` leaves it out:
+the running system's boot says nothing about the target. The esp line names the store's size and file count
+when the store has files. The snapshots section is there only when snapshot support is active and limine.conf
+has the snapshots pair, and it shows what `sync` would render, taken from the same plan: each entry's kernel,
+or `no entry` with the reason limen knows (`invalid info.xml`, `skip_types`,
+`no modules for any kernel on the ESP`, or the reason `sync` would drop the record, such as
+`store file missing`). A snapshot that was never captured shows a bare `no entry`. Dates are local time, or
+UTC with a `UTC` suffix when `/etc/localtime` cannot be read. `list` takes no lock and needs no root.
+
 Example `sync` output:
 
 ```
 $ doas limen sync
 limen: kernel 6.18.67_1 is the default, no older kernels
-limen: 1 snapshot entry, dropped 3 (snapshot deleted), removed 2 unreferenced store files (131 MiB)
+limen: dropped the entry of snapshot 3: snapshot deleted
+limen: 1 snapshot entry, dropped 1 (snapshot deleted), removed 2 unreferenced store files (131 MiB)
+limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
+```
+
+Example `capture` and `eliminate` output:
+
+```
+$ doas limen capture 5
+limen: captured snapshot 5 (kernel 6.18.67_1, 0 new bytes)
+limen: kernel 6.18.67_1 is the default, no older kernels
+limen: 2 snapshot entries
+limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
+$ doas limen eliminate 2
+limen: removed the entry of snapshot 2 (the snapshot itself is kept)
+limen: kernel 6.18.67_1 is the default, no older kernels
+limen: 1 snapshot entry, removed 2 unreferenced store files (131 MiB)
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 ```
 
@@ -829,7 +960,7 @@ line, surrounding whitespace is trimmed, an unknown key is an error (exit 2), so
 # snapshots = auto                    # auto | off
 # snapshots_dir = /.snapshots
 # snapper_subvolume = /               # the snapper plugin acts only on this config's subvolume
-# skip_types =                        # snapper types without entries: any of single, pre, post
+# skip_types =                        # snapper types capture leaves out: any of single, pre, post
 # max_entries = 10                    # 0 = no limit
 # reserve = auto                      # auto | MiB
 # snapshot_cmdline_append =           # extra parameters for snapshot entries, after the overlay ones
@@ -855,11 +986,24 @@ The executor must preserve these. Tests should assert them.
 7. limen never runs snapper, btrfs or any other external program.
 8. A second run with no state change in between plans no actions.
 9. limen only writes under `<esp>/limen/`, the two marker blocks of limine.conf (and, for `init`, the
-   `${<cmdline_macro>}=` line and the kernels marker lines), `limine.conf.old`,
+   `${<cmdline_macro>}=` line and the kernels and snapshots marker lines), `limine.conf.old`,
    `BOOT*.EFI` next to limine.conf, `<esp>/vmlinuz-*` and `<esp>/initramfs-*.img` (`restore-kernels` only),
    `/var/log/limen.log` and the lock file.
 10. Leftover temporary files in `<esp>/limen/` from an interrupted run are deleted by the next mutating run
     (under the lock).
+
+Invariant 3 holds for the blocks limen renders. A snapshots block that is copied through while snapshot support
+is inactive ([section 8.1](#81-when-snapshot-support-is-active)) is the user's, like everything outside the
+blocks. In a block limen renders, a record whose store file is missing is dropped instead of rendered
+([section 8.5](#85-space-guard-and-pruning)).
+
+Invariants 3 and 5 pull in opposite directions when a run copies new store files and also deletes others, for
+example a capture that prunes an older entry for space: copying first would let free space dip below the
+reserve by the deleted bytes on the way. Such a run has two phases. First limine.conf is written without the
+dropped entries and without the new ones, and the files it no longer names are deleted; then the new store
+files are copied, the records written, and limine.conf written with the new entries. limine.conf never names a
+missing file in between, free space never drops below the reserve, and `limine.conf.old` keeps the text from
+before the run. If the second phase fails, limine.conf stays without the new entries and the message says so.
 
 ### 12.2 Errors
 
@@ -872,8 +1016,9 @@ boundary. No stack traces in release builds for expected failures.
 
 All mutating commands hold an exclusive lock on `/run/limen.lock` for their whole run (read state, plan,
 execute). The kernel hook and the snapper plugin can fire at the same time (an hourly snapshot during a kernel
-update). Wait up to 60 seconds with `tryLock` polling, then fail. Read-only commands (`list`, `--dry-run`) take
-no lock.
+update), and while snapperd runs one plugin call at a time, a `snapper --no-dbus` client runs its plugins
+alongside snapperd and other clients ([appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)). Wait up
+to 60 seconds with `tryLock` polling, then fail. Read-only commands (`list`, `--dry-run`) take no lock.
 
 Known gap: xbps has no pre-transaction hook, so a snapshot taken while dracut is still writing a new
 initramfs could capture a half-written file. Capture requires both files to exist, and hashing the source
@@ -894,8 +1039,8 @@ enough to accept for now.
   entries. Golden files make rendering changes visible in review.
 - **Integration tests** against a temporary directory used as `--root`, with a fake ESP tree. They cover the
   executor (atomic writes, `.old` backup, store copies, gc, temporary file cleanup, idempotence) without root.
-  Snapshot support is off under `--root`, so test the snapshot executor through an internal entry point that
-  takes the state directly.
+  Snapshot support is inactive under `--root`, so the golden cases test it by passing the running system's
+  state (`/proc/self/mountinfo` and `/proc/cmdline`) in directly.
 - **Hash compatibility:** a test that hashes a fixture file and compares against the digest from `b2sum`
   (recorded in the test).
 - **VM tests** in QEMU with UEFI (OVMF) and KVM. Each milestone's acceptance runs here, so experiments and
@@ -931,7 +1076,8 @@ Then the target machine switches to limen.
 block, pruning, the space guard, gc, snapshot mode, the snapper plugin, the initramfs seam with the `dracut`
 variant, `dist/snapper/` and `dist/dracut/`, the rest of `list`. Before starting, install a throwaway plugin that only logs its
 arguments, `id -u` and its parent process to a file, to learn how snapper 0.13.1 on Void calls plugins
-(in the test VM). Acceptance, in the test VM:
+(in the test VM; the findings are in [appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)).
+Acceptance, in the test VM:
 
 - `snapper -c root create -d test` adds an entry; booting it gives `/` as an overlay over
   `/@snapshots/N/snapshot`, which also proves that limine accepts limen's hash suffix and path lines;
@@ -1110,3 +1256,103 @@ snapshots.
 Not limen's concern, but worth knowing: `/var/cache/xbps` (3.1 GiB, 2068 files on 2026-12-08) is inside `@`, so
 every snapshot keeps the package files that existed when it was taken. `doas xbps-remove -O` removes obsolete
 packages, and a separate subvolume for the cache would keep it out of snapshots altogether.
+
+### 17.7 Step 0: how snapper calls plugins (verified)
+
+Done on 2026-12-09 in a throwaway VM from the Void test image (section 13) to learn the plugin interface
+before writing limen's. A probe plugin, installed twice as `00-probe` and `99-probe`, logged its arguments,
+its parent process, its user, its environment, its open file descriptors and the state of `/.snapshots/N`, and
+could be told to sleep or to exit 1 in any phase.
+
+**Versions.** `snapper --version`: snapper 0.13.1, libsnapper 8.0.0, flags
+`btrfs,bcachefs,lvm,ext4,xattrs,rollback,btrfs-quota,no-selinux` (packages `snapper-0.13.1_3`,
+`libsnapper-0.13.1_3`, `dbus-1.16.4_1`). snapperd is `/usr/sbin/snapperd` from the same package.
+
+**Setup**, as root:
+
+```sh
+xbps-install -Sy snapper dbus
+ln -s /etc/sv/dbus /var/service/dbus
+mkdir -p /etc/snapper/configs /usr/lib/snapper/plugins
+cp /usr/share/snapper/config-templates/default /etc/snapper/configs/root
+sed -i 's/^SUBVOLUME=.*/SUBVOLUME="\/"/; s/^ALLOW_USERS=.*/ALLOW_USERS="tester"/' /etc/snapper/configs/root
+sed -i 's/^SNAPPER_CONFIGS=.*/SNAPPER_CONFIGS="root"/' /etc/conf.d/snapper
+```
+
+- dbus-daemon starts snapperd on demand; the `snapperd` runit service is not needed. The test image does the
+  same: it enables `dbus` and no `snapperd` service (`test/vm/README.md`).
+- The config is copied from the template because `snapper create-config` refuses an existing `/.snapshots`.
+  The template already has `FSTYPE="btrfs"`, `SYNC_ACL` stays `no`, and `snapper -c root list` works with the
+  existing `@snapshots` subvolume mounted at `/.snapshots`.
+- The package does not create `/usr/lib/snapper/plugins/`.
+- The hourly timeline job is `/etc/cron.hourly/snapper`, which reads `SNAPPER_CONFIGS` from
+  `/etc/conf.d/snapper`. For `cleanup number` to delete anything in a test: `NUMBER_MIN_AGE=0`,
+  `NUMBER_LIMIT=2`, `NUMBER_LIMIT_IMPORTANT=2`.
+
+**Who runs plugins.** Every call through D-Bus runs the plugins in snapperd as uid 0, gid 0: `snapper create`,
+`delete`, `modify`, `cleanup` and the timeline job, whether root or the unprivileged `ALLOW_USERS` user asked
+(the snapshot's `uid` is still the user's). With `snapper --no-dbus` the snapper client runs them itself, as
+root.
+
+**Actions and arguments.** Every create, modify and delete calls each plugin three times per snapshot:
+`<op>-snapshot-pre`, `<op>-snapshot` and `<op>-snapshot-post`, for `<op>` in `create`, `modify` and `delete`.
+The arguments are exactly `<action> <subvolume> <fstype> <number>`, for example
+`create-snapshot-post / btrfs 2`: always one number. The snapshot's type, description and pre number are never
+passed. Plugins run in name order, all of one phase before the next: 00 pre, 99 pre, 00 middle, 99 middle,
+00 post, 99 post.
+
+- `delete 1-2` and `delete 3 5`: one triple per snapshot, one snapshot after the other.
+- `create --command 'true'`: the pre snapshot's whole triple runs before the command, then the post
+  snapshot's.
+- `create -t pre` and `create -t post --pre-number 8`: the ordinary create triple with the new number.
+- `cleanup number`: the delete triple per deleted snapshot, oldest first. A cleanup, a range delete or a
+  timeline snapshot has no action of its own.
+
+**Exit status and output.** When a plugin exits 1 (tried in all three create phases and in
+`delete-snapshot-post`), `snapper` prints
+`Server-side plugin '/usr/lib/snapper/plugins/00-probe' failed.` (D-Bus) or `Client-side plugin '…' failed.`
+(`--no-dbus`, with a `PluginsImpl.cc(run_scripts):78 return code: 1` log line on stderr) and exits 1. The
+snapshot is still created or deleted, the remaining plugins of that phase still run, and a delete of several
+numbers goes on with the rest (`delete 19 20 21` with a failing `delete-snapshot-post`: three messages, all
+three deleted). A plugin's stdout and stderr never reach the snapper caller, through D-Bus or not, also when
+it fails: snapper writes them to `/var/log/snapper.log` (`PluginsImpl.cc(run_scripts):72 stdout: …`,
+`:75 stderr: …`, then the return code). At plugin start, fd 0 is `/dev/null` and fds 1 and 2 are pipes.
+
+**Timing and state at each phase.** snapper waits for the plugin: a 5 s sleep in `create-snapshot-post` made
+`snapper create` take 5.2 s, a 40 s sleep 40.2 s with exit 0 and the snapshot created. No timeout showed,
+through D-Bus either.
+
+- `create-snapshot-pre`: `/.snapshots/N` exists, without `info.xml` and without the `snapshot` subvolume.
+- `create-snapshot` and `create-snapshot-post`: `info.xml` holds the description, and the `snapshot`
+  subvolume exists and is already read-only.
+- `delete-snapshot-pre`: everything is still there.
+- `delete-snapshot` and `delete-snapshot-post`: `info.xml` and the subvolume are gone, and `/.snapshots/N`
+  too, except once (a snapshot created with `--no-dbus` and deleted by a multi-number delete), which left an
+  empty directory.
+- `modify-snapshot-pre`: `info.xml` has the old description; `modify-snapshot` and `modify-snapshot-post`:
+  the new one.
+
+**Concurrency.** snapperd serializes D-Bus calls completely: of two simultaneous `snapper create`, the second
+one's `pre` phase began after the first one's `post` phase ended. `--no-dbus` clients are not serialized,
+neither with each other nor with snapperd: their plugin calls overlapped, and one of two simultaneous
+`--no-dbus` creates failed with `IO error (open failed path://.snapshots/32 …)`.
+
+**Environment.** Under snapperd the plugin's environment holds only `DBUS_STARTER_ADDRESS`,
+`DBUS_STARTER_BUS_TYPE=system`, `LANGUAGE=C` and `LC_ALL=C`: no `PATH`, `HOME`, `USER` or `LANG`, so `sh`
+falls back to its built-in `PATH`. The working directory is `/etc/sv/dbus`, inherited from dbus-daemon and
+not to be relied on; the umask is 0027; there is no controlling terminal, and the session is dbus's. Under
+`--no-dbus` the plugin gets the client's whole environment, working directory, umask (0022 from root's login)
+and terminal. Both run in pid 1's mount namespace, with `/boot` and `/.snapshots` mounted, with the full
+capability set and no seccomp filter.
+
+**snapperd's cache.** snapperd keeps running after a call and caches the snapshot list. After `--no-dbus`
+creates, deletes or cleanups, `snapper list` through D-Bus kept showing the old state, and
+`snapper delete 4` through D-Bus said `Snapshot '4' not found`, until snapperd was killed (`pkill snapperd`;
+dbus starts it again). One `cleanup number` through D-Bus deleted nothing until snapperd was restarted (the
+cause was not isolated); the next one deleted the expected snapshots. Tests must not mix `--no-dbus` and D-Bus
+calls without restarting snapperd.
+
+What limen takes from this ([section 9.2](#92-snapper-plugin)): act on the three `-post` actions and exit 0
+for the rest, read `info.xml` instead of expecting the type in the arguments, run synchronously, run limen
+by absolute path, keep its own lock for `--no-dbus` callers, and write every reason to `/var/log/limen.log`,
+because snapper shows the user nothing but "plugin failed".

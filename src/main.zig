@@ -90,4 +90,6 @@ test {
     _ = @import("esp.zig");
     _ = @import("state.zig");
     _ = @import("execute.zig");
+    _ = @import("lock.zig");
+    _ = @import("log.zig");
 }

@@ -6,8 +6,9 @@ conf=/boot/EFI/limine/limine.conf
 void_setup
 before=$(vm_ok "sha256sum $conf")
 
-# limen waits 60 s for the lock, so the holder outlives the wait.
-vm_ok "setsid nohup flock /run/limen.lock sleep 120 >/dev/null 2>&1 </dev/null &"
+# The hook waits 60 s for the lock after dracut has rebuilt the initramfs: the holder outlives both on a slow
+# runner.
+vm_ok "setsid nohup flock /run/limen.lock sleep 300 >/dev/null 2>&1 </dev/null &"
 vm_ok "for _ in \$(seq 50); do flock -n /run/limen.lock true || exit 0; sleep 0.1; done; exit 1"
 
 # xbps ignores the exit status of kernel hooks.

@@ -30,16 +30,6 @@ void_remove() {
   vm_ok "xbps-remove -y $1"
 }
 
-# void_block <begin> <end>
-void_block() {
-  local conf
-  conf=$(vm_ok "cat /boot/EFI/limine/limine.conf") || return
-  begin=$1 end=$2 awk '
-    $0 == ENVIRON["begin"] { inside = 1 }
-    inside { print }
-    $0 == ENVIRON["end"] { inside = 0 }' <<<"$conf"
-}
-
 void_kernel_entry_body() {
   echo "    protocol: linux"
   echo "    path: boot():/vmlinuz-$1"

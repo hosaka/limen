@@ -17,7 +17,8 @@ pub const ListedSnapshot = struct {
 };
 
 pub const Input = struct {
-    booted: snapshots.Booted,
+    /// Null for a root other than the running system, whose boot is unknown.
+    booted: ?snapshots.Booted,
     booted_kernel: ?[]const u8,
     esp_display: []const u8,
     space: ?esp.Space,
@@ -75,15 +76,17 @@ fn renderKernel(w: *std.Io.Writer, version: []const u8, width: usize, note: ?[]c
 }
 
 pub fn render(w: *std.Io.Writer, input: Input) std.Io.Writer.Error!void {
-    try w.writeAll("booted   ");
-    switch (input.booted) {
-        .normal => try w.writeAll("normal"),
-        .snapshot => |maybe_num| {
-            try w.writeAll("snapshot");
-            if (maybe_num) |num| try w.print(" {d}", .{num});
-        },
+    if (input.booted) |booted| {
+        try w.writeAll("booted   ");
+        switch (booted) {
+            .normal => try w.writeAll("normal"),
+            .snapshot => |maybe_num| {
+                try w.writeAll("snapshot");
+                if (maybe_num) |num| try w.print(" {d}", .{num});
+            },
+        }
+        try w.print(" (kernel {s})\n", .{input.booted_kernel orelse "unknown"});
     }
-    try w.print(" (kernel {s})\n", .{input.booted_kernel orelse "unknown"});
     try w.print("esp      {s}: ", .{input.esp_display});
     if (input.space) |space| {
         try formatSize(w, space.free);
@@ -319,4 +322,13 @@ test "render a snapshot boot and the rows of mixed snapshots" {
     try render(&w, input);
     try testing.expect(std.mem.startsWith(u8, w.buffered(), "booted   snapshot (kernel 6.18.67_1)\n"));
     try testing.expect(std.mem.find(u8, w.buffered(), "snapshots") == null);
+}
+
+test "render without a booted line for a foreign root" {
+    var input = full_input;
+    input.booted = null;
+    var buffer: [1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buffer);
+    try render(&w, input);
+    try testing.expect(std.mem.startsWith(u8, w.buffered(), "esp      /boot:"));
 }

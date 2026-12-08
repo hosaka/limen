@@ -220,7 +220,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .io = testing.io,
         .arena = arena,
         .root = root,
-        .root_display = "",
+        .root_display = if (std.mem.eql(u8, setup.invocation.options.root, "/")) "" else setup.invocation.options.root,
         .config = setup.config,
         .dry_run = setup.invocation.options.dry_run,
         .verbose = setup.invocation.options.verbose,

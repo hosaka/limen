@@ -125,8 +125,8 @@ pub fn list(ctx: *const Context) Exit {
         return .failure;
     };
     list_mod.render(ctx.out, .{
-        .booted = env.booted,
-        .booted_kernel = readBootedKernel(ctx),
+        .booted = if (ctx.root_display.len == 0) env.booted else null,
+        .booted_kernel = if (ctx.root_display.len == 0) readBootedKernel(ctx) else null,
         .esp_display = target.esp_display,
         .space = ctx.space_override orelse esp_files.space(target.esp) catch null,
         .reserve_bytes = reserve.bytes(ctx.config.reserve, layout.largestFiles(layout_input)),
@@ -147,14 +147,19 @@ const ListedState = struct {
     tz: ?*const std.tz.Tz = null,
 };
 
+const Managed = struct { macro_value: []const u8, subvol_prefix: []const u8 };
+
 // Like sync, list shows snapshots only where the snapshots block is limen's to fill.
-fn snapshotsAreManaged(ctx: *const Context, target: state.Target, env: snapshots.Environment, failure: *state.ReadFailure) !bool {
-    if (env.support != .active) return false;
-    const conf = target.conf orelse return false;
+fn managedSnapshots(ctx: *const Context, target: state.Target, env: snapshots.Environment, failure: *state.ReadFailure) !?Managed {
+    const prefix = switch (env.support) {
+        .active => |active| active.subvol_prefix,
+        else => return null,
+    };
+    const conf = target.conf orelse return null;
     const text = try state.readConfText(ctx.io, ctx.arena, conf, failure);
     return switch (limine_conf.parse(text, ctx.config.cmdline_macro)) {
-        .ok => |parsed| parsed.snapshots != null,
-        .problem => false,
+        .ok => |parsed| if (parsed.snapshots != null) .{ .macro_value = parsed.macro_value, .subvol_prefix = prefix } else null,
+        .problem => null,
     };
 }
 
@@ -165,26 +170,32 @@ fn readListedSnapshots(
     kernels: []const layout.Kernel,
     failure: *state.ReadFailure,
 ) !ListedState {
-    if (!try snapshotsAreManaged(ctx, target, env, failure)) {
+    const managed = try managedSnapshots(ctx, target, env, failure) orelse {
         const listing = store.listStore(ctx.io, ctx.arena, target.esp) catch |err| {
             failure.* = .{ .path = try state.espDisplayPath(ctx.arena, target, store.store_dir), .err = err };
             return err;
         };
         return .{ .store_bytes = storeBytes(listing.files), .store_files = listing.files.len };
-    }
+    };
     var discarded: Io.Writer.Discarding = .init(&.{});
     const read = try state.readSnapshotState(ctx.io, ctx.arena, target, ctx.config, true, &discarded.writer, failure);
+    // Unknown free space cannot show a reserve drop, and the title only matters to the rendered entries.
+    const free = if (ctx.space_override orelse esp_files.space(target.esp) catch null) |space| space.free else std.math.maxInt(u64);
+    const input = activeSnapshotInput(ctx, read, free, "", managed.macro_value, managed.subvol_prefix);
+    const planned = switch (try snapshots.plan(ctx.arena, input)) {
+        .ok => |planned| planned,
+        .capture_refused => unreachable,
+    };
     const listed = try ctx.arena.alloc(list_mod.ListedSnapshot, read.snapshots.len);
     for (read.snapshots, listed) |snapshot, *row| {
-        const stored = for (read.records) |candidate| {
-            if (candidate.num == snapshot.num) break candidate;
-        } else null;
-        row.* = .{
-            .num = snapshot.num,
-            .info = snapshot.info,
-            .entry_kernel = if (stored) |s| s.record.kernel else null,
-            .no_entry_reason = if (stored != null) null else snapshots.noEntryReason(snapshot, ctx.config.skip_types, kernels),
-        };
+        row.* = .{ .num = snapshot.num, .info = snapshot.info, .entry_kernel = null, .no_entry_reason = null };
+        for (planned.kept) |kept| {
+            if (kept.num == snapshot.num) row.entry_kernel = kept.record.kernel;
+        }
+        if (row.entry_kernel != null) continue;
+        row.no_entry_reason = for (planned.drops) |drop| {
+            if (drop.num == snapshot.num) break dropReasonText(drop.reason);
+        } else snapshots.noEntryReason(snapshot, ctx.config.skip_types, kernels);
     }
     return .{
         .store_bytes = storeBytes(read.store_files),
@@ -432,23 +443,34 @@ pub fn readSnapshotInput(
         return err;
     };
     return .{
-        .snapshots = .{ .active = .{
-            .snapshots = read.snapshots,
-            .records = read.records,
-            .store = read.store_files,
-            .captures = &.{},
-            .max_entries = ctx.config.max_entries,
-            .reserve = reserve.bytes(ctx.config.reserve, read.largest),
-            .free = space.free,
-            .title = input.title,
-            .macro_value = parsed.macro_value,
-            .subvol_prefix = subvol_prefix,
-            .overlay = initramfs.overlayParams(),
-            .append = ctx.config.snapshot_cmdline_append,
-            .tz = read.tz,
-        } },
+        .snapshots = .{ .active = activeSnapshotInput(ctx, read, space.free, input.title, parsed.macro_value, subvol_prefix) },
         .temporary_files = read.temporary_files,
         .largest = read.largest,
+    };
+}
+
+fn activeSnapshotInput(
+    ctx: *const Context,
+    read: state.SnapshotState,
+    free: u64,
+    title: []const u8,
+    macro_value: []const u8,
+    subvol_prefix: []const u8,
+) snapshots.Input {
+    return .{
+        .snapshots = read.snapshots,
+        .records = read.records,
+        .store = read.store_files,
+        .captures = &.{},
+        .max_entries = ctx.config.max_entries,
+        .reserve = reserve.bytes(ctx.config.reserve, read.largest),
+        .free = free,
+        .title = title,
+        .macro_value = macro_value,
+        .subvol_prefix = subvol_prefix,
+        .overlay = initramfs.overlayParams(),
+        .append = ctx.config.snapshot_cmdline_append,
+        .tz = read.tz,
     };
 }
 

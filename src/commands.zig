@@ -35,6 +35,7 @@ pub const Context = struct {
     err: *Io.Writer,
     lock_timeout: Io.Duration = .fromSeconds(60),
     running_cmdline: ?[]const u8 = null,
+    osrelease: ?[]const u8 = null,
     live: ?snapshots.Live = null,
     space_override: ?esp_files.Space = null,
     privileged: bool = true,
@@ -81,7 +82,7 @@ fn printConfLookupFailure(ctx: *const Context, target: state.Target) void {
 const osrelease_path = "/proc/sys/kernel/osrelease";
 
 fn readBootedKernel(ctx: *const Context) ?[]const u8 {
-    const text = state.readProcfs(ctx.io, ctx.arena, osrelease_path, 256) orelse return null;
+    const text = ctx.osrelease orelse state.readProcfs(ctx.io, ctx.arena, osrelease_path, 256) orelse return null;
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
     return if (trimmed.len == 0) null else trimmed;
 }
@@ -115,15 +116,88 @@ pub fn list(ctx: *const Context) Exit {
         ctx.err.writeAll("limen: could not read the system state: out of memory\n") catch {};
         return .failure;
     };
+    const env = snapshots.environment(ctx.arena, ctx.config, ctx.live) catch {
+        ctx.err.writeAll("limen: could not read the system state: out of memory\n") catch {};
+        return .failure;
+    };
+    const listed = readListedSnapshots(ctx, target, env, discovery.kernels, &read_failure) catch |err| {
+        printListReadFailure(ctx, err, read_failure);
+        return .failure;
+    };
     list_mod.render(ctx.out, .{
+        .booted = env.booted,
         .booted_kernel = readBootedKernel(ctx),
         .esp_display = target.esp_display,
         .space = ctx.space_override orelse esp_files.space(target.esp) catch null,
         .reserve_bytes = reserve.bytes(ctx.config.reserve, layout.largestFiles(layout_input)),
         .conf_display = if (target.conf) |conf| conf.display else null,
         .discovery = discovery,
+        .store_bytes = listed.store_bytes,
+        .store_files = listed.store_files,
+        .snapshots = listed.snapshots,
+        .tz = listed.tz,
     }) catch return .failure;
     return .ok;
+}
+
+const ListedState = struct {
+    store_bytes: u64 = 0,
+    store_files: usize = 0,
+    snapshots: ?[]const list_mod.ListedSnapshot = null,
+    tz: ?*const std.tz.Tz = null,
+};
+
+// Like sync, list shows snapshots only where the snapshots block is limen's to fill.
+fn snapshotsAreManaged(ctx: *const Context, target: state.Target, env: snapshots.Environment, failure: *state.ReadFailure) !bool {
+    if (env.support != .active) return false;
+    const conf = target.conf orelse return false;
+    const text = try state.readConfText(ctx.io, ctx.arena, conf, failure);
+    return switch (limine_conf.parse(text, ctx.config.cmdline_macro)) {
+        .ok => |parsed| parsed.snapshots != null,
+        .problem => false,
+    };
+}
+
+fn readListedSnapshots(
+    ctx: *const Context,
+    target: state.Target,
+    env: snapshots.Environment,
+    kernels: []const layout.Kernel,
+    failure: *state.ReadFailure,
+) !ListedState {
+    if (!try snapshotsAreManaged(ctx, target, env, failure)) {
+        const listing = store.listStore(ctx.io, ctx.arena, target.esp) catch |err| {
+            failure.* = .{ .path = try state.espDisplayPath(ctx.arena, target, store.store_dir), .err = err };
+            return err;
+        };
+        return .{ .store_bytes = storeBytes(listing.files), .store_files = listing.files.len };
+    }
+    var discarded: Io.Writer.Discarding = .init(&.{});
+    const read = try state.readSnapshotState(ctx.io, ctx.arena, target, ctx.config, true, &discarded.writer, failure);
+    const listed = try ctx.arena.alloc(list_mod.ListedSnapshot, read.snapshots.len);
+    for (read.snapshots, listed) |snapshot, *row| {
+        const stored = for (read.records) |candidate| {
+            if (candidate.num == snapshot.num) break candidate;
+        } else null;
+        row.* = .{
+            .num = snapshot.num,
+            .info = snapshot.info,
+            .entry_kernel = if (stored) |s| s.record.kernel else null,
+            .no_entry_reason = if (stored != null) null else snapshots.noEntryReason(snapshot, ctx.config.skip_types, kernels),
+        };
+    }
+    return .{
+        .store_bytes = storeBytes(read.store_files),
+        .store_files = read.store_files.len,
+        .snapshots = listed,
+        .tz = read.tz,
+    };
+}
+
+fn storeBytes(files: []const store.StoreFile) u64 {
+    var total: u64 = 0;
+    for (files) |file| total += file.size;
+    return total;
 }
 
 pub fn sync(ctx: *const Context, mode: Mode) Exit {

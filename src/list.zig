@@ -2,17 +2,33 @@ const std = @import("std");
 const testing = std.testing;
 const esp = @import("esp.zig");
 const layout = @import("layout.zig");
+const snapper = @import("snapper.zig");
+const snapshots = @import("snapshots.zig");
+const time = @import("time.zig");
 
 const mib: u64 = 1024 * 1024;
 const gib: u64 = 1024 * mib;
 
+pub const ListedSnapshot = struct {
+    num: u32,
+    info: ?snapper.Info,
+    entry_kernel: ?[]const u8,
+    no_entry_reason: ?[]const u8,
+};
+
 pub const Input = struct {
+    booted: snapshots.Booted,
     booted_kernel: ?[]const u8,
     esp_display: []const u8,
     space: ?esp.Space,
     reserve_bytes: u64,
     conf_display: ?[]const u8,
     discovery: layout.Discovery,
+    store_bytes: u64,
+    store_files: usize,
+    /// Null when snapshot support is not active.
+    snapshots: ?[]const ListedSnapshot,
+    tz: ?*const std.tz.Tz,
 };
 
 pub fn formatSize(w: *std.Io.Writer, bytes: u64) std.Io.Writer.Error!void {
@@ -59,10 +75,15 @@ fn renderKernel(w: *std.Io.Writer, version: []const u8, width: usize, note: ?[]c
 }
 
 pub fn render(w: *std.Io.Writer, input: Input) std.Io.Writer.Error!void {
-    try w.print("booted   {s}{s}\n", .{
-        if (input.booted_kernel != null) "kernel " else "",
-        input.booted_kernel orelse "unknown",
-    });
+    try w.writeAll("booted   ");
+    switch (input.booted) {
+        .normal => try w.writeAll("normal"),
+        .snapshot => |maybe_num| {
+            try w.writeAll("snapshot");
+            if (maybe_num) |num| try w.print(" {d}", .{num});
+        },
+    }
+    try w.print(" (kernel {s})\n", .{input.booted_kernel orelse "unknown"});
     try w.print("esp      {s}: ", .{input.esp_display});
     if (input.space) |space| {
         try formatSize(w, space.free);
@@ -73,6 +94,11 @@ pub fn render(w: *std.Io.Writer, input: Input) std.Io.Writer.Error!void {
     }
     try w.writeAll(", reserve ");
     try formatSize(w, input.reserve_bytes);
+    if (input.store_files > 0) {
+        try w.writeAll(", store ");
+        try formatSize(w, input.store_bytes);
+        try w.print(" in {d} {s}", .{ input.store_files, if (input.store_files == 1) "file" else "files" });
+    }
     try w.writeByte('\n');
     if (input.conf_display) |conf| {
         try w.print("config   {s}\n", .{conf});
@@ -88,9 +114,55 @@ pub fn render(w: *std.Io.Writer, input: Input) std.Io.Writer.Error!void {
     for (input.discovery.skipped) |kernel| {
         try renderKernel(w, kernel.version, width, "skipped (no modules)");
     }
+    if (input.snapshots) |listed| try renderSnapshots(w, listed, input.tz);
+}
+
+// A description is free text from info.xml: a control character would break the row.
+fn writeFlat(w: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
+    for (text) |c| try w.writeByte(if (std.ascii.isControl(c)) ' ' else c);
+}
+
+fn renderSnapshots(w: *std.Io.Writer, listed: []const ListedSnapshot, tz: ?*const std.tz.Tz) std.Io.Writer.Error!void {
+    try w.writeAll("\nsnapshots\n");
+    var num_width: usize = 0;
+    var type_width: usize = 0;
+    var description_width: usize = 0;
+    for (listed) |snapshot| {
+        num_width = @max(num_width, std.fmt.count("{d}", .{snapshot.num}));
+        const info = snapshot.info orelse continue;
+        type_width = @max(type_width, @tagName(info.kind).len);
+        description_width = @max(description_width, (info.description orelse @as([]const u8, "")).len);
+    }
+    var i = listed.len;
+    while (i > 0) {
+        i -= 1;
+        const snapshot = listed[i];
+        try w.print("  {d: >[1]}  ", .{ snapshot.num, num_width });
+        if (snapshot.info) |info| {
+            try time.formatLocal(w, info.date, tz);
+            const kind = @tagName(info.kind);
+            try w.print("  {s}", .{kind});
+            try w.splatByteAll(' ', type_width - kind.len);
+            try w.writeAll("  ");
+            const description: []const u8 = info.description orelse "";
+            try writeFlat(w, description);
+            try w.splatByteAll(' ', description_width - description.len);
+        } else {
+            const date_width: usize = if (tz == null) "0000-00-00 00:00 UTC".len else "0000-00-00 00:00".len;
+            try w.splatByteAll(' ', date_width + type_width + description_width + 4);
+        }
+        if (snapshot.entry_kernel) |kernel| {
+            try w.print("   kernel {s}\n", .{kernel});
+        } else if (snapshot.no_entry_reason) |reason| {
+            try w.print("   no entry ({s})\n", .{reason});
+        } else {
+            try w.writeAll("   no entry\n");
+        }
+    }
 }
 
 const full_input: Input = .{
+    .booted = .normal,
     .booted_kernel = "6.18.67_1",
     .esp_display = "/boot",
     .space = .{ .free = 3886945403, .total = 4 << 30 },
@@ -105,7 +177,15 @@ const full_input: Input = .{
             .{ .version = "6.18.25_1", .vmlinuz = .{ .name = "vmlinuz-6.18.25_1", .size = 1 }, .initramfs = null },
         },
     },
+    .store_bytes = 0,
+    .store_files = 0,
+    .snapshots = null,
+    .tz = null,
 };
+
+fn testInfo(num: u32, kind: snapper.Kind, utc: []const u8, description: ?[]const u8) snapper.Info {
+    return .{ .num = num, .kind = kind, .date = time.parseUtc(utc).?, .description = description, .pre_num = null };
+}
 
 fn expectSize(comptime format: fn (*std.Io.Writer, u64) std.Io.Writer.Error!void, expected: []const u8, bytes: u64) !void {
     var buffer: [32]u8 = undefined;
@@ -140,7 +220,7 @@ test "formatSizeRoundedUp never shows less than the size" {
 
 test "render" {
     try expectList(
-        "booted   kernel 6.18.67_1\n" ++
+        "booted   normal (kernel 6.18.67_1)\n" ++
             "esp      /boot: 3.62 GiB free of 4.00 GiB, reserve 262 MiB\n" ++
             "config   /boot/EFI/limine/limine.conf\n" ++
             "\n" ++
@@ -158,7 +238,7 @@ test "render without a conf, a booted kernel or free space" {
     input.space = null;
     input.conf_display = null;
     try expectList(
-        "booted   unknown\n" ++
+        "booted   normal (kernel unknown)\n" ++
             "esp      /boot: free space unknown, reserve 262 MiB\n" ++
             "config   none found in /boot\n" ++
             "\n" ++
@@ -168,4 +248,75 @@ test "render without a conf, a booted kernel or free space" {
             "  6.18.25_1   skipped (no modules)\n",
         input,
     );
+}
+
+test "render the snapshots of the spec" {
+    var zone = try time.loadTestZone(testing.allocator, @import("build_options").testdata_dir ++ "/tz/Asia-Tokyo");
+    defer zone.deinit();
+    var input = full_input;
+    input.discovery.skipped = &.{};
+    input.discovery.kernels = input.discovery.kernels[0..1];
+    input.store_bytes = 131 * mib;
+    input.store_files = 2;
+    input.tz = &zone;
+    input.snapshots = &.{
+        .{ .num = 1, .info = testInfo(1, .single, "2026-01-31 13:41:00", "Plain Niri"), .entry_kernel = null, .no_entry_reason = null },
+        .{
+            .num = 2,
+            .info = testInfo(2, .single, "2026-02-07 13:55:00", "Stable v1.0.0"),
+            .entry_kernel = null,
+            .no_entry_reason = "no modules for any kernel on the ESP",
+        },
+        .{ .num = 4, .info = testInfo(4, .single, "2026-12-08 02:37:00", "before nvidia update"), .entry_kernel = "6.18.67_1", .no_entry_reason = null },
+    };
+    try expectList(
+        "booted   normal (kernel 6.18.67_1)\n" ++
+            "esp      /boot: 3.62 GiB free of 4.00 GiB, reserve 262 MiB, store 131 MiB in 2 files\n" ++
+            "config   /boot/EFI/limine/limine.conf\n" ++
+            "\n" ++
+            "kernels\n" ++
+            "  6.18.67_1   default\n" ++
+            "\n" ++
+            "snapshots\n" ++
+            "  4  2026-12-08 11:37  single  before nvidia update   kernel 6.18.67_1\n" ++
+            "  2  2026-02-07 22:55  single  Stable v1.0.0          no entry (no modules for any kernel on the ESP)\n" ++
+            "  1  2026-01-31 22:41  single  Plain Niri             no entry\n",
+        input,
+    );
+}
+
+test "render a snapshot boot and the rows of mixed snapshots" {
+    var input = full_input;
+    input.booted = .{ .snapshot = 12 };
+    input.store_bytes = 1;
+    input.store_files = 1;
+    input.snapshots = &.{
+        .{ .num = 3, .info = null, .entry_kernel = null, .no_entry_reason = "invalid info.xml" },
+        .{ .num = 9, .info = testInfo(9, .pre, "2026-12-01 08:00:00", null), .entry_kernel = null, .no_entry_reason = "skip_types" },
+        .{ .num = 12, .info = testInfo(12, .single, "2026-12-02 10:30:00", "a\nb"), .entry_kernel = "6.18.66_1", .no_entry_reason = null },
+    };
+    try expectList(
+        "booted   snapshot 12 (kernel 6.18.67_1)\n" ++
+            "esp      /boot: 3.62 GiB free of 4.00 GiB, reserve 262 MiB, store 0 MiB in 1 file\n" ++
+            "config   /boot/EFI/limine/limine.conf\n" ++
+            "\n" ++
+            "kernels\n" ++
+            "  6.18.67_1   default\n" ++
+            "  6.18.66_1\n" ++
+            "  6.18.25_1   skipped (no modules)\n" ++
+            "\n" ++
+            "snapshots\n" ++
+            "  12  2026-12-02 10:30 UTC  single  a b   kernel 6.18.66_1\n" ++
+            "   9  2026-12-01 08:00 UTC  pre           no entry (skip_types)\n" ++
+            "   3                                      no entry (invalid info.xml)\n",
+        input,
+    );
+
+    input.booted = .{ .snapshot = null };
+    input.snapshots = null;
+    var buffer: [1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buffer);
+    try render(&w, input);
+    try testing.expect(std.mem.startsWith(u8, w.buffered(), "booted   snapshot (kernel 6.18.67_1)\n"));
+    try testing.expect(std.mem.find(u8, w.buffered(), "snapshots") == null);
 }

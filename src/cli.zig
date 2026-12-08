@@ -31,7 +31,8 @@ pub const help_text =
     \\Commands:
     \\  sync                 Rebuild limine.conf from the current state: update the EFI
     \\                       binary and render the kernels and snapshots blocks.
-    \\  list                 Show the ESP, limine.conf and the installed kernels.
+    \\  list                 Show the ESP, limine.conf, the installed kernels, the
+    \\                       snapshots with and without entries and the store's size.
     \\  init                 Add the kernels block and the command line macro to
     \\                       limine.conf. --cmdline <value> sets the macro's value
     \\                       (default: the running kernel's command line).

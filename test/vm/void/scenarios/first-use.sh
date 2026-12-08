@@ -55,3 +55,11 @@ check_conf second-sync "$after_sync" "$after_init"
 vm_ok "limen init"
 assert_eq "limen: $conf is already set up, nothing was changed" "$VM_STDOUT" "the output of init on a set-up limine.conf"
 check_conf second-init "$after_sync" "$after_init"
+
+# The image has btrfs with /.snapshots, but limine.conf has no snapshots markers, so the list has no snapshots section.
+running_kernel=$(vm_ok "uname -r")
+vm_ok "limen list"
+assert_eq "booted   normal (kernel $running_kernel)" "${VM_STDOUT%%$'\n'*}" "the booted line of list"
+assert_contains "$VM_STDOUT" $'\nconfig   '"$conf"$'\n' "the config line of list"
+assert_contains "$VM_STDOUT" $'\nkernels\n  '"$V   default" "the default kernel of list"
+[[ $VM_STDOUT != *$'\nsnapshots\n'* ]] || fail "list shows a snapshots section without the markers"

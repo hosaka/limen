@@ -228,10 +228,12 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .err = &err.writer,
         .live = setup.live,
         .space_override = setup.space,
+        .osrelease = "6.18.67_1",
     };
     const options = setup.invocation.options;
     const exit = switch (setup.invocation.command) {
         .sync => commands.sync(&ctx, .interactive),
+        .list => commands.list(&ctx),
         .kernel_hook => commands.sync(&ctx, .hook),
         .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),
         .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
@@ -294,6 +296,13 @@ fn runCase(arena: Allocator, case: Case) !void {
         return;
     }
 
+    if (setup.invocation.command == .list) {
+        try testing.expectEqual(commands.Exit.ok, first.exit);
+        try testing.expectEqualStrings(case.stdout orelse return error.MissingStdout, first.out);
+        try testing.expectEqualStrings(case.stderr orelse "", first.err);
+        try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
+        return;
+    }
     const expected = case.expected orelse return error.MissingExpected;
     try testing.expectEqual(commands.Exit.ok, first.exit);
     try testing.expectEqualStrings(expected, final_conf);

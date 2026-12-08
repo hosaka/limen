@@ -41,8 +41,9 @@ pub fn hashFile(io: Io, dir: Dir, name: []const u8) !record.Digest {
     return hashStream(io, file);
 }
 
-// The temporary file is read back from the device after the sync so that a corrupted write is caught before the
-// content-addressed name is published.
+// The copy is read back and hashed after the sync, before its content-addressed name is published, so that a write
+// that did not land as hashed is caught. The read may come from the page cache, so what the device holds is left to
+// Limine's hash check at boot.
 pub fn copyVerified(io: Io, src: Dir, src_name: []const u8, store: Dir, expected: record.Digest) !u64 {
     const source = try src.openFile(io, src_name, .{});
     defer source.close(io);

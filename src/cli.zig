@@ -85,6 +85,7 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
                 value = arg[spec.long.len + 1 ..];
             } else continue;
 
+            if (spec.option == .cmdline and value.len == 0) return usageError(arena, "option '{s}' needs a value", .{spec.long});
             switch (spec.option) {
                 .config => options.config_path = value,
                 .root => options.root = value,
@@ -164,6 +165,7 @@ test "usage errors" {
         .{ .args = &.{ "sync", "-c" }, .message = "option '-c' needs a value" },
         .{ .args = &.{ "sync", "extra" }, .message = "'sync' takes no arguments" },
         .{ .args = &.{ "sync", "--cmdline", "x" }, .message = "'--cmdline' only applies to init" },
+        .{ .args = &.{ "init", "--cmdline=" }, .message = "option '--cmdline' needs a value" },
         .{ .args = &.{ "init", "extra" }, .message = "'init' takes no arguments" },
     };
     for (cases) |c| try testing.expectEqualStrings(c.message, (try parse(arena, c.args)).usage_error);

@@ -147,12 +147,24 @@ pub fn sync(ctx: *const Context, mode: Mode) Exit {
     return exit;
 }
 
+fn readFailureMessage(ctx: *const Context, err: anyerror, failure: state.ReadFailure) []const u8 {
+    if (err == error.OutOfMemory) return "could not read the system state: out of memory, nothing was changed";
+    return std.fmt.allocPrint(ctx.arena, "could not read {s}: {s}, nothing was changed", .{ failure.path, reason(failure.err) }) catch "out of memory";
+}
+
 fn printOpenFailure(ctx: *const Context, err: anyerror, failure: state.ReadFailure) void {
-    if (err == error.OutOfMemory) {
-        ctx.err.writeAll("limen: could not read the system state: out of memory, nothing was changed\n") catch {};
-    } else {
-        ctx.err.print("limen: could not read {s}: {s}, nothing was changed\n", .{ failure.path, reason(failure.err) }) catch {};
+    ctx.err.print("limen: {s}\n", .{readFailureMessage(ctx, err, failure)}) catch {};
+}
+
+fn failRead(ctx: *const Context, outcome: *Outcome, err: anyerror, failure: state.ReadFailure) Exit {
+    return outcome.fail(ctx, "{s}", .{readFailureMessage(ctx, err, failure)});
+}
+
+fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failure: execute_mod.Failure) Exit {
+    if (failure.conf_replaced) {
+        return outcome.fail(ctx, "could not sync {s} after replacing it: {s}", .{ conf.display, reason(failure.err) });
     }
+    return outcome.fail(ctx, "could not write {s}: {s}, {s} is unchanged", .{ failure.path, reason(failure.err), conf.display });
 }
 
 fn acquireLock(ctx: *const Context) error{LockFailed}!?Io.File {
@@ -208,8 +220,7 @@ fn initLocked(ctx: *const Context, conf: state.Conf, cmdline_arg: ?[]const u8, o
     const macro_name = ctx.config.cmdline_macro;
     var read_failure: state.ReadFailure = undefined;
     const text = state.readConfText(ctx.io, ctx.arena, conf, &read_failure) catch |err| {
-        if (err == error.OutOfMemory) return outcome.fail(ctx, "could not read the system state: out of memory, nothing was changed", .{});
-        return outcome.fail(ctx, "could not read {s}: {s}, nothing was changed", .{ read_failure.path, reason(read_failure.err) });
+        return failRead(ctx, outcome, err, read_failure);
     };
     const prepared = init_mod.prepare(ctx.arena, text, macro_name, cmdline_arg orelse ctx.running_cmdline) catch
         return outcome.fail(ctx, "planning failed: out of memory, nothing was changed", .{});
@@ -235,10 +246,7 @@ fn initLocked(ctx: *const Context, conf: state.Conf, cmdline_arg: ?[]const u8, o
     const written: plan_mod.Plan = .{ .efi_updates = &.{}, .current_conf = text, .new_conf = change.new_text, .kernels = &.{}, .skipped = &.{} };
     var failure: execute_mod.Failure = undefined;
     execute_mod.execute(ctx.io, ctx.arena, conf, written, &failure) catch {
-        if (failure.conf_replaced) {
-            return outcome.fail(ctx, "could not sync {s} after replacing it: {s}", .{ conf.display, reason(failure.err) });
-        }
-        return outcome.fail(ctx, "could not write {s}: {s}, {s} is unchanged", .{ failure.path, reason(failure.err), conf.display });
+        return failWrite(ctx, outcome, conf, failure);
     };
 
     const what = if (change.added_macro and change.added_block)
@@ -266,8 +274,7 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, outco
     const io = ctx.io;
     var read_failure: state.ReadFailure = undefined;
     const input = state.readSyncInput(io, ctx.arena, target, conf, ctx.config, &read_failure) catch |err| {
-        if (err == error.OutOfMemory) return outcome.fail(ctx, "could not read the system state: out of memory, nothing was changed", .{});
-        return outcome.fail(ctx, "could not read {s}: {s}, nothing was changed", .{ read_failure.path, reason(read_failure.err) });
+        return failRead(ctx, outcome, err, read_failure);
     };
 
     for (input.discovery.skipped) |kernel| {
@@ -321,10 +328,7 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, outco
     var failure: execute_mod.Failure = undefined;
     execute_mod.execute(io, ctx.arena, conf, plan, &failure) catch {
         printUpdatedEfi(ctx, conf_dir_display, plan.efi_updates[0..failure.efi_written]);
-        if (failure.conf_replaced) {
-            return outcome.fail(ctx, "could not sync {s} after replacing it: {s}", .{ conf.display, reason(failure.err) });
-        }
-        return outcome.fail(ctx, "could not write {s}: {s}, {s} is unchanged", .{ failure.path, reason(failure.err), conf.display });
+        return failWrite(ctx, outcome, conf, failure);
     };
 
     printUpdatedEfi(ctx, conf_dir_display, plan.efi_updates);

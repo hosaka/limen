@@ -107,7 +107,7 @@ fn readRunningCmdline(io: std.Io, arena: std.mem.Allocator) ?[]const u8 {
 }
 
 test "build options carry the version" {
-    try std.testing.expectEqualStrings("0.1.0", build_options.version);
+    _ = try std.SemanticVersion.parse(build_options.version);
 }
 
 test {

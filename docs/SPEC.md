@@ -698,7 +698,9 @@ suffix; M2 must confirm on hardware that limine accepts limen's digests and the 
 
 limen is in **snapshot mode** when the `subvol=` in the last `rootflags=` of `/proc/cmdline` (leading `/`
 normalized) matches `<snapshot subvolume prefix>/<N>/snapshot`. As a second signal, `/` is an `overlay` mount
-in mountinfo; then N is unknown.
+in mountinfo and `/proc/cmdline` carries every overlay parameter of the initramfs generator (dracut:
+`rd.overlay=1`, [section 8.6](#86-snapshot-command-line)); then N is unknown. An overlay root without them is a
+normal boot, so a system that runs from an overlay root for another reason keeps its kernel entries.
 
 In snapshot mode, the ESP and limine.conf belong to the live system, and `/` is a temporary copy of an old
 one. So `sync`, `capture`, `eliminate` and `init` refuse with `booted into snapshot N, the ESP was not changed`

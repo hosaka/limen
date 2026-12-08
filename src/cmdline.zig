@@ -48,6 +48,17 @@ pub fn rootflagsSubvol(text: []const u8) ?[]const u8 {
     return found;
 }
 
+pub fn hasTokens(text: []const u8, wanted: []const []const u8) bool {
+    for (wanted) |token| {
+        var it: Tokens = .{ .text = text };
+        const found = while (it.next()) |present| {
+            if (std.mem.eql(u8, present, token)) break true;
+        } else false;
+        if (!found) return false;
+    }
+    return true;
+}
+
 fn rewriteRootflags(arena: Allocator, flags: []const u8, subvol: []const u8) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, rootflags_prefix);
@@ -159,4 +170,11 @@ test "subvol lookup" {
         rootflagsSubvol("root=UUID=x rootflags=rw,subvol=/@snapshots/4/snapshot rd.overlay=1").?,
     );
     try testing.expect(rootflagsSubvol("root=UUID=x rw") == null);
+}
+
+test "token lookup" {
+    try testing.expect(hasTokens("root=UUID=x rd.overlay=1 rw", &.{ "rw", "rd.overlay=1" }));
+    try testing.expect(!hasTokens("root=UUID=x rd.overlay=10", &.{"rd.overlay=1"}));
+    try testing.expect(!hasTokens("acpi_osi=\"rd.overlay=1 x\"", &.{"rd.overlay=1"}));
+    try testing.expect(hasTokens("root=UUID=x", &.{}));
 }

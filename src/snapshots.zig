@@ -3,6 +3,7 @@ const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const build_options = @import("build_options");
 const cmdline = @import("cmdline.zig");
+const initramfs = @import("initramfs.zig");
 const Config = @import("config.zig").Config;
 const SkipTypes = @import("config.zig").SkipTypes;
 const layout = @import("layout.zig");
@@ -51,9 +52,13 @@ pub fn environment(arena: Allocator, config: Config, live: ?Live) Allocator.Erro
     const prefix: ?[]const u8 = if (on_btrfs) try mountinfo.subvolumePath(arena, snapshots_mount.?, config.snapshots_dir) else null;
 
     // The text comes from /proc/cmdline, which ends in a newline the tokenizer would keep in the last token.
-    const subvol = cmdline.rootflagsSubvol(std.mem.trim(u8, system.cmdline, " \t\r\n"));
+    const running = std.mem.trim(u8, system.cmdline, " \t\r\n");
+    const subvol = cmdline.rootflagsSubvol(running);
     const from_cmdline = if (prefix != null and subvol != null) snapshotNumber(subvol.?, prefix.?) else null;
-    const overlay = if (root_mount) |m| std.mem.eql(u8, m.fstype, "overlay") else false;
+    // An overlay root alone is no snapshot boot: some systems run from one. A snapshot entry also adds the overlay
+    // parameters.
+    const overlay_root = if (root_mount) |m| std.mem.eql(u8, m.fstype, "overlay") else false;
+    const overlay = overlay_root and cmdline.hasTokens(running, initramfs.overlayParams());
     const booted: Booted = if (from_cmdline) |n| .{ .snapshot = n } else if (overlay) .{ .snapshot = null } else .normal;
 
     if (config.snapshots == .off) return .{ .support = .off, .booted = booted };
@@ -378,8 +383,8 @@ fn storeName(c: u8) []const u8 {
     return &store_names[c - 'a'];
 }
 
-fn storedRecord(num: u32, vmlinuz: u8, initramfs: u8) store.Stored {
-    return .{ .num = num, .record = .{ .kernel = "6.18.67_1", .vmlinuz = digestOf(vmlinuz), .initramfs = digestOf(initramfs) } };
+fn storedRecord(num: u32, vmlinuz: u8, initramfs_digest: u8) store.Stored {
+    return .{ .num = num, .record = .{ .kernel = "6.18.67_1", .vmlinuz = digestOf(vmlinuz), .initramfs = digestOf(initramfs_digest) } };
 }
 
 fn snap(num: u32, description: ?[]const u8) Snapshot {
@@ -847,8 +852,25 @@ test "environment detects a snapshot boot" {
     const booted = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = cmd });
     try expectPrefix("/@snapshots", booted);
     try testing.expectEqual(Booted{ .snapshot = 4 }, booted.booted);
-    const unknown = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = normal_cmdline });
+    const unknown = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = "root=UUID=x rw rd.overlay=1\n" });
     try testing.expectEqual(Booted{ .snapshot = null }, unknown.booted);
+}
+
+test "an overlay root counts as a snapshot boot only with the overlay parameters" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const plain = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = normal_cmdline });
+    try testing.expectEqual(Booted.normal, plain.booted);
+    const lookalike = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = "root=UUID=x rw rd.overlay=10\n" });
+    try testing.expectEqual(Booted.normal, lookalike.booted);
+    // With the nested layout, /.snapshots is inside the overlay, so only the overlay says that a snapshot is booted.
+    const nested_overlay = "28 1 0:50 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/b\n";
+    const nested = try environment(arena, .{}, .{
+        .mountinfo = nested_overlay,
+        .cmdline = "root=UUID=x rootflags=subvol=/@/.snapshots/4/snapshot rw rd.overlay=1\n",
+    });
+    try testing.expectEqual(Booted{ .snapshot = null }, nested.booted);
 }
 
 test "environment ignores the trailing newline of /proc/cmdline" {

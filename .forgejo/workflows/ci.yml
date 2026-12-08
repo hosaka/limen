@@ -2,19 +2,28 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   unit:
     runs-on: linux-amd64
+    timeout-minutes: 30
 
     container:
-      image: ghcr.io/void-linux/void-glibc-full:latest
+      image: ghcr.io/void-linux/void-glibc-full@sha256:7e81d4d41eb8c5e98faf52cc600f4ccebb51681562898809d8ced34ec572fd5d # latest
       options: --platform linux/amd64
       env:
-        FORGEJO_URL: ${{ forgejo.server_url }}
-        VM_IMAGE_OWNER: ${{ forgejo.repository_owner }}
+        FORGEJO_URL: ${{ github.server_url }}
+        VM_IMAGE_OWNER: ${{ github.repository_owner }}
         XBPS_MIRROR_URL: ${{ vars.XBPS_MIRROR_URL }}
         ZIG: zig0.17
 
@@ -41,16 +50,7 @@ jobs:
           mkdir -p /var/db/xbps/keys
           cp .forgejo/keys/*.plist /var/db/xbps/keys/
           # fetch_test.sh needs curl, and python3 to not skip; openssh provides ssh-keygen for lib_test.sh
-          xbps-install -Sy bash zig0.17 shellcheck shfmt util-linux curl python3 openssh
-
-      - name: Unit tests
-        run: zig0.17 build test --summary all
-
-      - name: Format
-        run: zig0.17 fmt --check src build.zig
-
-      - name: No distro names in the binary
-        run: "! grep -rn \"Void\\|VOID\\|xbps\" src/"
+          xbps-install -Sy bash zig0.17 mise util-linux curl python3 openssh
 
       - name: Make checkout usable by other users
         # build_test.sh runs build.sh as nobody, which must reach the script and its recipe
@@ -62,20 +62,32 @@ jobs:
             dir=$(dirname "$dir")
           done
 
+      - name: Install the linters
+        run: |
+          mise trust
+          mise install
+
+      - name: Lint
+        run: mise exec -- just lint
+
+      - name: Unit tests
+        run: zig0.17 build test --summary all
+
       - name: Shell self-test
         run: test/vm/selftest.sh
 
   vm:
     runs-on: linux-amd64-privileged
+    timeout-minutes: 120
     needs: unit
 
     container:
-      image: ghcr.io/void-linux/void-glibc-full:latest
+      image: ghcr.io/void-linux/void-glibc-full@sha256:7e81d4d41eb8c5e98faf52cc600f4ccebb51681562898809d8ced34ec572fd5d # latest
       # /dev from the host so the container sees /dev/kvm
       options: --privileged --platform linux/amd64 -v /dev:/dev
       env:
-        FORGEJO_URL: ${{ forgejo.server_url }}
-        VM_IMAGE_OWNER: ${{ forgejo.repository_owner }}
+        FORGEJO_URL: ${{ github.server_url }}
+        VM_IMAGE_OWNER: ${{ github.repository_owner }}
         XBPS_MIRROR_URL: ${{ vars.XBPS_MIRROR_URL }}
         ZIG: zig0.17
         VM_IMAGE_TOKEN: ${{ secrets.VM_IMAGE_TOKEN }}
@@ -127,12 +139,12 @@ jobs:
         run: test/vm/run.sh void
 
       - name: Publish image
-        if: success() && steps.image.outputs.built == 'true' && forgejo.event_name == 'push' && forgejo.ref == 'refs/heads/main'
+        if: success() && steps.image.outputs.built == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: test/vm/publish.sh void
 
       - name: Upload logs
         if: failure()
-        uses: actions/upload-artifact@v3
+        uses: https://code.forgejo.org/actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3
         with:
           name: vm-logs
           path: |

@@ -559,8 +559,9 @@ and '# END limen snapshots', nothing was changed`. The numbers are sorted and a 
 For each N:
 
 1. Read `<snapshots_dir>/N/info.xml`. It must exist and be valid (`snapshot N does not exist in /.snapshots`,
-   `/.snapshots/N/info.xml is not valid`). If a record for N already exists, N is left alone unless `--force`
-   is given, because re-capturing an old snapshot with today's initramfs is a deliberate act: limen prints
+   `/.snapshots/N/info.xml is not valid`). If N already has an entry, a record that planning keeps (its store files
+   exist and N has its kernel's modules, [section 8.5](#85-space-guard-and-pruning)), N is left alone unless
+   `--force` is given, because re-capturing an old snapshot with today's initramfs is a deliberate act: limen prints
    `snapshot N already has an entry (--force captures it again)`, captures the other numbers, and exits 0. If
    N's type is listed in `skip_types`, an interactive capture fails with
    `snapshot N is a <type> snapshot, which skip_types leaves out`; the plugin exits 0. `skip_types` applies

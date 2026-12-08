@@ -190,6 +190,24 @@ fn hasRecord(records: []const store.Stored, num: u32) bool {
     return false;
 }
 
+fn inListing(store_files: []const store.StoreFile, digest: *const record.Digest) bool {
+    for (store_files) |f| {
+        if (std.mem.eql(u8, f.name, digest[0..store.name_len])) return true;
+    }
+    return false;
+}
+
+/// Whether snapshot `num` has a record that planning keeps: one that names a missing store file or a kernel the
+/// snapshot has no modules for gets no entry.
+fn hasEntry(input: snapshots.Input, num: u32) bool {
+    if (std.mem.findScalar(u32, input.missing_modules, num) != null) return false;
+    for (input.records) |stored| {
+        if (stored.num != num) continue;
+        return inListing(input.store, &stored.record.vmlinuz) and inListing(input.store, &stored.record.initramfs);
+    }
+    return false;
+}
+
 /// Plans the sync that carries the change in `ready.snapshots`, then reports or executes it.
 fn planAndFinish(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Conf, ready: *Ready, change: ?Change, outcome: *Outcome) Exit {
     ready.input.snapshots = .{ .active = ready.snapshots };
@@ -323,7 +341,7 @@ const CaptureJob = struct {
             return refusal(ctx, "snapshot {d} does not exist in {s}", .{ num, snapshotsDisplay(ctx) });
         const info = snapshot.info orelse
             return refusal(ctx, "{s}/{d}/info.xml is not valid", .{ snapshotsDisplay(ctx), num });
-        if (!self.force and hasRecord(ready.snapshots.records, num)) return .already;
+        if (!self.force and hasEntry(ready.snapshots, num)) return .already;
         if (snapshots.skips(ctx.config.skip_types, info.kind)) {
             const message = "snapshot {d} is a {s} snapshot, which skip_types leaves out, nothing was changed";
             return .{ .exit = outcome.refuse(ctx, self.mode, message, .{ num, @tagName(info.kind) }) };

@@ -44,8 +44,8 @@ jobs:
           echo "repository=https://hosaka.cc/void/current" > /etc/xbps.d/20-vast-packages.conf
           mkdir -p /var/db/xbps/keys
           cp .forgejo/keys/*.plist /var/db/xbps/keys/
-          # python3 keeps fetch_test.sh from skipping, openssh provides ssh-keygen for lib_test.sh
-          xbps-install -Sy bash zig0.17 shellcheck shfmt util-linux python3 openssh
+          # fetch_test.sh needs curl, and python3 to not skip; openssh provides ssh-keygen for lib_test.sh
+          xbps-install -Sy bash zig0.17 shellcheck shfmt util-linux curl python3 openssh
 
       - name: Unit tests
         run: zig0.17 build test --summary all
@@ -110,7 +110,7 @@ jobs:
           echo "repository=https://hosaka.cc/void/current" > /etc/xbps.d/20-vast-packages.conf
           mkdir -p /var/db/xbps/keys
           cp .forgejo/keys/*.plist /var/db/xbps/keys/
-          xbps-install -Sy bash zig0.17 qemu-system-amd64 qemu-img edk2-ovmf openssh curl jq btrfs-progs dosfstools util-linux nodejs
+          xbps-install -Sy bash zig0.17 qemu-system-amd64 qemu-img edk2-ovmf openssh curl btrfs-progs dosfstools util-linux nodejs
 
       - name: Check KVM
         run: |
@@ -126,7 +126,7 @@ jobs:
           test/vm/fetch.sh void || status=$?
           if [ "$status" -eq 3 ]; then
             test/vm/void/build.sh
-            echo "built=true" >> "$FORGEJO_OUTPUT"
+            echo "built=true" >> "${FORGEJO_OUTPUT:-$GITHUB_OUTPUT}"
           elif [ "$status" -ne 0 ]; then
             exit "$status"
           fi
@@ -145,4 +145,5 @@ jobs:
           name: vm-logs
           path: |
             out/vm/runs/
+            !out/vm/runs/**/disk.qcow2
             out/vm/void-*.tmp/firstboot.log

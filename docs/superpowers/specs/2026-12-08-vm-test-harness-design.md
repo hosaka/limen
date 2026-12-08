@@ -150,7 +150,7 @@ out, rebooting (wait until SSH is gone, then back, with a changed `/proc/sys/ker
 assertions (equal strings, equal files with a diff on failure, exit codes). Every wait has a timeout that fails
 the scenario with a clear message.
 
-`test/vm/void/lib.sh` holds the migration as README section "Migrating from 60-limine" describes it (rename the
+`test/vm/void/lib.sh` holds the migration as docs/SPEC.md section 9.4 describes it (rename the
 markers and every `VOID_CMDLINE`, replace both `60-limine` hooks with the `dist/void/kernel.d/` files) and
 helpers that read installed kernel versions with `xbps-query`. Each scenario starts from the pristine image and
 performs the steps it needs, so scenarios are independent and can run in any order.

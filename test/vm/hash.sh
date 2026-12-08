@@ -12,7 +12,8 @@ fi
 
 cd "$dir"
 export LC_ALL=C
-find . -type f ! -path './scenarios/*' ! -path ./lib.sh -print0 | sort -z |
+# Dotfiles and *~ are what editors leave next to the files they edit, not part of the recipe.
+find . -type f ! -path './scenarios/*' ! -path ./lib.sh ! -name '.*' ! -name '*~' -print0 | sort -z |
   while IFS= read -r -d '' file; do
     printf '%s\0' "${file#./}"
     cat "$file"

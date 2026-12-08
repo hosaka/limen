@@ -18,6 +18,7 @@ The commands below run from the repository root.
 - an `ssh` and `scp` client
 - write access to `/dev/kvm`
 - Zig, to build limen before each run
+- bash 5.1 or later
 
 Building an image needs more, and root, which `build.sh` asks for through `sudo` or `doas`: `sfdisk`,
 `losetup`, `mkfs.vfat`, `mkfs.btrfs`, `xbps-install`, `xbps-rindex`, `ssh-keygen`, `chroot` and the other tools
@@ -65,11 +66,14 @@ test/vm/run.sh void first-use lock        # chosen scenarios
 ```
 
 `run.sh` builds limen with `zig build -Doptimize=ReleaseSafe`, then for each scenario starts a fresh VM on a
-throwaway overlay of the image, copies in the binary and `dist/`, runs the scenario and powers the VM off. It
-reports `PASS <scenario>` or `FAIL <scenario>` and exits 1 if any failed. A passing run leaves nothing behind. A
-failing one is kept in `out/vm/runs/void-<scenario>-<timestamp>-<pid>/`, with `output.log` (what the scenario
-printed), `serial.log` (the guest's console) and the `limine.conf` copies the scenario fetched. The last 40 lines
-of both logs are printed on failure.
+throwaway overlay of the image, copies in the binary and `dist/`, runs the scenario and powers the VM off. The
+scenarios run in parallel, each in a VM with one vCPU and 2 GiB of memory, `VM_JOBS` of them at a time: by
+default as many as there are CPUs and 2.5 GiB of available memory, whichever is fewer. It reports
+`PASS <scenario>` or `FAIL <scenario>` as each one finishes, then how many failed, and exits 1 if any failed. A
+passing run leaves nothing behind. A failing one is kept in `out/vm/runs/void-<scenario>-<timestamp>-<pid>/`, with
+`output.log` (what the scenario printed), `serial.log` (the guest's console) and the `limine.conf` copies the
+scenario fetched. The last 40 lines of both logs are printed on failure. Interrupting `run.sh` stops every VM and
+keeps the run directories of the scenarios it cut short.
 
 For poking around, open a VM with a window and an SSH command to log in as root:
 
@@ -127,9 +131,10 @@ Every script prints through `test/vm/log.sh`, which the justfile uses too: `info
 ## Self-test
 
 `test/vm/selftest.sh` runs the tests in `test/vm/tests/` against the harness scripts. The scripts themselves are
-checked by `just lint`. The self-test does not start a VM. It needs `curl` and `ssh-keygen`, and `setpriv`
-when run as root: the tests that need a normal user drop to `nobody`. `python3` is optional; without it,
-`fetch_test.sh` skips the tests that need a stand-in package registry.
+checked by `just lint`. The self-test does not start a VM: `run.sh` runs against stand-ins for QEMU and ssh. It
+needs `curl`, `ssh-keygen` and `setsid`, and `setpriv` when run as root: the tests that need a normal user drop
+to `nobody`. `python3` is optional; without it, `fetch_test.sh` skips the tests that need a stand-in package
+registry.
 
 ## Environment variables
 
@@ -139,6 +144,7 @@ when run as root: the tests that need a normal user drop to `nobody`. `python3` 
 | `OVMF_DIR` | `run.sh`, `shell.sh`, `build.sh` | `/usr/share/edk2/x64` |
 | `CI` | every script | none; set to anything but `false` or empty, the log messages carry no time |
 | `ZIG` | `run.sh`, `just test`, `just build`, the `zig fmt` hook of `just lint` | `zig` |
+| `VM_JOBS` | `run.sh` | the number of CPUs or of 2.5 GiB in the available memory, whichever is smaller, and at least 1; how many VMs run at once, never more than there are scenarios |
 | `XBPS_MIRROR_URL` | `build.sh` | `https://repo-default.voidlinux.org`; a repository URL with its scheme, used as given. The repository is `<mirror>/current` |
 | `VM_SUDO` | `build.sh` | `sudo` if installed, else `doas`; the command that gives `build.sh` root |
 | `QEMU_DISPLAY` | `shell.sh` | `gtk` |

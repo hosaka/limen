@@ -144,15 +144,18 @@ to the user who asked for it. The image has:
 
 1. Finds `out/vm/<image>-<hash>/`, or fails telling the user to build or fetch it.
 2. Builds limen once with `zig build -Doptimize=ReleaseSafe`.
-3. For each scenario, in a fresh run directory: creates a qcow2 overlay on the image's disk and a copy of its
-   OVMF variables, starts QEMU in the background (q35, KVM, `-cpu host`, 1 vCPU, 2 GiB, OVMF code from the
-   host's edk2 package, virtio disk, restricted user networking with a forward from a free local port to the
-   guest's port 22, serial to `serial.log`, no display), waits for SSH, copies the limen binary to
+3. Runs the scenarios in parallel, `VM_JOBS` at a time (by default as many as there are CPUs and 2.5 GiB of
+   available memory, whichever is fewer). For each scenario, in a fresh run directory: creates a qcow2 overlay
+   on the image's disk and a copy of its OVMF variables, starts QEMU in the background (q35, KVM, `-cpu host`,
+   1 vCPU, 2 GiB, OVMF code from the host's edk2 package, virtio disk, restricted user networking with a
+   forward from a free local port to the guest's port 22, serial to `serial.log`, no display; when QEMU does
+   not start, another port is tried, three times at most), waits for SSH, copies the limen binary to
    `/usr/local/bin/limen` and the repository's `dist/` to `/root/limen-dist/`, runs the scenario, and stops
    the VM.
-4. Removes the run directory of a passing scenario and keeps a failing one (overlay, serial log, the
-   scenario's output), printing its path and the tail of the serial log. Exits non-zero if any scenario
-   failed.
+4. Reports each scenario as it finishes, removes the run directory of a passing one and keeps a failing one
+   (overlay, serial log, the scenario's output), printing its path and the tail of the serial log. Ends with
+   how many failed, and exits non-zero if any did. An interrupt stops every VM and keeps the run directories
+   of the scenarios it cut short.
 
 `test/vm/lib.sh` gives scenarios: running a command in the guest as root or as `tester`, copying files in and
 out, rebooting (wait until SSH is gone, then back, with a changed `/proc/sys/kernel/random/boot_id`), and
@@ -162,7 +165,7 @@ the scenario with a clear message.
 `test/vm/void/lib.sh` sets limen up as a new user would (`limen init`, then the `dist/void/kernel.d/` hook as
 the README's table says), reads installed kernel versions with `xbps-query`, and renders the kernels block
 limen is expected to write. Each scenario starts from the pristine image and
-performs the steps it needs, so scenarios are independent and can run in any order.
+performs the steps it needs, so scenarios are independent and can run in any order and side by side.
 
 ## Void scenarios
 

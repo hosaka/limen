@@ -139,4 +139,5 @@ CI sets `FORGEJO_URL` and `VM_IMAGE_OWNER` from the repository it runs in. It ne
 (a token that may write packages), for fetching and publishing. The repository variable `XBPS_MIRROR_URL` is
 optional: when set, the containers and the image build use that mirror instead of the official one.
 
-Both jobs install Zig 0.17 as `zig0.17` from the `vast-packages` repository, which is public, and set `ZIG` to it.
+Both jobs install Zig 0.17 as `zig0.17` from a third-party Void package repository configured in the workflow, and
+set `ZIG` to it. Locally, any Zig 0.17.x works, on `PATH` or named by `ZIG`.

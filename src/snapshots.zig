@@ -22,7 +22,7 @@ pub const Snapshot = struct {
 
 pub const Live = struct { mountinfo: []const u8, cmdline: []const u8 };
 
-pub const Inactive = enum { not_live_root, not_btrfs, other_filesystem };
+pub const Inactive = enum { not_live_root, no_snapshots_dir, not_btrfs, other_filesystem };
 pub const Support = union(enum) { active: struct { subvol_prefix: []const u8 }, off, inactive: Inactive };
 pub const Booted = union(enum) { normal, snapshot: ?u32 };
 pub const Environment = struct { support: Support, booted: Booted };
@@ -40,7 +40,8 @@ fn snapshotNumber(subvol: []const u8, prefix: []const u8) ?u32 {
     return number;
 }
 
-pub fn environment(arena: Allocator, config: Config, live: ?Live) Allocator.Error!Environment {
+/// `snapshots_dir_exists` says whether the running system has `config.snapshots_dir`.
+pub fn environment(arena: Allocator, config: Config, live: ?Live, snapshots_dir_exists: bool) Allocator.Error!Environment {
     const system = live orelse return .{
         .support = if (config.snapshots == .off) .off else .{ .inactive = .not_live_root },
         .booted = .normal,
@@ -62,6 +63,9 @@ pub fn environment(arena: Allocator, config: Config, live: ?Live) Allocator.Erro
     const booted: Booted = if (from_cmdline) |n| .{ .snapshot = n } else if (overlay) .{ .snapshot = null } else .normal;
 
     if (config.snapshots == .off) return .{ .support = .off, .booted = booted };
+    // Without snapper, /.snapshots does not exist, and on a btrfs root its path would still resolve to the root's
+    // file system.
+    if (!snapshots_dir_exists) return .{ .support = .{ .inactive = .no_snapshots_dir }, .booted = booted };
     const active_prefix = prefix orelse return .{ .support = .{ .inactive = .not_btrfs }, .booted = booted };
     if (booted == .normal) {
         const same = if (root_mount) |r| std.mem.eql(u8, r.dev, snapshots_mount.?.dev) else false;
@@ -821,27 +825,42 @@ test "environment derives the snapshot subvolume prefix from the layout" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const flat = try environment(arena, .{}, .{ .mountinfo = flat_mountinfo, .cmdline = normal_cmdline });
+    const flat = try environment(arena, .{}, .{ .mountinfo = flat_mountinfo, .cmdline = normal_cmdline }, true);
     try expectPrefix("/@snapshots", flat);
     try testing.expectEqual(Booted.normal, flat.booted);
-    try expectPrefix("/@/.snapshots", try environment(arena, .{}, .{ .mountinfo = nested_mountinfo, .cmdline = normal_cmdline }));
+    try expectPrefix("/@/.snapshots", try environment(arena, .{}, .{ .mountinfo = nested_mountinfo, .cmdline = normal_cmdline }, true));
 }
 
 test "environment reports why support is inactive" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const ext4 = try environment(arena, .{}, .{ .mountinfo = ext4_snapshots_mountinfo, .cmdline = normal_cmdline });
+    const ext4 = try environment(arena, .{}, .{ .mountinfo = ext4_snapshots_mountinfo, .cmdline = normal_cmdline }, true);
     try testing.expectEqual(Support{ .inactive = .not_btrfs }, ext4.support);
-    const other = try environment(arena, .{}, .{ .mountinfo = other_device_mountinfo, .cmdline = normal_cmdline });
+    const other = try environment(arena, .{}, .{ .mountinfo = other_device_mountinfo, .cmdline = normal_cmdline }, true);
     try testing.expectEqual(Support{ .inactive = .other_filesystem }, other.support);
-    const off = try environment(arena, .{ .snapshots = .off }, .{ .mountinfo = flat_mountinfo, .cmdline = normal_cmdline });
+    const off = try environment(arena, .{ .snapshots = .off }, .{ .mountinfo = flat_mountinfo, .cmdline = normal_cmdline }, true);
     try testing.expectEqual(Support.off, off.support);
-    const off_without_live = try environment(arena, .{ .snapshots = .off }, null);
+    const off_without_live = try environment(arena, .{ .snapshots = .off }, null, true);
     try testing.expectEqual(Support.off, off_without_live.support);
-    const not_live = try environment(arena, .{}, null);
+    const not_live = try environment(arena, .{}, null, true);
     try testing.expectEqual(Support{ .inactive = .not_live_root }, not_live.support);
     try testing.expectEqual(Booted.normal, not_live.booted);
+}
+
+test "environment without the snapshots directory leaves support inactive" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // On a btrfs root without snapper, /.snapshots is no mount of its own and lies on the root's file system.
+    const nested = try environment(arena, .{}, .{ .mountinfo = nested_mountinfo, .cmdline = normal_cmdline }, false);
+    try testing.expectEqual(Support{ .inactive = .no_snapshots_dir }, nested.support);
+    try testing.expectEqual(Booted.normal, nested.booted);
+    const off = try environment(arena, .{ .snapshots = .off }, .{ .mountinfo = nested_mountinfo, .cmdline = normal_cmdline }, false);
+    try testing.expectEqual(Support.off, off.support);
+    const cmd = "root=UUID=x rootflags=subvol=/@snapshots/4/snapshot rw rd.overlay=1\n";
+    const booted = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = cmd }, false);
+    try testing.expectEqual(Booted{ .snapshot = 4 }, booted.booted);
 }
 
 test "environment detects a snapshot boot" {
@@ -849,10 +868,10 @@ test "environment detects a snapshot boot" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const cmd = "root=UUID=x rootflags=subvol=/@snapshots/4/snapshot rw rd.overlay=1";
-    const booted = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = cmd });
+    const booted = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = cmd }, true);
     try expectPrefix("/@snapshots", booted);
     try testing.expectEqual(Booted{ .snapshot = 4 }, booted.booted);
-    const unknown = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = "root=UUID=x rw rd.overlay=1\n" });
+    const unknown = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = "root=UUID=x rw rd.overlay=1\n" }, true);
     try testing.expectEqual(Booted{ .snapshot = null }, unknown.booted);
 }
 
@@ -860,16 +879,16 @@ test "an overlay root counts as a snapshot boot only with the overlay parameters
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const plain = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = normal_cmdline });
+    const plain = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = normal_cmdline }, true);
     try testing.expectEqual(Booted.normal, plain.booted);
-    const lookalike = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = "root=UUID=x rw rd.overlay=10\n" });
+    const lookalike = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = "root=UUID=x rw rd.overlay=10\n" }, true);
     try testing.expectEqual(Booted.normal, lookalike.booted);
     // With the nested layout, /.snapshots is inside the overlay, so only the overlay says that a snapshot is booted.
     const nested_overlay = "28 1 0:50 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/b\n";
     const nested = try environment(arena, .{}, .{
         .mountinfo = nested_overlay,
         .cmdline = "root=UUID=x rootflags=subvol=/@/.snapshots/4/snapshot rw rd.overlay=1\n",
-    });
+    }, true);
     try testing.expectEqual(Booted{ .snapshot = null }, nested.booted);
 }
 
@@ -878,6 +897,6 @@ test "environment ignores the trailing newline of /proc/cmdline" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const cmd = "root=UUID=x rw rootflags=subvol=/@snapshots/4/snapshot\n";
-    const booted = try environment(arena, .{}, .{ .mountinfo = flat_mountinfo, .cmdline = cmd });
+    const booted = try environment(arena, .{}, .{ .mountinfo = flat_mountinfo, .cmdline = cmd }, true);
     try testing.expectEqual(Booted{ .snapshot = 4 }, booted.booted);
 }

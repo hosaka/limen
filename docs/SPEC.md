@@ -484,7 +484,9 @@ it.
 With `snapshots = auto` (the default), snapshot support is active when all of these hold:
 
 - the root is the running system (`--root` resolves to `/`),
-- `snapshots_dir` (default `/.snapshots`) is on btrfs according to `/proc/self/mountinfo`,
+- `snapshots_dir` (default `/.snapshots`) exists; without snapper there is none, and on a btrfs root its path
+  would still resolve to the root's file system,
+- `snapshots_dir` is on btrfs according to `/proc/self/mountinfo`,
 - in normal mode, `/` is on the same btrfs filesystem (same `major:minor` in mountinfo).
 
 limen reads `/proc/self/mountinfo` and `/proc/cmdline` only when `--root` resolves to `/`, so any other root
@@ -492,11 +494,11 @@ leaves support inactive.
 
 Inactive is not off. `snapshots = off` disables support: the snapshots block, if present, is rendered empty
 (the marker lines only), and the records and the store are kept. When support is inactive for another reason
-(another `--root`, `snapshots_dir` not on btrfs or on another filesystem than `/`), the block is copied through
-unchanged and the records and the store are left alone, so a kernel installed into a chroot (`xbps-install -r`)
-cannot wipe the running system's snapshot entries. `capture` and `eliminate` refuse in both cases with
+(another `--root`, no `snapshots_dir`, `snapshots_dir` not on btrfs or on another filesystem than `/`), the block
+is copied through unchanged and the records and the store are left alone, so a kernel installed into a chroot
+(`xbps-install -r`) cannot wipe the running system's snapshot entries. `capture` and `eliminate` refuse in both cases with
 `snapshot support is not active (<reason>), nothing was changed`, where the reason is `snapshots = off`,
-`the root is not the running system`, `/.snapshots is not on btrfs` or
+`the root is not the running system`, `/.snapshots does not exist`, `/.snapshots is not on btrfs` or
 `/.snapshots is not on the same btrfs file system as /`.
 
 Active support alone adds no entries: limine.conf must also have the snapshots pair

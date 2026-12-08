@@ -116,7 +116,7 @@ pub fn list(ctx: *const Context) Exit {
         ctx.err.writeAll("limen: could not read the system state: out of memory\n") catch {};
         return .failure;
     };
-    const env = snapshots.environment(ctx.arena, ctx.config, ctx.live) catch {
+    const env = snapshotEnvironment(ctx) catch {
         ctx.err.writeAll("limen: could not read the system state: out of memory\n") catch {};
         return .failure;
     };
@@ -209,6 +209,12 @@ fn storeBytes(files: []const store.StoreFile) u64 {
     var total: u64 = 0;
     for (files) |file| total += file.size;
     return total;
+}
+
+/// The snapshot environment of the running system, whose `snapshots_dir` lies under the root.
+pub fn snapshotEnvironment(ctx: *const Context) Allocator.Error!snapshots.Environment {
+    const snapshots_dir_exists = ctx.live != null and state.exists(ctx.io, ctx.root, ctx.config.snapshots_dir);
+    return snapshots.environment(ctx.arena, ctx.config, ctx.live, snapshots_dir_exists);
 }
 
 pub fn sync(ctx: *const Context, mode: Mode) Exit {
@@ -348,7 +354,7 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, cmdli
     const text = state.readConfText(ctx.io, ctx.arena, conf, &read_failure) catch |err| {
         return failRead(ctx, outcome, err, read_failure);
     };
-    const env = snapshots.environment(ctx.arena, ctx.config, ctx.live) catch
+    const env = snapshotEnvironment(ctx) catch
         return outcome.fail(ctx, "could not read the system state: out of memory, nothing was changed", .{});
     switch (env.booted) {
         .normal => {},
@@ -476,7 +482,7 @@ fn activeSnapshotInput(
 }
 
 fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, mode: Mode, outcome: *Outcome) Exit {
-    const env = snapshots.environment(ctx.arena, ctx.config, ctx.live) catch
+    const env = snapshotEnvironment(ctx) catch
         return outcome.fail(ctx, "could not read the system state: out of memory, nothing was changed", .{});
     var read_failure: state.ReadFailure = undefined;
     var input = state.readSyncInput(ctx.io, ctx.arena, target, conf, ctx.config, &read_failure) catch |err| {
@@ -1163,6 +1169,7 @@ test "init adds the snapshots pair when snapshot support is active" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try populateBare(tmp.dir);
+    try tmp.dir.createDirPath(testing.io, ".snapshots");
 
     const result = try runInitLive(arena, tmp.dir, false, null, "root=UUID=x rw", active_live);
     try testing.expectEqual(Exit.ok, result.exit);
@@ -1175,6 +1182,23 @@ test "init adds the snapshots pair when snapshot support is active" {
         "limen: added the ${CMDLINE}= line and the limen kernels and snapshots blocks to /boot/EFI/limine/limine.conf, previous version in limine.conf.old\n" ++
             "limen: next, run 'limen sync --dry-run' to see the entries, then 'limen sync'\n",
         result.out,
+    );
+}
+
+test "init leaves out the snapshots pair without the snapshots directory" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populateBare(tmp.dir);
+
+    const result = try runInitLive(arena, tmp.dir, false, null, "root=UUID=x rw", active_live);
+    try testing.expectEqual(Exit.ok, result.exit);
+    var buf: [1024]u8 = undefined;
+    try testing.expectEqualStrings(
+        "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n    protocol: efi\n",
+        try tmp.dir.readFile(testing.io, conf_path, &buf),
     );
 }
 

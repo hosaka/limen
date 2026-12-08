@@ -52,6 +52,12 @@ fn relative(path: []const u8) []const u8 {
     return if (trimmed.len == 0) "." else trimmed;
 }
 
+/// Whether `path`, relative to `root`, exists; an error other than a missing entry leaves it to the reads to report.
+pub fn exists(io: Io, root: Dir, path: []const u8) bool {
+    root.access(io, relative(path), .{}) catch |err| return err != error.FileNotFound;
+    return true;
+}
+
 fn openDirIfPresent(io: Io, dir: Dir, path: []const u8) !?Dir {
     return dir.openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound, error.NotDir => null,

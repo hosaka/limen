@@ -114,7 +114,7 @@ const no_block = "{s} has no snapshots block: add the lines '" ++ limine_conf.sn
 
 /// Refuses what no snapshot command can do, then reads what they plan from.
 fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Conf, with_modules: bool, outcome: *Outcome) Prepared {
-    const env = snapshots.environment(ctx.arena, ctx.config, ctx.live) catch
+    const env = commands.snapshotEnvironment(ctx) catch
         return .{ .exit = outcome.fail(ctx, "could not read the system state: out of memory, nothing was changed", .{}) };
     switch (env.booted) {
         .normal => {},
@@ -159,6 +159,7 @@ fn inactiveReason(ctx: *const Context, why: snapshots.Inactive) []const u8 {
     const snapshots_dir = ctx.config.snapshots_dir;
     return switch (why) {
         .not_live_root => "the root is not the running system",
+        .no_snapshots_dir => std.fmt.allocPrint(ctx.arena, "{s} does not exist", .{snapshots_dir}) catch "out of memory",
         .not_btrfs => std.fmt.allocPrint(ctx.arena, "{s} is not on btrfs", .{snapshots_dir}) catch "out of memory",
         .other_filesystem => std.fmt.allocPrint(ctx.arena, "{s} is not on the same btrfs file system as /", .{snapshots_dir}) catch "out of memory",
     };

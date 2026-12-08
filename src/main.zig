@@ -81,4 +81,6 @@ test {
     _ = @import("cli.zig");
     _ = @import("config.zig");
     _ = @import("reason.zig");
+    _ = @import("version.zig");
+    _ = @import("layout.zig");
 }

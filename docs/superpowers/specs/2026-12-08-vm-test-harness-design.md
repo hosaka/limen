@@ -1,6 +1,6 @@
 # VM test harness design
 
-Status: draft for review, 2026-12-08. Implements the "VM tests" bullet of docs/SPEC.md section 13.
+Status: approved 2026-12-08. Implements the "VM tests" bullet of docs/SPEC.md section 13.
 
 ## Intent
 
@@ -17,9 +17,12 @@ theirs later.
   leaves the image untouched.
 - Images are rebuilt only when their recipe changes, on the privileged CI runner (loop devices), and published
   to Forgejo's generic package registry, versioned by the recipe's hash.
-- The Void image starts in the target machine's exact pre-migration state: limine in `EFI/limine/` with an
-  NVRAM boot entry and no fallback loader, the user's `60-limine` hook, a limine.conf it wrote, a FAT ESP at
-  `/boot` and flat btrfs subvolumes.
+- The Void image is a Void system set up by hand the way limen's README asks: limine in `EFI/limine/` with an
+  NVRAM boot entry and no fallback loader, a FAT ESP at `/boot` holding the kernels, flat btrfs subvolumes, and
+  a hand-written limine.conf to which limen's marker lines and `${CMDLINE}=` macro have been added. limen is
+  not installed in the image; every run copies in the binary under test.
+- Nothing in the repository names the author's infrastructure as a default: the package mirror, the forge
+  and the registry owner come from the environment, so a fork runs against its own.
 - Kernel installs and removals work offline from a local repository inside the image.
 - Scenarios are named for the behaviour they test. Running the suite with no argument runs every scenario of
   an image.
@@ -55,8 +58,10 @@ theirs later.
 - **Image storage in CI:** Forgejo's generic package registry, versus the actions cache. Chosen (user): the
   registry, versioned by recipe hash, like ~/Code/vast-mklive publishes its ISOs. It is durable and the same
   image can be downloaded for local runs.
-- **The `60-limine` hook:** vendored as a test fixture, versus cloned from the user's dotfiles at build time.
-  Chosen (user): vendored, so tests don't change when the dotfiles do.
+- **Starting limine.conf:** limen's markers and macro already added, versus a config without them that every
+  scenario edits first. Chosen: already added. Adding the lines is the user's step, not limen's (limen does not
+  migrate from other setups), and the scenarios are about what limen does after that. One hand-written entry
+  below the empty block boots the image until limen has filled it.
 - **Task runner:** a `justfile`, versus scripts only. Chosen: plain scripts hold all logic; a thin `justfile`
   wraps the common commands for local use. CI calls the scripts directly.
 
@@ -71,8 +76,8 @@ test/vm/fetch.sh                 fetch.sh <image>: download the image for the cu
 test/vm/publish.sh               publish.sh <image>: upload a built image under its recipe hash
 test/vm/void/build.sh            the Void image recipe (runs as root)
 test/vm/void/firstboot/          what the build's single first boot runs inside the guest
-test/vm/void/fixtures/           60-limine (vendored), limine.conf template, other files copied into the image
-test/vm/void/lib.sh              Void scenario helpers (migration steps, kernel package versions)
+test/vm/void/fixtures/           limine.conf template, other files copied into the image
+test/vm/void/lib.sh              Void scenario helpers (hook install, kernel package versions, expected blocks)
 test/vm/void/scenarios/*.sh      one file per behaviour
 .forgejo/workflows/ci.yml        unit job and VM job
 .forgejo/keys/                   the vast-packages repository's public signing key (for zig0.17 in CI)
@@ -97,19 +102,18 @@ Built by `test/vm/void/build.sh` as root, into `out/vm/void-<hash>/`:
   `linux` meta package (so no second kernel series comes along) and every firmware package the base system
   and `linux-base` pull in (`linux-firmware-*`, `wifi-firmware`, `sof-firmware`, `alsa-firmware`), plus
   `wpa_supplicant`; the VM has no hardware that needs them. The repository URL comes from
-  `XBPS_MIRROR_URL` (default the official repository; CI and the `justfile` set the user's mirror,
-  `https://mirror.hosaka.cc/voidlinux`). The image needs nothing from the user's own package repository.
+  `XBPS_MIRROR_URL`, the official repository when unset or empty; the author's CI sets it through a Forgejo
+  variable. The image needs nothing from the author's own package repository.
 - **Local repository:** `/opt/limen-test/repo` holds `linux6.12` and whatever it pulls in that the image lacks,
   indexed with `xbps-rindex`, unsigned (xbps accepts unsigned local repositories). Scenarios install from it
   with the configured remote repositories ignored, so installs work without network.
-- **Kernel hooks and limine:** the vendored `60-limine` goes to `/etc/kernel.d/post-install/60-limine`, with
-  `/etc/kernel.d/post-remove/60-limine` a symlink to it, as on the target. `BOOTX64.EFI` is copied to
-  `/boot/EFI/limine/`, and limine.conf is written there from the fixture template, before the kernel package
-  is installed, so the hook fills its block exactly as it did on the target. The template mirrors the
-  target's pre-migration file (section 3 of the spec): `timeout: 3`, the `${VOID_CMDLINE}=` line with this
-  image's root UUID and `rootflags=subvol=/@`, and the `60-limine` markers. It adds `serial: yes` and
-  `console=ttyS0,115200` to the macro value, so the boot is visible on the serial log. There is no
-  `EFI/BOOT/` loader.
+- **limine:** `BOOTX64.EFI` is copied from the image's limine package to `/boot/EFI/limine/`; there is no
+  `EFI/BOOT/` loader. After the kernel package is installed, limine.conf is written there from the fixture
+  template: `timeout: 3`, `serial: yes`, the `${CMDLINE}=` line with this image's root UUID,
+  `rootflags=subvol=/@` and `console=ttyS0,115200` (so the boot shows on the serial log), the empty
+  `# BEGIN limen kernels` / `# END limen kernels` pair, and below it one hand-written entry for the installed
+  kernel. Limine boots that entry while the block is empty; once limen fills the block, limen's entry comes
+  first. No kernel hook for limine is installed; scenarios install `60-limen` from `dist/` when they need it.
 - **initramfs:** kept minimal; limen only needs it to boot. Inside the build chroot, host-only detection would
   see the build host's devices, not the VM's, so the chroot builds a small generic image restricted to the
   drivers the VM boots with (virtio block and PCI, btrfs, vfat). The first boot switches dracut to host-only,
@@ -122,8 +126,8 @@ Built by `test/vm/void/build.sh` as root, into `out/vm/void-<hash>/`:
 - **First boot,** once, at the end of the build, under QEMU with KVM: OVMF starts the image's own kernel and
   initramfs directly (`-kernel`/`-initrd`, copied out of the ESP), with the root on the command line. A one-shot
   service in the guest creates the NVRAM entry `Void Linux` → `\EFI\limine\BOOTX64.EFI` with efibootmgr,
-  switches dracut to host-only, runs `xbps-reconfigure -f linux6.18` (dracut and `60-limine` run as on a real
-  install), removes itself and powers off. The OVMF variables file from this boot is part of the image. This
+  switches dracut to host-only, runs `xbps-reconfigure -f linux6.18` (dracut regenerates the initramfs host-only)
+  and powers off; the build then removes the service. The OVMF variables file from this boot is part of the image. This
   boot also proves the image starts; a build whose first boot does not power off within its timeout fails.
 - **Artifact:** `disk.qcow2`, `ovmf-vars.fd`, `id_ed25519`, `id_ed25519.pub`, `known_hosts` and `manifest`
   (recipe hash, build date, the installed kernel and limine versions, the edk2 version the variables were
@@ -150,9 +154,8 @@ out, rebooting (wait until SSH is gone, then back, with a changed `/proc/sys/ker
 assertions (equal strings, equal files with a diff on failure, exit codes). Every wait has a timeout that fails
 the scenario with a clear message.
 
-`test/vm/void/lib.sh` holds the migration as docs/SPEC.md section 9.4 describes it (rename the
-markers and every `VOID_CMDLINE`, replace both `60-limine` hooks with the `dist/void/kernel.d/` files) and
-helpers that read installed kernel versions with `xbps-query`. Each scenario starts from the pristine image and
+`test/vm/void/lib.sh` installs the `dist/void/kernel.d/` hook as the README's table says, reads installed
+kernel versions with `xbps-query`, and renders the kernels block limen is expected to write. Each scenario starts from the pristine image and
 performs the steps it needs, so scenarios are independent and can run in any order.
 
 ## Void scenarios
@@ -160,14 +163,13 @@ performs the steps it needs, so scenarios are independent and can run in any ord
 Each is one file in `test/vm/void/scenarios/`; together they cover M1's acceptance and the final review's
 suggestions:
 
-- `migration.sh`: before migrating, `limen sync --dry-run` fails with the old-markers message and changes
-  nothing. After the limine.conf part of the migration, the dry-run output's entries equal the block
-  `60-limine` wrote (after normalizing the header line and the macro name). After the hook swap, `limen sync`
-  writes limine.conf and keeps `limine.conf.old`.
-- `kernel-hook.sh`: after migrating, `xbps-reconfigure -f linux6.18` runs `60-limen`, limine.conf holds the
+- `first-sync.sh`: on the pristine image, `limen sync --dry-run` shows the block for the installed kernel and
+  changes nothing; `limen sync` writes it, keeps the previous file as `limine.conf.old` and leaves everything
+  outside the block byte for byte, the hand-written entry included; a second sync reports no change.
+- `kernel-hook.sh`: with `60-limen` installed, `xbps-reconfigure -f linux6.18` runs it, limine.conf holds the
   expected block for the installed kernel, a second `limen sync` reports it unchanged, and
   `/var/log/limen.log` has a `kernel-hook` line.
-- `kernel-install-remove.sh`: after migrating, installing `linux6.12` from the local repository adds the older
+- `kernel-install-remove.sh`: with `60-limen` installed, installing `linux6.12` from the local repository adds the older
   kernels directory with its entry; a reboot comes up on the newest kernel (`uname -r`); removing `linux6.12`
   takes the directory away again; another reboot still comes up on the newest kernel.
 - `esp-permissions.sh`: with `/boot` remounted `dmask=077,fmask=177`, `limen sync --dry-run` as `tester` fails
@@ -180,7 +182,7 @@ suggestions:
 ```
 just test                        zig build test
 just build                       zig build -Doptimize=ReleaseSafe
-just vm-image [image]            doas test/vm/<image>/build.sh, with XBPS_MIRROR_URL set to the user's mirror
+just vm-image [image]            doas test/vm/<image>/build.sh, passing XBPS_MIRROR_URL through
 just vm-fetch [image]            test/vm/fetch.sh <image>
 just vm-test [image] [scenario...]   test/vm/run.sh <image> [scenario...]
 just vm-shell [image]            boot the image's overlay with a display and print the ssh command
@@ -192,16 +194,19 @@ just vm-shell [image]            boot the image's overlay with a display and pri
 
 `.forgejo/workflows/ci.yml`, on every push and pull request and by hand:
 
-- **unit** on `linux-amd64`, in `ghcr.io/void-linux/void-glibc-full`: point xbps at the user's mirror, add the
-  vast-packages repository (`https://hosaka.cc/void/current`) with its public key from `.forgejo/keys/`,
-  install `zig0.17`, then `zig build test`, `zig fmt --check src build.zig` and the
-  `grep -rn "Void\|VOID\|xbps" src/` check.
+- **unit** on `linux-amd64`, in `ghcr.io/void-linux/void-glibc-full`: point xbps at `XBPS_MIRROR_URL` when the
+  Forgejo variable of that name is set, add the vast-packages repository (`https://hosaka.cc/void/current`)
+  with its public key from `.forgejo/keys/`, install `zig0.17`, then `zig build test`,
+  `zig fmt --check src build.zig` and the `grep -rn "Void\|VOID\|xbps" src/` check.
 - **vm** on `linux-amd64-privileged`, same container with `--privileged -v /dev:/dev`, after **unit**: install
   qemu, edk2-ovmf, openssh, curl, jq and `zig0.17` (same repository setup), compute the recipe hash, fetch the
-  image; if the registry has none, build it, and publish it when the run is a push to `main`. Then
-  `test/vm/run.sh void`. A failure uploads the kept run directories as an artifact.
+  image; if the registry has none, build it. Then `test/vm/run.sh void`; an image built in this run is
+  published once its scenarios pass, when the run is a push to `main`. A failure uploads the kept run directories as an artifact.
 - Secret `VM_IMAGE_TOKEN` (`read:package` and `write:package`) for fetching and publishing. Registry package
-  `limen-vm-void`, version = recipe hash.
+  `limen-vm-void`, version = recipe hash, under the forge and owner of the repository the workflow runs in
+  (`forgejo.server_url`, `forgejo.repository_owner`).
+- The vast-packages repository stays the source of `zig0.17` for both jobs; it is public, so forks can use it
+  too.
 
 ## Local use
 

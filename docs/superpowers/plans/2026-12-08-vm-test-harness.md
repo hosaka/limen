@@ -8,7 +8,7 @@
 
 **Tech Stack:** bash, QEMU (q35, KVM), OVMF (edk2), OpenSSH, xbps, btrfs-progs, dosfstools, util-linux, Forgejo Actions, Forgejo generic package registry, shellcheck, shfmt.
 
-**Spec:** docs/superpowers/specs/2026-12-08-vm-test-harness-design.md (approved 2026-12-08); docs/SPEC.md sections 3, 9.4 (migration from 60-limine), 13, 14.
+**Spec:** docs/superpowers/specs/2026-12-08-vm-test-harness-design.md (approved 2026-12-08); docs/SPEC.md sections 3, 7, 13, 14; README.md (Requirements, Setting up limine.conf).
 
 ## Global Constraints
 
@@ -16,9 +16,11 @@
 - Every script is `#!/bin/bash` with `set -euo pipefail`, clean under `shellcheck -x` and `shfmt -i 2 -ci -d`. Errors go to stderr as `<script name>: <message>` and exit 1, unless a step says otherwise.
 - Comments follow AGENTS.md: only a non-obvious why, no restating, no history.
 - Scenarios and entry points are named for behaviour, never for milestones.
-- Environment variables, with defaults: `VM_OUT` (`<repo>/out/vm`), `OVMF_DIR` (`/usr/share/edk2/x64`, files `OVMF_CODE.4m.fd` and `OVMF_VARS.4m.fd`), `ZIG` (`zig`; CI sets `zig0.17`), `XBPS_MIRROR_URL` (`https://repo-default.voidlinux.org`; the repository is `$XBPS_MIRROR_URL/current`; CI and the justfile set `https://mirror.hosaka.cc/voidlinux`), `VM_IMAGE_TOKEN` (no default), `FORGEJO_URL` (`https://code.hosaka.cc`), `VM_IMAGE_OWNER` (`hosaka`).
+- Environment variables, with defaults: `VM_OUT` (`<repo>/out/vm`), `OVMF_DIR` (`/usr/share/edk2/x64`, files `OVMF_CODE.4m.fd` and `OVMF_VARS.4m.fd`), `ZIG` (`zig`; CI sets `zig0.17`), `XBPS_MIRROR_URL` (`https://repo-default.voidlinux.org` when unset or empty; the repository is `$XBPS_MIRROR_URL/current`), `VM_IMAGE_TOKEN` (no default), `FORGEJO_URL` (`https://code.hosaka.cc`, the upstream registry for local fetches), `VM_IMAGE_OWNER` (`hosaka`).
+- Nothing in the repository sets the author's mirror: the justfile passes `XBPS_MIRROR_URL` through, and CI takes it from the Forgejo variable `vars.XBPS_MIRROR_URL`. CI takes `FORGEJO_URL` and `VM_IMAGE_OWNER` from the repository it runs in, so a fork publishes to its own registry.
+- No migration from other tools anywhere: the image has no 60-limine hook, and no scenario edits limen's lines into limine.conf.
 - An image lives in `$VM_OUT/<image>-<hash>/` with exactly `disk.qcow2`, `ovmf-vars.fd`, `id_ed25519` (mode 600), `id_ed25519.pub`, `known_hosts`, `manifest`. A directory without `manifest` is not an image. `<hash>` is 12 lowercase hex characters.
-- Guest facts every task relies on: disk `/dev/vda` (ESP `/dev/vda1`, btrfs `/dev/vda2`), hostname `limen-vm`, users `root` and `tester` (uid 1000), local repository `/opt/limen-test/repo`, limen at `/usr/local/bin/limen`, the repository's `dist/` at `/root/limen-dist/`, limine.conf at `/boot/EFI/limine/limine.conf`, kernel package `linux6.18` installed, `linux6.12` only in the local repository.
+- Guest facts every task relies on: disk `/dev/vda` (ESP `/dev/vda1`, btrfs `/dev/vda2`), hostname `limen-vm`, users `root` and `tester` (uid 1000), local repository `/opt/limen-test/repo`, limen at `/usr/local/bin/limen`, the repository's `dist/` at `/root/limen-dist/`, limine.conf at `/boot/EFI/limine/limine.conf` (limen's empty kernels block, then one hand-written entry `/Void Linux (hand-written)`), no kernel hook for limine until a scenario installs `60-limen`, kernel package `linux6.18` installed, `linux6.12` only in the local repository.
 - SSH to a guest always uses: `-i <image>/id_ed25519 -o IdentitiesOnly=yes -o IdentityAgent=none -o UserKnownHostsFile=<image>/known_hosts -o HostKeyAlias=limen-vm -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=5 -o LogLevel=ERROR -p <port>` against `127.0.0.1`. `IdentityAgent=none` matters: the author's agent can block waiting for a locked key.
 - Registry layout: `$FORGEJO_URL/api/packages/$VM_IMAGE_OWNER/generic/limen-vm-<image>/<hash>/<file>`.
 - Commits: Conventional Commits, unsigned (`git -c commit.gpgsign=false commit`), ending with the two trailer lines `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and `Claude-Session: https://claude.ai/code/session_01539KfzXihMQA5CysufACLi`. Never push.
@@ -26,8 +28,8 @@
 ## Decisions
 
 - Steps marked **(root)** need root for loop devices and mounts. The executor cannot run them on the author's machine: they run in CI or by the author (`doas`). The executor pauses there and asks.
-- CI publishes an image only after the scenarios passed on it in the same run, so a published image is known to boot through OVMF, the NVRAM entry and limine. (The design says "publish when the run is a push to main"; this adds the pass condition.)
-- The build removes the first-boot service by mounting the disk again after the first boot, instead of having the service remove itself (runsvdir would stop the script mid-run when its link disappears). The same remount reads the manifest facts.
+- CI publishes an image only after the scenarios passed on it in the same run, so a published image is known to boot through OVMF, the NVRAM entry and limine.
+- The build removes the first-boot service by mounting the disk again after the first boot; a service that removed itself would be stopped by runsvdir mid-run when its link disappears. The same remount reads the manifest facts.
 - `just test` runs `zig build test` and `test/vm/selftest.sh`.
 - Kernel versions on Void equal `uname -r` (e.g. `6.18.67_1`); scenarios read them with `xbps-query`.
 
@@ -37,7 +39,7 @@
 2. `build.sh` started by mistake as a normal user, or with a bad environment, must do nothing: Task 2 `build_test.sh` runs it as an unprivileged user and asserts the message and that `$VM_OUT` stays empty.
 3. A VM that never answers (broken image, missing KVM) must fail within its timeout, not hang CI: Task 3 `lib_test.sh` "wait_ssh times out on a closed port".
 4. A failing scenario must not leave QEMU running: Task 3 Step 6 runs a deliberately failing scenario and asserts no QEMU process of the run remains and the run directory is kept.
-5. The "same entries as 60-limine" comparison passing on two empty blocks: Task 3 `migration.sh` asserts the 60-limine block has at least one `path: boot():/vmlinuz-` line before comparing, and `void_lib_test.sh` pins the normalization.
+5. A hand-written entry next to limen's block must survive a sync byte for byte, or the user loses a boot entry: Task 3 `first-sync.sh` compares the file outside the block before and after, and `void_lib_test.sh` pins `void_strip_block`.
 
 ---
 
@@ -95,7 +97,7 @@ git commit -m "test: add the VM recipe hash and the shell self-test"
 ### Task 2: The Void image recipe
 
 **Files:**
-- Create: `test/vm/void/build.sh`, `test/vm/void/fixtures/60-limine` (vendored), `test/vm/void/fixtures/limine.conf.in`, `test/vm/void/fixtures/xbps.conf`, `test/vm/void/firstboot/run`, `test/vm/tests/build_test.sh`
+- Create: `test/vm/void/build.sh`, `test/vm/void/fixtures/limine.conf.in`, `test/vm/void/fixtures/xbps.conf`, `test/vm/void/firstboot/run`, `test/vm/tests/build_test.sh`
 
 **Interfaces:**
 - Consumes: `test/vm/hash.sh void`.
@@ -107,8 +109,8 @@ The recipe, in order (details the design fixes are not repeated here; see its "T
 2. Work in `$VM_OUT/void-<hash>.tmp/` (removed first if present). An 8 GiB sparse `disk.raw`; GPT via `sfdisk`: partition 1 1 GiB type EFI System, partition 2 the rest; `losetup --find --show --partscan`, waiting for the partition nodes to appear (containers have no udev). `mkfs.vfat -F 32 -n ESP`, `mkfs.btrfs -L void`; subvolumes `@ @home @snapshots @varlog`; mount `@` at `mnt/`, the others and the ESP at `boot`, `home`, `.snapshots`, `var/log`.
 3. xbps: a config dir built from `fixtures/xbps.conf` (the `ignorepkg=` lines: `linux`, `linux-firmware`, `linux-firmware-amd`, `linux-firmware-broadcom`, `linux-firmware-intel`, `linux-firmware-network`, `linux-firmware-nvidia`, `linux-firmware-qualcomm`, `linux-firmware-dvb`, `wifi-firmware`, `sof-firmware`, `alsa-firmware`, `wpa_supplicant`) plus `repository=$XBPS_MIRROR_URL/current`; the host's `/var/db/xbps/keys/*` copied into the image; `XBPS_ARCH=x86_64`. The same `xbps.conf` is installed as `/etc/xbps.d/10-limen-image.conf` in the image.
 4. Install `base-system limine dracut btrfs-progs efibootmgr openssh util-linux` (no kernel yet).
-5. Before the kernel: `fixtures/60-limine` to `/etc/kernel.d/post-install/60-limine` (755) and the post-remove symlink `../post-install/60-limine`; `/boot/EFI/limine/BOOTX64.EFI` from the image's `/usr/share/limine/`; `/boot/EFI/limine/limine.conf` from `limine.conf.in` with `@ROOT_UUID@` replaced by the btrfs UUID; `/etc/dracut.conf.d/10-limen-vm.conf` with `hostonly="no"` and `drivers="virtio_blk virtio_pci btrfs vfat"`; `/etc/fstab` by UUID (btrfs options `rw,noatime,compress=zstd:3,space_cache=v2,subvol=/<name>`, ESP `defaults`); `/etc/hostname`.
-6. `--rbind` + `--make-rslave` of `/dev /proc /sys` into `mnt/`, then install `linux6.18`: xbps runs the kernel hooks in the image root, so dracut builds the initramfs and `60-limine` fills its block.
+5. Before the kernel: `/boot/EFI/limine/BOOTX64.EFI` from the image's `/usr/share/limine/`; `/etc/dracut.conf.d/10-limen-vm.conf` with `hostonly="no"` and `drivers="virtio_blk virtio_pci btrfs vfat"`; `/etc/fstab` by UUID (btrfs options `rw,noatime,compress=zstd:3,space_cache=v2,subvol=/<name>`, ESP `defaults`); `/etc/hostname`.
+6. `--rbind` + `--make-rslave` of `/dev /proc /sys` into `mnt/`, then install `linux6.18`: xbps runs the kernel hooks in the image root, so dracut builds the initramfs. Then `/boot/EFI/limine/limine.conf` from `limine.conf.in` with `@ROOT_UUID@` replaced by the btrfs UUID and `@KERNEL@` by the version of the one `vmlinuz-*` in `mnt/boot` (fail unless there is exactly one).
 7. Local repository: `linux6.12` and its missing dependencies downloaded into `mnt/opt/limen-test/repo` (`--download-only` with that cache dir), indexed with `xbps-rindex -a`. Fail the build unless `xbps-query -i --repository=<that dir> -p pkgver linux6.12` prints a version.
 8. Access: `useradd -m -u 1000 -U tester` in the image; root's and tester's password fields set to `*` (no password login; `!` would make sshd treat the account as locked); an ed25519 key pair without passphrase in the tmp dir (`-C limen-vm`), its public key in `/root/.ssh/authorized_keys` and `/home/tester/.ssh/authorized_keys` (correct owners, modes 700/600); host keys generated in the image; `known_hosts` = `limen-vm <type> <key>` from the host ed25519 key; services `sshd`, `dhcpcd` and `limen-firstboot` linked into `/etc/runit/runsvdir/default/`.
 9. First boot: `firstboot/run` installed as `/etc/sv/limen-firstboot/run` (755). It exits at once if `/var/lib/limen-firstboot.done` exists; otherwise it runs `efibootmgr --create --disk /dev/vda --part 1 --label "Void Linux" --loader '\EFI\limine\BOOTX64.EFI'`, writes `hostonly="yes"` into `10-limen-vm.conf` (dropping the `drivers=` line), runs `xbps-reconfigure -f linux6.18`, touches the done file, prints `limen-firstboot: done` to `/dev/console`, syncs and runs `poweroff`. The build copies the kernel and initramfs out of `mnt/boot`, unmounts everything, detaches the loop device, copies `OVMF_VARS.4m.fd` to `ovmf-vars.fd`, and boots `disk.raw` with QEMU (q35, KVM, OVMF code + that vars file, `-kernel`/`-initrd`, `-append "root=UUID=<uuid> rootflags=subvol=@ rw console=ttyS0,115200"`, `-nic none`, `-display none`, `-no-reboot`, serial to `firstboot.log`) under `timeout 900`. Fail unless QEMU exited and `firstboot.log` contains `limen-firstboot: done`.
@@ -117,9 +119,7 @@ The recipe, in order (details the design fixes are not repeated here; see its "T
 
 An `EXIT` trap unmounts and detaches whatever is still attached and leaves the tmp dir (with `firstboot.log`) for diagnosis on failure.
 
-- [ ] **Step 1: Vendor the hook and write the failing test `build_test.sh`**
-
-Copy `~/.local/share/chezmoi/system/etc/kernel.d/post-install/executable_60-limine` byte for byte to `test/vm/void/fixtures/60-limine`.
+- [ ] **Step 1: Write the failing test `build_test.sh`**
 
 ```bash
 # build_test.sh: as root (CI), drop to nobody with setpriv; otherwise run as the current user
@@ -130,11 +130,8 @@ status=0; msg=$(VM_OUT=$out run_unprivileged test/vm/void/build.sh 2>&1) || stat
 t_eq 1 "$status" "build.sh as a normal user exits 1"
 t_eq "build.sh: must run as root" "$msg" "build.sh names the problem"
 t_fails "build.sh as a normal user creates nothing" test -e "$out"
-t_ok "the vendored hook is the author's script" grep -qx "# BEGIN 60-limine" test/vm/void/fixtures/60-limine
 t_done
 ```
-
-(The last check reads the hook's documented example block, so a truncated copy fails.)
 
 - [ ] **Step 2: Run it and see it fail**
 
@@ -148,17 +145,23 @@ Exactly:
 timeout: 3
 serial: yes
 
-${VOID_CMDLINE}=root=UUID=@ROOT_UUID@ rootflags=subvol=/@ rw loglevel=4 console=ttyS0,115200
+${CMDLINE}=root=UUID=@ROOT_UUID@ rootflags=subvol=/@ rw loglevel=4 console=ttyS0,115200
 
-# BEGIN 60-limine
-# END 60-limine
+# BEGIN limen kernels
+# END limen kernels
+
+/Void Linux (hand-written)
+    protocol: linux
+    path: boot():/vmlinuz-@KERNEL@
+    module_path: boot():/initramfs-@KERNEL@.img
+    cmdline: ${CMDLINE}
 ```
 
 - [ ] **Step 4: Implement `build.sh`, `fixtures/xbps.conf` and `firstboot/run`**
 
 - [ ] **Step 5: Run the self-test**
 
-Run: `test/vm/selftest.sh`. Expected: `selftest: ok` (shellcheck and shfmt clean, build_test 4 passed).
+Run: `test/vm/selftest.sh`. Expected: `selftest: ok` (shellcheck and shfmt clean, build_test 3 passed).
 
 - [ ] **Step 6: Commit**
 
@@ -169,15 +172,15 @@ git commit -m "test: add the Void VM image recipe"
 
 - [ ] **Step 7 (root): Build the image**
 
-Run: `doas env XBPS_MIRROR_URL=https://mirror.hosaka.cc/voidlinux test/vm/void/build.sh` (or the CI vm job once Task 6 exists).
+Run: `doas env XBPS_MIRROR_URL=<a Void mirror> test/vm/void/build.sh` (the author uses their own mirror), or the CI vm job once Task 6 exists.
 Expected: `$VM_OUT/void-<hash>/` with the six files; `manifest` shows a `6.18.*` kernel, a `6.12.*` second kernel, and an `initramfs_bytes` well below the target's 116 MiB. A second run prints `is already built`.
 
 ---
 
-### Task 3: Run library, runner and the migration scenario
+### Task 3: Run library, runner and the first-sync scenario
 
 **Files:**
-- Create: `test/vm/lib.sh`, `test/vm/run.sh`, `test/vm/shell.sh`, `test/vm/void/lib.sh`, `test/vm/void/scenarios/migration.sh`, `test/vm/tests/lib_test.sh`, `test/vm/tests/void_lib_test.sh`
+- Create: `test/vm/lib.sh`, `test/vm/run.sh`, `test/vm/shell.sh`, `test/vm/void/lib.sh`, `test/vm/void/scenarios/first-sync.sh`, `test/vm/tests/lib_test.sh`, `test/vm/tests/void_lib_test.sh`
 
 **Interfaces:**
 - Consumes: `hash.sh`, the image layout from Task 2.
@@ -197,13 +200,11 @@ Expected: `$VM_OUT/void-<hash>/` with the six files; `manifest` shows a `6.18.*`
 - Produces (`test/vm/void/lib.sh`, sourced after `lib.sh`):
   - `void_kernel_version <pkg>` prints the installed version of `<pkg>` (e.g. `6.18.67_1`).
   - `void_repo_version <pkg>` prints the version of `<pkg>` in `/opt/limen-test/repo`.
-  - `void_migrate_conf` renames, in the guest's limine.conf, `# BEGIN 60-limine`/`# END 60-limine` to `# BEGIN limen kernels`/`# END limen kernels` and every `VOID_CMDLINE` to `CMDLINE` (SPEC 9.4 step 2).
-  - `void_swap_hooks` removes both `60-limine` hooks and installs `/root/limen-dist/void/kernel.d/post-install/60-limen` (755) with the post-remove symlink `../post-install/60-limen` (SPEC 9.4 step 4).
-  - `void_migrate` = `void_migrate_conf` + `void_swap_hooks`.
+  - `void_install_hook` installs `/root/limen-dist/void/kernel.d/post-install/60-limen` as `/etc/kernel.d/post-install/60-limen` (755) and the symlink `/etc/kernel.d/post-remove/60-limen` → `../post-install/60-limen`, as the README's table says.
   - `void_install_local <pkg>` runs `xbps-install -y -i -R /opt/limen-test/repo <pkg>`; `void_remove <pkg>` runs `xbps-remove -y <pkg>`; both through `vm_ok`.
   - `void_block <begin> <end>` prints the guest limine.conf's lines from `<begin>` to `<end>` inclusive.
   - `void_expected_block <version> [<older>...]` prints, without a VM, the kernels block limen writes for those kernels with title `Void Linux`, macro `CMDLINE` and an initramfs for each.
-  - `void_normalize_block` (stdin → stdout, no VM) drops the BEGIN, END and `# written by` lines and replaces `${VOID_CMDLINE}` with `${CMDLINE}`.
+  - `void_strip_block` (stdin → stdout, no VM) prints its input without the lines from `# BEGIN limen kernels` to `# END limen kernels` inclusive.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -244,8 +245,8 @@ t_eq "$(cat <<'EOF'
 # END limen kernels
 EOF
 )" "$(void_expected_block 6.18.67_1 6.12.121_1)" "expected block with an older kernel"
-old=$'# BEGIN 60-limine\n# written by /etc/kernel.d/post-install/60-limine, edits are overwritten\n/Void Linux\n    comment: kernel 6.18.67_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.67_1\n    module_path: boot():/initramfs-6.18.67_1.img\n    cmdline: ${VOID_CMDLINE}\n# END 60-limine'
-t_eq "$(void_expected_block 6.18.67_1 | void_normalize_block)" "$(void_normalize_block <<<"$old")" "60-limine and limen blocks normalize to the same entries"
+conf=$'timeout: 3\n\n# BEGIN limen kernels\n/X\n# END limen kernels\n\n/Void Linux (hand-written)\n    protocol: linux'
+t_eq $'timeout: 3\n\n\n/Void Linux (hand-written)\n    protocol: linux' "$(void_strip_block <<<"$conf")" "strip_block keeps everything outside the block"
 t_done
 ```
 
@@ -255,18 +256,17 @@ Run: `test/vm/selftest.sh`. Expected: `selftest: failed` (lib.sh and void/lib.sh
 
 - [ ] **Step 3: Implement `lib.sh`, `run.sh`, `shell.sh` and `void/lib.sh`**
 
-- [ ] **Step 4: Write `scenarios/migration.sh`**
+- [ ] **Step 4: Write `scenarios/first-sync.sh`**
 
-In order:
-1. `before=$(vm_ok "sha256sum /boot/EFI/limine/limine.conf")`; `vm_run "limen sync --dry-run"`; `assert_eq 1 "$VM_STATUS"`; `assert_eq "limen: /boot/EFI/limine/limine.conf still has the 60-limine markers: rename '# BEGIN 60-limine' to '# BEGIN limen kernels' and '# END 60-limine' to '# END limen kernels', nothing was changed" "$VM_STDERR"`; the checksum is unchanged.
-2. `old=$(void_block '# BEGIN 60-limine' '# END 60-limine')`; `assert_contains "$old" "path: boot():/vmlinuz-" "60-limine wrote at least one entry"`.
-3. `void_migrate_conf`; `vm_run "limen sync --dry-run"`; status 0; the dry-run stdout's block (from `# BEGIN limen kernels` to `# END limen kernels`, cut from the text after `would change to:`), normalized, equals `$old` normalized.
-4. `void_swap_hooks`; `conf=$(vm_ok "cat /boot/EFI/limine/limine.conf")`; `vm_ok "limen sync"` prints a last line `limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old`; `/boot/EFI/limine/limine.conf.old` equals `$conf`; the new kernels block equals `void_expected_block "$(void_kernel_version linux6.18)"`.
+`V=$(void_kernel_version linux6.18)`, `conf=/boot/EFI/limine/limine.conf`. In order:
+1. `before=$(vm_ok "cat $conf")`; `vm_run "limen sync --dry-run"`: status 0; the block cut from the stdout after the line `limen: /boot/EFI/limine/limine.conf would change to:` (from `# BEGIN limen kernels` to `# END limen kernels`) equals `void_expected_block "$V"`; the file still equals `$before` and `$conf.old` does not exist.
+2. `vm_ok "limen sync"`: last line `limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old`; `$conf.old` equals `$before`; `void_block '# BEGIN limen kernels' '# END limen kernels'` equals `void_expected_block "$V"`; the new file through `void_strip_block` equals `$before` through `void_strip_block`.
+3. `vm_ok "limen sync"`: last line `limen: /boot/EFI/limine/limine.conf unchanged`.
 
 - [ ] **Step 5: Run the self-test, then the scenario**
 
 Run: `test/vm/selftest.sh`. Expected: `selftest: ok`.
-Run (needs the image from Task 2 Step 7, as the normal user): `test/vm/run.sh void migration`. Expected: `PASS migration`, no run dir left under `$VM_OUT/runs/`, no `qemu-system-x86_64` process left.
+Run (needs the image from Task 2 Step 7, as the normal user): `test/vm/run.sh void first-sync`. Expected: `PASS first-sync`, no run dir left under `$VM_OUT/runs/`, no `qemu-system-x86_64` process left.
 
 - [ ] **Step 6: Check failure handling**
 
@@ -275,8 +275,8 @@ Create a throwaway `test/vm/void/scenarios/zz-fail.sh` containing `fail "deliber
 - [ ] **Step 7: Commit**
 
 ```bash
-git add test/vm/lib.sh test/vm/run.sh test/vm/shell.sh test/vm/void/lib.sh test/vm/void/scenarios/migration.sh test/vm/tests/lib_test.sh test/vm/tests/void_lib_test.sh
-git commit -m "test: boot the VM image and run the migration scenario"
+git add test/vm/lib.sh test/vm/run.sh test/vm/shell.sh test/vm/void/lib.sh test/vm/void/scenarios/first-sync.sh test/vm/tests/lib_test.sh test/vm/tests/void_lib_test.sh
+git commit -m "test: boot the VM image and run the first-sync scenario"
 ```
 
 ---
@@ -289,7 +289,7 @@ git commit -m "test: boot the VM image and run the migration scenario"
 **Interfaces:**
 - Consumes: everything `lib.sh` and `void/lib.sh` produce (Task 3).
 
-Each scenario starts from the pristine image and calls `void_migrate` first. `V=$(void_kernel_version linux6.18)`; conf = `/boot/EFI/limine/limine.conf`.
+Each scenario starts from the pristine image and calls `void_install_hook` first. `V=$(void_kernel_version linux6.18)`; conf = `/boot/EFI/limine/limine.conf`.
 
 - [ ] **Step 1: `kernel-hook.sh`**
 
@@ -311,7 +311,7 @@ If xbps refuses the unsigned local repository, sign it in Task 2 with a throwawa
 
 - [ ] **Step 5: Run all scenarios**
 
-Run: `test/vm/run.sh void`. Expected: `PASS` for `esp-permissions`, `kernel-hook`, `kernel-install-remove`, `lock`, `migration`; exit 0.
+Run: `test/vm/run.sh void`. Expected: `PASS` for `esp-permissions`, `kernel-hook`, `first-sync`, `kernel-install-remove`, `lock`; exit 0.
 
 - [ ] **Step 6: Commit**
 
@@ -331,7 +331,7 @@ git commit -m "test: cover the kernel hook, kernel installs, ESP permissions and
 - Consumes: `hash.sh`, `vm_image_dir`/`vm_image_ready` (Task 3).
 - Produces: `test/vm/fetch.sh <image>`: exit 0 with `fetch.sh: <dir> is already here` if ready; otherwise downloads `manifest` first into `<dir>.tmp/` (removed first if present) with `curl --fail --silent --show-error --location` and, when `VM_IMAGE_TOKEN` is set, `Authorization: token $VM_IMAGE_TOKEN`; HTTP 404 on `manifest` exits **3** with `fetch.sh: no published <image> image for recipe <hash>`; then the other five files, `chmod 600 id_ed25519`, and the rename. `FETCH_BASE_URL` overrides the registry base (`$FORGEJO_URL/api/packages/$VM_IMAGE_OWNER/generic`) for tests.
 - Produces: `test/vm/publish.sh <image>`: requires `VM_IMAGE_TOKEN` and a ready image dir; uploads the six files to `.../limen-vm-<image>/<hash>/`, `manifest` last; replaces files that already exist (DELETE then PUT, as ~/Code/vast-mklive/vast/publish.sh does).
-- Produces (`justfile`, `set shell := ["bash", "-euo", "pipefail", "-c"]`): `test` (`zig build test --summary all` then `test/vm/selftest.sh`), `build` (`zig build -Doptimize=ReleaseSafe`), `vm-image image='void'` (`doas env XBPS_MIRROR_URL=https://mirror.hosaka.cc/voidlinux test/vm/{{image}}/build.sh`), `vm-fetch image='void'`, `vm-test image='void' *scenarios` (`test/vm/run.sh {{image}} {{scenarios}}`), `vm-shell image='void'`.
+- Produces (`justfile`, `set shell := ["bash", "-euo", "pipefail", "-c"]`): `test` (`zig build test --summary all` then `test/vm/selftest.sh`), `build` (`zig build -Doptimize=ReleaseSafe`), `vm-image image='void'` (`doas env XBPS_MIRROR_URL="${XBPS_MIRROR_URL:-}" test/vm/{{image}}/build.sh`, because doas does not pass the environment), `vm-fetch image='void'`, `vm-test image='void' *scenarios` (`test/vm/run.sh {{image}} {{scenarios}}`), `vm-shell image='void'`.
 
 - [ ] **Step 1: Write the failing test `fetch_test.sh`**
 
@@ -376,7 +376,7 @@ git commit -m "test: fetch and publish VM images and add just recipes"
 **Interfaces:**
 - Consumes: `selftest.sh`, `build.sh`, `fetch.sh` (exit 3 = not published), `publish.sh`, `run.sh`.
 
-Workflow `CI`, on `push`, `pull_request` and `workflow_dispatch`. Both jobs use `ghcr.io/void-linux/void-glibc-full:latest` with env `FORGEJO_URL: https://code.hosaka.cc`, `XBPS_MIRROR_URL: https://mirror.hosaka.cc/voidlinux`, `ZIG: zig0.17`, and share this preparation: write `/etc/xbps.d/00-repository-main.conf` with `repository=$XBPS_MIRROR_URL/current`, `xbps-install -Syu xbps` then `-yu`, install `git`, check out as ~/Code/vast-mklive's workflow does (`git clone --no-checkout --filter=tree:0 "$FORGEJO_URL/$FORGEJO_REPOSITORY.git" .`, `safe.directory`, `git checkout "$FORGEJO_SHA"`), then add `/etc/xbps.d/20-vast-packages.conf` with `repository=https://hosaka.cc/void/current`, copy `.forgejo/keys/*.plist` to `/var/db/xbps/keys/`, and install the job's packages.
+Workflow `CI`, on `push`, `pull_request` and `workflow_dispatch`. Both jobs use `ghcr.io/void-linux/void-glibc-full:latest` with env `FORGEJO_URL: ${{ forgejo.server_url }}`, `VM_IMAGE_OWNER: ${{ forgejo.repository_owner }}`, `XBPS_MIRROR_URL: ${{ vars.XBPS_MIRROR_URL }}`, `ZIG: zig0.17`, and share this preparation: when `XBPS_MIRROR_URL` is non-empty, write `/etc/xbps.d/00-repository-main.conf` with `repository=$XBPS_MIRROR_URL/current` (otherwise keep the container's repository); `xbps-install -Syu xbps` then `-yu`, install `git`, check out as ~/Code/vast-mklive's workflow does (`git clone --no-checkout --filter=tree:0 "$FORGEJO_URL/$FORGEJO_REPOSITORY.git" .`, `safe.directory`, `git checkout "$FORGEJO_SHA"`), then add `/etc/xbps.d/20-vast-packages.conf` with `repository=https://hosaka.cc/void/current`, copy `.forgejo/keys/*.plist` to `/var/db/xbps/keys/`, and install the job's packages.
 
 - **unit**, `runs-on: linux-amd64`, container options `--platform linux/amd64`: packages `zig0.17 shellcheck shfmt util-linux python3 openssh` (python3 so `fetch_test.sh` runs instead of skipping, openssh for `ssh-keygen` in `lib_test.sh`); steps `zig0.17 build test --summary all`, `zig0.17 fmt --check src build.zig`, `! grep -rn "Void\|VOID\|xbps" src/`, `test/vm/selftest.sh`.
 - **vm**, `runs-on: linux-amd64-privileged`, `needs: unit`, container options `--privileged --platform linux/amd64 -v /dev:/dev`, env `VM_IMAGE_TOKEN: ${{ secrets.VM_IMAGE_TOKEN }}`: packages `zig0.17 qemu-system-amd64 qemu-img edk2-ovmf openssh curl jq btrfs-progs dosfstools util-linux nodejs`; steps: fail early with a clear message unless `/dev/kvm` is writable; `test/vm/fetch.sh void`, and on exit 3 `test/vm/void/build.sh` and remember that it was built (step output); `test/vm/run.sh void`; publish with `test/vm/publish.sh void` only `if: success() && <built in this run> && forgejo.event_name == 'push' && forgejo.ref == 'refs/heads/main'`; on `failure()`, `actions/upload-artifact@v3` of `out/vm/runs/` and `out/vm/void-*.tmp/firstboot.log`.
@@ -396,7 +396,7 @@ git commit -m "ci: run unit tests and the VM scenarios on Forgejo"
 
 - [ ] **Step 4 (needs the author): First CI run**
 
-The author pushes the branch (the executor never pushes) and creates the `VM_IMAGE_TOKEN` secret (`read:package`, `write:package`). Expected: **unit** green; **vm** fetches nothing, builds the image, runs all five scenarios green. The image is not published from a branch; the first push to `main` publishes it.
+The author pushes the branch (the executor never pushes), creates the `VM_IMAGE_TOKEN` secret (`read:package`, `write:package`) and sets the variable `XBPS_MIRROR_URL` to their mirror. Expected: **unit** green; **vm** fetches nothing, builds the image, runs all five scenarios green. The image is not published from a branch; the first push to `main` publishes it.
 
 ---
 
@@ -406,23 +406,19 @@ The README is written for people who find limen as an alternative to the other l
 
 **Files:**
 - Create: `test/vm/README.md`
-- Modify: `README.md` (a "Development" section before the License line), `docs/SPEC.md` (section 13, last sentence of the VM tests bullet)
+- Modify: `README.md` (a "Development" section before the License line)
 
 - [ ] **Step 1: `test/vm/README.md`**
 
-Cover: what the VM tests are and that they never touch the host's boot setup; requirements (QEMU, OVMF, an ssh client, `/dev/kvm` access); `test/vm/void/build.sh` as root (loop devices) or `test/vm/fetch.sh void` (`VM_IMAGE_TOKEN` if the package is private); `test/vm/run.sh void [scenario...]` as a normal user; `test/vm/shell.sh void`; the `just` recipes as shortcuts for the same; the scenario list with one line each; where failed runs are kept; the environment variables from Global Constraints; the CI jobs and the `VM_IMAGE_TOKEN` secret.
+Cover: what the VM tests are and that they never touch the host's boot setup; requirements (QEMU, OVMF, an ssh client, `/dev/kvm` access); `test/vm/void/build.sh` as root (loop devices) or `test/vm/fetch.sh void` (`VM_IMAGE_TOKEN` if the package is private); `test/vm/run.sh void [scenario...]` as a normal user; `test/vm/shell.sh void`; the `just` recipes as shortcuts for the same; the scenario list with one line each; where failed runs are kept; the environment variables from Global Constraints; the CI jobs, the `VM_IMAGE_TOKEN` secret and the optional `XBPS_MIRROR_URL` variable.
 
 - [ ] **Step 2: README "Development"**
 
 Two or three sentences: `zig build test` runs the unit and golden tests; `just test` adds the shell self-test; the QEMU acceptance tests are described in `test/vm/README.md`.
 
-- [ ] **Step 3: SPEC section 13**
-
-Replace "The harness gets its own plan after M1's code." with "The harness is described in docs/superpowers/specs/2026-12-08-vm-test-harness-design.md."
-
-- [ ] **Step 4: Commit**
+- [ ] **Step 3: Commit**
 
 ```bash
-git add test/vm/README.md README.md docs/SPEC.md
+git add test/vm/README.md README.md
 git commit -m "docs: describe the VM test harness"
 ```

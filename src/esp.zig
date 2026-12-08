@@ -63,6 +63,22 @@ pub fn space(dir: Dir) !Space {
     return .{ .free = buf.f_bavail * block_size, .total = buf.f_blocks * block_size };
 }
 
+pub fn syncDir(io: Io, dir: Dir) !void {
+    const file: Io.File = .{ .handle = dir.handle, .flags = .{ .nonblocking = false } };
+    try file.sync(io);
+}
+
+pub fn writeAtomic(io: Io, dir: Dir, name: []const u8, bytes: []const u8) !void {
+    var af = try dir.createFileAtomic(io, name, .{ .replace = true });
+    defer af.deinit(io);
+    try af.file.writeStreamingAll(io, bytes);
+    // File.Atomic.replace does not fsync: the data must be durable before the rename publishes it.
+    try af.file.sync(io);
+    try af.replace(io);
+    // The rename itself is only durable once the directory entry is synced.
+    try syncDir(io, dir);
+}
+
 fn put(dir: Dir, path: []const u8, data: []const u8) !void {
     if (std.fs.path.dirname(path)) |parent| try dir.createDirPath(testing.io, parent);
     try dir.writeFile(testing.io, .{ .sub_path = path, .data = data });
@@ -101,4 +117,18 @@ test "space reports free and total bytes" {
     const s = try space(tmp.dir);
     try testing.expect(s.total > 0);
     try testing.expect(s.free <= s.total);
+}
+
+test "writeAtomic replaces the content and leaves no temporary file" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try writeAtomic(io, tmp.dir, "x", "a");
+    try writeAtomic(io, tmp.dir, "x", "b");
+    var buf: [8]u8 = undefined;
+    try testing.expectEqualStrings("b", try tmp.dir.readFile(io, "x", &buf));
+    var it = tmp.dir.iterate();
+    var count: usize = 0;
+    while (try it.next(io)) |entry| : (count += 1) try testing.expectEqualStrings("x", entry.name);
+    try testing.expectEqual(1, count);
 }

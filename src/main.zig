@@ -89,4 +89,5 @@ test {
     _ = @import("plan.zig");
     _ = @import("esp.zig");
     _ = @import("state.zig");
+    _ = @import("execute.zig");
 }

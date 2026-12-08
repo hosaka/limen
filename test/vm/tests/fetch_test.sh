@@ -98,6 +98,24 @@ t_eq disk.qcow2 "$(cat "$tmp/out/stale-$h4/disk.qcow2")" "the stale directory's 
 t_eq 6 "$(find "$tmp/out/stale-$h4" -type f | wc -l)" "the replaced image has six files"
 t_fails "no tmp dir is nested in the replaced directory" test -e "$tmp/out/stale-$h4/stale-$h4.tmp"
 
+cp -R "$tmp/fake" "$tmp/busy"
+echo g >"$tmp/busy/x"
+h6=$(VM_RECIPES=$tmp test/vm/hash.sh busy)
+mkdir -p "$tmp/srv/limen-vm-busy/$h6"
+for f in disk.qcow2 ovmf-vars.fd id_ed25519 id_ed25519.pub known_hosts manifest; do
+  echo "$f" >"$tmp/srv/limen-vm-busy/$h6/$f"
+done
+exec {busy}>"$tmp/out/busy-$h6.lock"
+flock -n "$busy"
+status=0
+msg=$(VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fetch.sh busy 2>&1) || status=$?
+t_eq 1 "$status" "fetch while the recipe is locked exits 1"
+t_eq "fetch.sh: another build or fetch of busy-$h6 is running" "$msg" "fetch names the running build or fetch"
+t_fails "a locked fetch leaves no tmp dir" test -e "$tmp/out/busy-$h6.tmp"
+t_fails "a locked fetch leaves no image" test -e "$tmp/out/busy-$h6"
+exec {busy}>&-
+t_ok "fetch succeeds once the lock is released" env VM_OUT="$tmp/out" VM_RECIPES="$tmp" test/vm/fetch.sh busy
+
 # A registry that wants a token: it serves files, has nothing to delete and refuses uploads.
 cat >"$tmp/registry.py" <<'EOF'
 import functools, http.server, os, sys

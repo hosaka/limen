@@ -32,6 +32,11 @@ token_config() {
   fi
 }
 
+# build.sh holds the same lock, and both work in $dir.tmp.
+mkdir -p "$(dirname "$dir")"
+exec {lock}>"$dir.lock"
+flock -n "$lock" || fail "another build or fetch of ${dir##*/} is running" || exit 1
+
 tmpdir=$dir.tmp
 rm -rf "$tmpdir"
 mkdir -p "$tmpdir"

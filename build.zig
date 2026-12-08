@@ -20,6 +20,7 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
+    run_cmd.addPassthruArgs();
     b.step("run", "Run limen").dependOn(&run_cmd.step);
 
     const tests = b.addTest(.{ .root_module = mod });

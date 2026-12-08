@@ -60,6 +60,41 @@ void_setup() {
   void_install_hook
 }
 
+# The reconfigure comes after init and the hook, so that the hook fills limen's blocks while dracut rebuilds the
+# initramfs with the overlayfs module that snapshot entries boot with.
+void_install_snapshot_support() {
+  local version
+  vm_ok "install -D -m 644 /root/limen-dist/dracut/limen.conf /etc/dracut.conf.d/limen.conf &&
+    install -D -m 755 /root/limen-dist/snapper/plugins/50-limen /usr/lib/snapper/plugins/50-limen" || return
+  void_setup || return
+  vm_ok "xbps-reconfigure -f linux6.18" || return
+  version=$(void_kernel_version linux6.18) || return
+  vm_run "lsinitrd -m /boot/initramfs-$version.img | grep -qx overlayfs" || return
+  [ "$VM_STATUS" -eq 0 ] || fail "dracut's overlayfs module is not in /boot/initramfs-$version.img"
+}
+
+# void_snapshot_entry <number>: the lines of the snapshot's entry in limine.conf, none if it has no entry.
+void_snapshot_entry() {
+  local text
+  text=$(vm_ok "cat /boot/EFI/limine/limine.conf") || return
+  awk -v title="//$1  " '
+    index($0, title) == 1 { found = 1; print; next }
+    found && /^(\/|# END limen snapshots$)/ { exit }
+    found { print }' <<<"$text"
+}
+
+# The files limen keeps on the ESP: its records and store files.
+void_limen_files() {
+  vm_ok "find /boot/limen -type f | LC_ALL=C sort"
+}
+
+# The last line of the limen log, without its time.
+void_last_log_line() {
+  local line
+  line=$(vm_ok "tail -n 1 /var/log/limen.log") || return
+  echo "${line#* }"
+}
+
 void_strip_block() {
   sed '/^# BEGIN limen kernels$/,/^# END limen kernels$/d'
 }

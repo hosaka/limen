@@ -111,6 +111,13 @@ The scenarios are in `test/vm/void/scenarios/`:
   permission error and changes nothing, and succeeds as root.
 - `lock`: while another process holds `/run/limen.lock`, the kernel hook reports it and leaves `limine.conf`
   untouched.
+- `snapshot-entries`: with the snapper plugin installed, `snapper create`, as root and as `tester`, gives each
+  snapshot an entry and a record, both sharing the same two store files; `snapper delete` removes the entries, and the
+  store files with the last one. `limine.conf` is checked byte for byte at each step.
+- `snapshot-reserve`: with a `reserve` that leaves room for one capture but not two, the capture after an initramfs
+  rebuild drops the older entry, and the free space on `/boot`, sampled during each capture, never falls below the
+  reserve; with a reserve no capture fits, `snapper create` fails, the snapshot stays without an entry, the limen log
+  says why and `limine.conf` is unchanged.
 
 A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/void/lib.sh`, which provide the helpers
 (`vm_ok`, `vm_run`, `vm_copy_out`, `vm_reboot`, the `assert_*` functions and the Void-specific ones).

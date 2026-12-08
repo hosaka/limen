@@ -65,4 +65,12 @@ t_same_bytes "fill_block fills a block below the entry and keeps a missing final
 t_same_bytes "fill_block replaces a filled block and keeps what follows" \
   "timeout: 3"$'\n\n'"$(void_expected_block 6.18.67_1)"$'\n\n'"$entry"$'\n' \
   "timeout: 3"$'\n\n'"$(void_expected_block 6.18.67_1 6.12.121_1)"$'\n\n'"$entry"$'\n' void_fill_block 6.18.67_1
+
+snapshots_conf=$'# BEGIN limen snapshots\n/Void Linux snapshots\n    comment: overlay\n//12  2026-12-08 20:40 UTC  twelve\n    protocol: linux\n//1  2026-12-08 20:39 UTC  one\n    protocol: linux\n# END limen snapshots\n\n/Void Linux (hand-written)\n    protocol: linux'
+vm_ok() {
+  printf '%s\n' "$snapshots_conf"
+}
+t_eq $'//12  2026-12-08 20:40 UTC  twelve\n    protocol: linux' "$(void_snapshot_entry 12)" "snapshot_entry ends at the next entry"
+t_eq $'//1  2026-12-08 20:39 UTC  one\n    protocol: linux' "$(void_snapshot_entry 1)" "snapshot_entry ends at the end of the block"
+t_eq "" "$(void_snapshot_entry 2)" "snapshot_entry prints nothing for a snapshot without an entry"
 t_done

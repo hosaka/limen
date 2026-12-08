@@ -126,6 +126,8 @@ test {
     _ = @import("execute.zig");
     _ = @import("reserve.zig");
     _ = @import("list.zig");
+    _ = @import("cmdline.zig");
+    _ = @import("initramfs.zig");
     _ = @import("lock.zig");
     _ = @import("mountinfo.zig");
     _ = @import("time.zig");

@@ -2,6 +2,8 @@
 set -euo pipefail
 # shellcheck source=test/vm/tests/testlib.sh
 source "$(dirname "$0")/testlib.sh"
+# The caller's own token must neither reach the stand-in registries nor decide which cases send one.
+unset VM_IMAGE_TOKEN
 
 status=0
 msg=$(env -u FETCH_BASE_URL -u FORGEJO_URL -u VM_IMAGE_OWNER VM_OUT="$tmp/out" test/vm/fetch.sh void 2>&1) || status=$?
@@ -30,14 +32,23 @@ for f in disk.qcow2 ovmf-vars.fd id_ed25519 id_ed25519.pub known_hosts manifest;
   echo "$f" >"$tmp/srv/limen-vm-fake/$h/$f"
 done
 
-port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+free_port() {
+  python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+}
+
+wait_port() {
+  for _ in {1..50}; do
+    (: <"/dev/tcp/127.0.0.1/$1") 2>/dev/null && return
+    sleep 0.1
+  done
+}
+
+servers=()
+trap 'kill "${servers[@]}" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+port=$(free_port)
 python3 -m http.server "$port" --bind 127.0.0.1 --directory "$tmp/srv" >/dev/null 2>&1 &
-server=$!
-trap 'kill "$server" 2>/dev/null || true; rm -rf "$tmp"' EXIT
-for _ in {1..50}; do
-  (: <"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break
-  sleep 0.1
-done
+servers+=($!)
+wait_port "$port"
 
 export FETCH_BASE_URL=http://127.0.0.1:$port
 FETCH_BASE_URL=$FETCH_BASE_URL VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fetch.sh fake
@@ -67,9 +78,70 @@ t_ok "the error names the file" grep -q "disk.qcow2" <<<"$msg"
 t_fails "a failed download leaves no image" test -e "$tmp/out/partial-$h3"
 t_fails "a failed download leaves no tmp dir" test -e "$tmp/out/partial-$h3.tmp"
 
-dead=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+dead=$(free_port)
 status=0
 FETCH_BASE_URL=http://127.0.0.1:$dead VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fetch.sh partial 2>/dev/null || status=$?
 t_eq 1 "$status" "an unreachable registry exits 1"
 t_fails "an unreachable registry leaves no image" test -e "$tmp/out/partial-$h3"
+
+# A registry that wants a token
+cat >"$tmp/registry.py" <<'EOF'
+import functools, http.server, os, sys
+
+
+class Registry(http.server.SimpleHTTPRequestHandler):
+    def authorized(self):
+        if self.headers.get("Authorization") == "token " + os.environ["TOKEN"]:
+            return True
+        self.send_error(401)
+        return False
+
+    def do_GET(self):
+        if self.authorized():
+            super().do_GET()
+
+    def log_message(self, *args):
+        pass
+
+
+handler = functools.partial(Registry, directory=sys.argv[2])
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), handler).serve_forever()
+EOF
+token=token-$RANDOM$RANDOM
+rport=$(free_port)
+TOKEN=$token python3 "$tmp/registry.py" "$rport" "$tmp/srv" >/dev/null 2>&1 &
+servers+=($!)
+wait_port "$rport"
+registry=http://127.0.0.1:$rport
+
+cp -R "$tmp/fake" "$tmp/secret"
+echo f >"$tmp/secret/x"
+h5=$(VM_RECIPES=$tmp test/vm/hash.sh secret)
+mkdir -p "$tmp/srv/limen-vm-secret/$h5"
+for f in disk.qcow2 ovmf-vars.fd id_ed25519 id_ed25519.pub known_hosts manifest; do
+  echo "$f" >"$tmp/srv/limen-vm-secret/$h5/$f"
+done
+status=0
+FETCH_BASE_URL=$registry VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fetch.sh secret 2>/dev/null || status=$?
+t_eq 1 "$status" "fetch without the registry's token exits 1"
+status=0
+VM_IMAGE_TOKEN=wrong FETCH_BASE_URL=$registry VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fetch.sh secret 2>/dev/null ||
+  status=$?
+t_eq 1 "$status" "fetch with a wrong token exits 1"
+t_fails "a refused fetch leaves no image" test -e "$tmp/out/secret-$h5"
+# A stand-in curl that records its arguments
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/curl" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" >>"$tmp/curl-args"
+exec "$(command -v curl)" "\$@"
+EOF
+chmod 755 "$tmp/bin/curl"
+status=0
+PATH=$tmp/bin:$PATH VM_IMAGE_TOKEN=$token FETCH_BASE_URL=$registry VM_OUT=$tmp/out VM_RECIPES=$tmp \
+  test/vm/fetch.sh secret || status=$?
+t_eq 0 "$status" "fetch with the registry's token succeeds"
+t_ok "fetch with the registry's token yields an image" test -f "$tmp/out/secret-$h5/manifest"
+t_ok "fetch ran curl through the stand-in" test -s "$tmp/curl-args"
+t_fails "the token is not on curl's command line" grep -qF "$token" "$tmp/curl-args"
 t_done

@@ -20,13 +20,16 @@ if [ -z "${FETCH_BASE_URL:-}" ]; then
 fi
 base=$FETCH_BASE_URL/limen-vm-$image/$hash
 
-# The token goes through a config file descriptor so it never shows in the process list.
+# The token goes through a config file descriptor so it never shows in the process list. The process
+# substitution must sit in the curl command itself: bash closes it as soon as the command it belongs to ends.
 download() {
-  local auth=()
+  curl --fail --silent --show-error --location --config <(token_config) "$@"
+}
+
+token_config() {
   if [ -n "${VM_IMAGE_TOKEN:-}" ]; then
-    auth=(--config <(printf 'header = "Authorization: token %s"\n' "$VM_IMAGE_TOKEN"))
+    printf 'header = "Authorization: token %s"\n' "$VM_IMAGE_TOKEN"
   fi
-  curl --fail --silent --show-error --location "${auth[@]}" "$@"
 }
 
 tmpdir=$dir.tmp

@@ -9,6 +9,8 @@ setup, the EFI variables or the disks of the machine that runs them.
 Only one image exists so far, `void`: a Void Linux install on btrfs with an EFI system partition, Limine, two
 kernels (one installed, one in a local package repository inside the image) and a `tester` user.
 
+The commands below run from the repository root.
+
 ## Requirements
 
 - `qemu-system-x86_64` and `qemu-img`
@@ -23,8 +25,8 @@ host or in a Void container.
 
 ## Getting an image
 
-An image is named after a hash of its recipe (everything under `test/vm/void/` except `lib.sh` and the
-scenarios), so editing a scenario does not rebuild it and editing the recipe does. It lives in
+An image is named after a hash of its recipe (everything under `test/vm/void/` except `lib.sh`, the scenarios,
+dotfiles and `*~` backups), so editing a scenario does not rebuild it and editing the recipe does. It lives in
 `out/vm/void-<hash>`.
 
 Build it as root, because it uses loop devices and a chroot:
@@ -37,7 +39,9 @@ The build installs the base system, Limine and the kernels from the Void reposit
 finish the setup inside the VM, and compresses the disk. It takes several minutes. When started
 through `sudo` or `doas`, it hands the finished image and the output directories it created to the invoking user,
 so the next steps run unprivileged. A failed build keeps `out/vm/void-<hash>.tmp`, including `firstboot.log`
-if the first boot was reached.
+if the first boot was reached. The build mounts the image in a mount namespace of its own, so no mount outlives
+it, however it ends. A second build of the same recipe exits at once while the first runs; the lock file
+`out/vm/void-<hash>.lock` may stay behind.
 
 Or download an image that was published for the same recipe:
 
@@ -109,7 +113,9 @@ The image defaults to `void`.
 ## Self-test
 
 `test/vm/selftest.sh` checks the harness scripts themselves: `shellcheck`, `shfmt -i 2 -ci` and the tests in
-`test/vm/tests/`. It needs `shellcheck`, `shfmt` and `python3`, and does not start a VM.
+`test/vm/tests/`. It does not start a VM. It needs `shellcheck`, `shfmt`, `curl` and `ssh-keygen`, and `setpriv`
+when run as root: the tests that need a normal user drop to `nobody`. `python3` is optional; without it,
+`fetch_test.sh` skips the tests that need a stand-in package registry.
 
 ## Environment variables
 

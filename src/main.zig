@@ -127,6 +127,7 @@ test {
     _ = @import("reserve.zig");
     _ = @import("list.zig");
     _ = @import("lock.zig");
+    _ = @import("mountinfo.zig");
     _ = @import("log.zig");
     _ = @import("commands.zig");
     _ = @import("sync_cases_test.zig");

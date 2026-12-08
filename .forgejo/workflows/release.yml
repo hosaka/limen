@@ -42,7 +42,7 @@ jobs:
           xbps-install -Syu xbps && xbps-install -yu
           xbps-install -y git
 
-      # The whole history and the tags: changie reads the version from the notes, and the tag check needs the tags.
+      # The whole history and the tags: the existing-tag check needs the tags, and pushing a tag to a mirror needs the history.
       - name: Checkout repository
         run: |
           git clone "$FORGEJO_URL/$FORGEJO_REPOSITORY.git" .
@@ -154,9 +154,11 @@ jobs:
       - name: Publish the Codeberg release
         env:
           TOKEN: ${{ secrets.CODEBERG_RELEASE_TOKEN }}
+          MIRROR_REPOSITORY: ${{ vars.MIRROR_REPOSITORY }}
         run: .forgejo/scripts/publish-release.sh codeberg "${{ steps.next.outputs.tag }}" out/release
 
       - name: Publish the GitHub release
         env:
           TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+          MIRROR_REPOSITORY: ${{ vars.MIRROR_REPOSITORY }}
         run: .forgejo/scripts/publish-release.sh github "${{ steps.next.outputs.tag }}" out/release

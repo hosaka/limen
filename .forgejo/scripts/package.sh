@@ -9,6 +9,8 @@
 #
 # Usage: package.sh <out dir>
 set -euo pipefail
+# The archive's directory modes come from the packager's umask.
+umask 022
 
 out=${1:?usage: $0 <out dir>}
 version=$(sed -n 's/^    \.version = "\(.*\)",$/\1/p' build.zig.zon)
@@ -28,7 +30,8 @@ stage=$work/$name
 # runs on any x86_64 Linux.
 "${ZIG:-zig}" build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux --prefix "$stage"
 
-if [ -n "$(readelf -lW "$stage/bin/limen" | grep -E 'INTERP|DYNAMIC' || true)" ]; then
+headers=$(readelf -lW "$stage/bin/limen")
+if grep -qE 'INTERP|DYNAMIC' <<<"$headers"; then
   echo "bin/limen is not statically linked" >&2
   exit 1
 fi

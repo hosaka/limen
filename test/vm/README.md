@@ -118,6 +118,13 @@ The scenarios are in `test/vm/void/scenarios/`:
   rebuild drops the older entry, and the free space on `/boot`, sampled during each capture, never falls below the
   reserve; with a reserve no capture fits, `snapper create` fails, the snapshot stays without an entry, the limen log
   says why and `limine.conf` is unchanged.
+- `snapshot-boot`: with `default_entry` set to a snapshot's entry, the VM reboots into it and `/` is an overlay over
+  the snapshot's subvolume, which shows that Limine accepts limen's hash suffixes and path lines. There `limen sync`
+  refuses, the kernel hook only warns, `limen list` names the booted snapshot, and no file on the ESP changes but the
+  initramfs that dracut rebuilds.
+- `snapshot-day`: the snapper setup of the target system through a day: pre/post pairs around updates, one of them
+  installing a kernel, the hourly timeline job, and a number cleanup that deletes the older pairs. Then the menu has
+  an entry for every snapshot but the `post` ones, and the limen log has no errors.
 
 A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/void/lib.sh`, which provide the helpers
 (`vm_ok`, `vm_run`, `vm_copy_out`, `vm_reboot`, the `assert_*` functions and the Void-specific ones).

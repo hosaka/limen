@@ -7,7 +7,7 @@ const Config = @import("config.zig").Config;
 const state = @import("state.zig");
 const plan_mod = @import("plan.zig");
 const limine_conf = @import("limine_conf.zig");
-const init = @import("init.zig");
+const init_mod = @import("init.zig");
 const execute_mod = @import("execute.zig");
 const lock = @import("lock.zig");
 const log = @import("log.zig");
@@ -122,11 +122,7 @@ pub fn sync(ctx: *const Context, mode: Mode) Exit {
     const io = ctx.io;
     var read_failure: state.ReadFailure = undefined;
     const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config, &read_failure) catch |err| {
-        if (err == error.OutOfMemory) {
-            ctx.err.writeAll("limen: could not read the system state: out of memory, nothing was changed\n") catch {};
-        } else {
-            ctx.err.print("limen: could not read {s}: {s}, nothing was changed\n", .{ read_failure.path, reason(read_failure.err) }) catch {};
-        }
+        printOpenFailure(ctx, err, read_failure);
         return .failure;
     } orelse {
         if (mode == .hook) return .ok;
@@ -142,29 +138,38 @@ pub fn sync(ctx: *const Context, mode: Mode) Exit {
     };
     defer conf.dir.close(io);
 
-    const lock_display = std.fmt.allocPrint(ctx.arena, "{s}/{s}", .{ ctx.root_display, lock.path }) catch lock.path;
-    var lock_file: ?Io.File = null;
+    const lock_file = acquireLock(ctx) catch return .failure;
     defer if (lock_file) |file| file.close(io);
-    if (!ctx.dry_run) {
-        lock_file = lock.acquire(io, ctx.root, ctx.lock_timeout) catch |err| {
-            if (err == error.LockTimeout) {
-                ctx.err.print("limen: another limen run holds {s}, nothing was changed\n", .{lock_display}) catch {};
-            } else {
-                ctx.err.print("limen: could not lock {s}: {s}, nothing was changed\n", .{ lock_display, reason(err) }) catch {};
-            }
-            return .failure;
-        };
-    }
 
     var outcome: Outcome = .{};
     const exit = syncLocked(ctx, target, conf, &outcome);
-    if (!ctx.dry_run) appendLog(ctx, mode, outcome.text);
+    if (!ctx.dry_run) appendLog(ctx, if (mode == .hook) "kernel-hook" else "sync", outcome.text);
     return exit;
 }
 
-fn appendLog(ctx: *const Context, mode: Mode, outcome: []const u8) void {
+fn printOpenFailure(ctx: *const Context, err: anyerror, failure: state.ReadFailure) void {
+    if (err == error.OutOfMemory) {
+        ctx.err.writeAll("limen: could not read the system state: out of memory, nothing was changed\n") catch {};
+    } else {
+        ctx.err.print("limen: could not read {s}: {s}, nothing was changed\n", .{ failure.path, reason(failure.err) }) catch {};
+    }
+}
+
+fn acquireLock(ctx: *const Context) error{LockFailed}!?Io.File {
+    if (ctx.dry_run) return null;
+    return lock.acquire(ctx.io, ctx.root, ctx.lock_timeout) catch |err| {
+        const lock_display = std.fmt.allocPrint(ctx.arena, "{s}/{s}", .{ ctx.root_display, lock.path }) catch lock.path;
+        if (err == error.LockTimeout) {
+            ctx.err.print("limen: another limen run holds {s}, nothing was changed\n", .{lock_display}) catch {};
+        } else {
+            ctx.err.print("limen: could not lock {s}: {s}, nothing was changed\n", .{ lock_display, reason(err) }) catch {};
+        }
+        return error.LockFailed;
+    };
+}
+
+fn appendLog(ctx: *const Context, command: []const u8, outcome: []const u8) void {
     var line: Io.Writer.Allocating = .init(ctx.arena);
-    const command = if (mode == .hook) "kernel-hook" else "sync";
     const now = Io.Clock.real.now(ctx.io).toSeconds();
     log.formatLine(&line.writer, now, command, outcome) catch return;
     log.append(ctx.io, ctx.root, line.written()) catch |err| {
@@ -172,11 +177,88 @@ fn appendLog(ctx: *const Context, mode: Mode, outcome: []const u8) void {
     };
 }
 
+pub fn init(ctx: *const Context, cmdline_arg: ?[]const u8) Exit {
+    const io = ctx.io;
+    var read_failure: state.ReadFailure = undefined;
+    const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config, &read_failure) catch |err| {
+        printOpenFailure(ctx, err, read_failure);
+        return .failure;
+    } orelse {
+        const esp_display = state.displayPath(ctx.arena, ctx.root_display, ctx.config.esp) catch ctx.config.esp;
+        ctx.err.print("limen: the ESP {s} does not exist\n", .{esp_display}) catch {};
+        return .failure;
+    };
+    defer target.esp.close(io);
+    const conf = target.conf orelse {
+        printConfLookupFailure(ctx, target);
+        return .failure;
+    };
+    defer conf.dir.close(io);
+
+    const lock_file = acquireLock(ctx) catch return .failure;
+    defer if (lock_file) |file| file.close(io);
+
+    var outcome: Outcome = .{};
+    const exit = initLocked(ctx, conf, cmdline_arg, &outcome);
+    if (!ctx.dry_run) appendLog(ctx, "init", outcome.text);
+    return exit;
+}
+
+fn initLocked(ctx: *const Context, conf: state.Conf, cmdline_arg: ?[]const u8, outcome: *Outcome) Exit {
+    const macro_name = ctx.config.cmdline_macro;
+    var read_failure: state.ReadFailure = undefined;
+    const text = state.readConfText(ctx.io, ctx.arena, conf, &read_failure) catch |err| {
+        if (err == error.OutOfMemory) return outcome.fail(ctx, "could not read the system state: out of memory, nothing was changed", .{});
+        return outcome.fail(ctx, "could not read {s}: {s}, nothing was changed", .{ read_failure.path, reason(read_failure.err) });
+    };
+    const prepared = init_mod.prepare(ctx.arena, text, macro_name, cmdline_arg orelse ctx.running_cmdline) catch
+        return outcome.fail(ctx, "planning failed: out of memory, nothing was changed", .{});
+    const change = switch (prepared) {
+        .ready => {
+            ctx.out.print("limen: {s} is already set up, nothing was changed\n", .{conf.display}) catch {};
+            outcome.text = "already set up";
+            return .ok;
+        },
+        .needs_cmdline => return outcome.fail(ctx, "the ${{{s}}}= line is missing and the kernel command line is unknown; pass it with --cmdline, nothing was changed", .{macro_name}),
+        .problem => |problem| return outcome.fail(ctx, "{s}, nothing was changed", .{describeProblem(ctx, problem, conf.display)}),
+        .change => |change| change,
+    };
+
+    if (change.added_block and init_mod.hasDefaultEntry(text)) {
+        ctx.err.print("limen: warning: {s} sets default_entry; the new first entry can change which entry it selects\n", .{conf.display}) catch {};
+    }
+    if (ctx.dry_run) {
+        ctx.out.print("limen: {s} would change to:\n{s}", .{ conf.display, change.new_text }) catch {};
+        return .ok;
+    }
+
+    const written: plan_mod.Plan = .{ .efi_updates = &.{}, .current_conf = text, .new_conf = change.new_text, .kernels = &.{}, .skipped = &.{} };
+    var failure: execute_mod.Failure = undefined;
+    execute_mod.execute(ctx.io, ctx.arena, conf, written, &failure) catch {
+        if (failure.conf_replaced) {
+            return outcome.fail(ctx, "could not sync {s} after replacing it: {s}", .{ conf.display, reason(failure.err) });
+        }
+        return outcome.fail(ctx, "could not write {s}: {s}, {s} is unchanged", .{ failure.path, reason(failure.err), conf.display });
+    };
+
+    const what = if (change.added_macro and change.added_block)
+        std.fmt.allocPrint(ctx.arena, "the ${{{s}}}= line and the limen kernels block", .{macro_name})
+    else if (change.added_block)
+        ctx.arena.dupe(u8, "the limen kernels block")
+    else
+        std.fmt.allocPrint(ctx.arena, "the ${{{s}}}= line", .{macro_name});
+    const added = what catch "the missing lines";
+    ctx.out.print("limen: added {s} to {s}, previous version in {s}.old\n", .{ added, conf.display, conf.name }) catch {};
+    ctx.out.writeAll("limen: next, run 'limen sync --dry-run' to see the entries, then 'limen sync'\n") catch {};
+    outcome.text = std.fmt.allocPrint(ctx.arena, "added {s}", .{added}) catch "";
+    return .ok;
+}
+
 fn printInitHint(ctx: *const Context, conf_text: []const u8) void {
     const macro_name = ctx.config.cmdline_macro;
     const has_macro = limine_conf.countMacroLines(conf_text, macro_name) > 0;
     const value: ?[]const u8 = if (has_macro) null else ctx.running_cmdline orelse "<kernel command line>";
-    const lines = init.setupLines(ctx.arena, macro_name, value, true) catch return;
+    const lines = init_mod.setupLines(ctx.arena, macro_name, value, true) catch return;
     ctx.err.print("Run 'limen init' to add it, or add these lines before the first entry:\n{s}", .{lines}) catch {};
 }
 
@@ -539,4 +621,165 @@ test "a root without run/ fails clearly" {
     const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), null);
     try testing.expectEqual(Exit.failure, result.exit);
     try testing.expectEqualStrings("limen: could not lock /run/limen.lock: no such file or directory, nothing was changed\n", result.err);
+}
+
+fn runInit(arena: Allocator, root: Dir, dry_run: bool, cmdline_arg: ?[]const u8, running_cmdline: ?[]const u8) !Captured {
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = root,
+        .root_display = "",
+        .config = .{},
+        .dry_run = dry_run,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+        .lock_timeout = .fromSeconds(1),
+        .running_cmdline = running_cmdline,
+    };
+    return .{ .exit = init(&ctx, cmdline_arg), .out = out.written(), .err = err.written() };
+}
+
+const bare_conf = "timeout: 3\n\n/Windows\n    protocol: efi\n";
+
+fn populateBare(dir: Dir) !void {
+    try populate(dir, true, true);
+    try writeFile(dir, conf_path, bare_conf);
+}
+
+test "init adds the macro and the block" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populateBare(tmp.dir);
+
+    const result = try runInit(arena, tmp.dir, false, null, "root=UUID=x rw");
+    try testing.expectEqual(Exit.ok, result.exit);
+    var buf: [1024]u8 = undefined;
+    try testing.expectEqualStrings(
+        "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n    protocol: efi\n",
+        try tmp.dir.readFile(testing.io, conf_path, &buf),
+    );
+    try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, conf_path ++ ".old", &buf));
+    try testing.expectEqualStrings(
+        "limen: added the ${CMDLINE}= line and the limen kernels block to /boot/EFI/limine/limine.conf, previous version in limine.conf.old\n" ++
+            "limen: next, run 'limen sync --dry-run' to see the entries, then 'limen sync'\n",
+        result.out,
+    );
+    const logged = try tmp.dir.readFile(testing.io, "var/log/limen.log", &buf);
+    try testing.expect(std.mem.endsWith(u8, logged, "init: added the ${CMDLINE}= line and the limen kernels block\n"));
+}
+
+test "--cmdline wins over the running command line" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populateBare(tmp.dir);
+
+    const result = try runInit(arena, tmp.dir, false, "root=UUID=y ro", "root=UUID=x rw");
+    try testing.expectEqual(Exit.ok, result.exit);
+    var buf: [1024]u8 = undefined;
+    try testing.expect(std.mem.find(u8, try tmp.dir.readFile(testing.io, conf_path, &buf), "\n${CMDLINE}=root=UUID=y ro\n") != null);
+}
+
+test "init, then sync fills the block" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populateBare(tmp.dir);
+
+    try testing.expectEqual(Exit.ok, (try runInit(arena, tmp.dir, false, null, "root=UUID=x rw")).exit);
+    const synced = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), null);
+    try testing.expectEqual(Exit.ok, synced.exit);
+    var buf: [2048]u8 = undefined;
+    try testing.expect(std.mem.find(u8, try tmp.dir.readFile(testing.io, conf_path, &buf), "    path: boot():/vmlinuz-6.18.67_1\n") != null);
+}
+
+test "init on a set-up file" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+
+    const result = try runInit(arena, tmp.dir, false, null, null);
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings("limen: /boot/EFI/limine/limine.conf is already set up, nothing was changed\n", result.out);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, conf_path ++ ".old", .{}));
+}
+
+test "init dry run" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populateBare(tmp.dir);
+
+    const result = try runInit(arena, tmp.dir, true, null, "root=UUID=x rw");
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expect(std.mem.startsWith(u8, result.out, "limen: /boot/EFI/limine/limine.conf would change to:\n"));
+    var buf: [1024]u8 = undefined;
+    try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, conf_path, &buf));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, conf_path ++ ".old", .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, lock.path, .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, log.path, .{}));
+}
+
+test "init without a command line" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populateBare(tmp.dir);
+
+    const result = try runInit(arena, tmp.dir, false, null, null);
+    try testing.expectEqual(Exit.failure, result.exit);
+    try testing.expectEqualStrings(
+        "limen: the ${CMDLINE}= line is missing and the kernel command line is unknown; pass it with --cmdline, nothing was changed\n",
+        result.err,
+    );
+    var buf: [1024]u8 = undefined;
+    try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, conf_path, &buf));
+}
+
+test "init warns about default_entry" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+    try writeFile(tmp.dir, conf_path, "timeout: 3\ndefault_entry: 2\n\n/Windows\n");
+
+    const result = try runInit(arena, tmp.dir, false, null, "root=UUID=x rw");
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings(
+        "limen: warning: /boot/EFI/limine/limine.conf sets default_entry; the new first entry can change which entry it selects\n",
+        result.err,
+    );
+}
+
+test "init without limine.conf" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+    try tmp.dir.deleteFile(testing.io, conf_path);
+
+    const result = try runInit(arena, tmp.dir, false, null, "root=UUID=x rw");
+    try testing.expectEqual(Exit.failure, result.exit);
+    try testing.expect(std.mem.startsWith(u8, result.err, "limen: no limine.conf found in /boot"));
 }

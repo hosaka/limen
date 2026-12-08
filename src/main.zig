@@ -64,7 +64,11 @@ pub fn main(init: std.process.Init) !void {
                 },
             };
             const command = invocation.command;
-            const command_name = if (command == .sync) "sync" else "kernel-hook";
+            const command_name = switch (command) {
+                .sync => "sync",
+                .init => "init",
+                else => "kernel-hook",
+            };
             if (command != .list and !options.dry_run and std.os.linux.geteuid() != 0) {
                 try stderr.print("limen: {s} changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", .{command_name});
                 break :blk 1;
@@ -83,6 +87,7 @@ pub fn main(init: std.process.Init) !void {
             };
             break :blk @backingInt(switch (command) {
                 .list => commands.list(&ctx),
+                .init => commands.init(&ctx, options.cmdline),
                 .sync => commands.sync(&ctx, .interactive),
                 .kernel_hook => commands.sync(&ctx, .hook),
             });

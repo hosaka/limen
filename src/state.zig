@@ -148,11 +148,14 @@ fn readEfiBinaries(io: Io, arena: Allocator, root: Dir, root_display: []const u8
     return binaries.items;
 }
 
+pub fn readConfText(io: Io, arena: Allocator, conf: Conf, failure: *ReadFailure) ![]const u8 {
+    return conf.dir.readFileAlloc(io, conf.name, arena, conf_limit) catch |err|
+        noteFailure(failure, arena, &.{conf.display}, err);
+}
+
 pub fn readSyncInput(io: Io, arena: Allocator, target: Target, conf: Conf, config: Config, failure: *ReadFailure) !plan.SyncInput {
-    const conf_text = conf.dir.readFileAlloc(io, conf.name, arena, conf_limit) catch |err|
-        return noteFailure(failure, arena, &.{conf.display}, err);
     return .{
-        .conf_text = conf_text,
+        .conf_text = try readConfText(io, arena, conf, failure),
         .macro_name = config.cmdline_macro,
         .title = try readTitle(io, arena, target.root, target.root_display, config, failure),
         .discovery = try layout.discover(arena, try readLayoutInput(io, arena, target, failure)),

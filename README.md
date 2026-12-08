@@ -65,6 +65,7 @@ limen [options] <command>
 | -------------------------- | -------------------------------------------------------------------- |
 | `sync`                     | Rebuild limine.conf: update the EFI binary and render the kernels block. |
 | `list`                     | Show the ESP, limine.conf and the installed kernels.                 |
+| `init`                     | Add the kernels block and the command line macro to limine.conf.     |
 | `kernel-hook [<argument>...]` | Entry point for kernel hook scripts; not meant to be typed.       |
 
 | Option                | Purpose                                                                 |
@@ -72,6 +73,7 @@ limen [options] <command>
 | `-n`, `--dry-run`     | Print the planned file actions and the new limine.conf; change nothing. |
 | `-c`, `--config FILE` | Config file (default `/etc/limen.conf`; a missing default file means defaults). |
 | `-r`, `--root DIR`    | Operate on the system mounted at DIR (default `/`).                     |
+| `--cmdline VALUE`     | The value of the command line macro; only for `init`.                   |
 | `-v`, `--verbose`     | Explain decisions.                                                      |
 | `-h`, `--help`        | Show the help.                                                          |
 | `-V`, `--version`     | Show the version.                                                       |
@@ -84,7 +86,28 @@ undo a change, copy it back, for example `sudo cp /boot/EFI/limine/limine.conf.o
 
 ## Setting up limine.conf
 
-limen owns one block of limine.conf and copies the rest through byte for byte. It needs:
+limen owns one block of limine.conf and copies the rest through byte for byte. To add the block to an
+existing limine.conf, run
+
+```sh
+sudo limen init
+```
+
+`init` adds two things right before the first menu entry, or at the end of the file when there is none:
+
+- the command line macro, `${CMDLINE}=...`, set to the running kernel's command line (without the
+  `BOOT_IMAGE=` and `initrd=` parameters other bootloaders add), or to the value given with `--cmdline`;
+- the two marker lines, `# BEGIN limen kernels` and `# END limen kernels`, which delimit the block limen owns.
+
+It adds only what is missing, keeps the previous file as `limine.conf.old`, and does nothing when the file is
+already set up. Under `--root`, the running kernel's command line is not the target's, so pass `--cmdline`.
+Then run `limen sync --dry-run` to see the entries, and `sudo limen sync` to write them.
+
+Existing entries stay as they are. limen's entry comes first in the menu, so once the block is filled it is
+the default; delete the old entries for this system once limen's boot. If limine.conf sets `default_entry`,
+`init` warns, because the new first entry can change which entry it selects.
+
+To do it by hand instead, limine.conf needs:
 
 - the line `# BEGIN limen kernels` and the line `# END limen kernels`, each exactly once, which delimit the
   block limen owns;
@@ -106,8 +129,7 @@ ${CMDLINE}=root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rw loglevel=4
     path: uuid(d0727da1-f3df-460e-9088-1b7c5703aa49):/EFI/Microsoft/Boot/bootmgfw.efi
 ```
 
-Run `limen sync --dry-run` to see the result before the first real run. With two kernels installed, the block
-becomes:
+With two kernels installed, `limen sync` turns the block into:
 
 ```
 # BEGIN limen kernels

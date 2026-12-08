@@ -394,6 +394,11 @@ The macro line must exist exactly once (limine expands an undefined macro to an 
 without `root=`). Its value is the base command line for kernel entries (used by reference, `${CMDLINE}`)
 and for snapshot entries (expanded and rewritten, see [section 8.6](#86-snapshot-command-line)).
 
+When neither kernels marker is present, `sync` and `kernel-hook` fail with a message that names `limen init`
+and shows the lines it would add. `limen init [--cmdline VALUE]` adds the macro line (if missing) and the
+two kernels markers right before the first menu entry, or at the end of the file, and leaves the rest
+byte for byte; see the [limen init design](superpowers/specs/2026-12-08-limen-init-design.md).
+
 The blocks hold only entries, with no header comment: the marker lines already say who owns them.
 Indentation inside entries is 4 spaces. Line endings are LF.
 
@@ -743,6 +748,9 @@ Commands:
                        max_entries and the space reserve, delete unreferenced store files.
   list                 Show kernels, snapshots with and without entries, store size, ESP free space
                        and reserve, and whether a snapshot is booted.
+  init                 Add the kernels block and the command line macro to limine.conf.
+                       --cmdline <value> sets the macro's value (default: the running kernel's
+                       command line).
   capture <N>...       Store the kernel and initramfs for snapper snapshot N and add its entry.
                        --force re-captures a snapshot that already has a record.
   eliminate <N>...     Remove the entry and record of snapshot N; the snapshot itself is kept.

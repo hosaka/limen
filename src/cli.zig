@@ -1,13 +1,14 @@
 const std = @import("std");
 const testing = std.testing;
 
-pub const Command = enum { sync, list, kernel_hook };
+pub const Command = enum { sync, list, init, kernel_hook };
 
 pub const Options = struct {
     dry_run: bool = false,
     verbose: bool = false,
     config_path: ?[]const u8 = null,
     root: []const u8 = "/",
+    cmdline: ?[]const u8 = null,
 };
 
 pub const Invocation = struct { command: Command, options: Options };
@@ -28,6 +29,9 @@ pub const help_text =
     \\  sync                 Rebuild limine.conf from the current state: update the EFI
     \\                       binary and render the kernels block.
     \\  list                 Show the ESP, limine.conf and the installed kernels.
+    \\  init                 Add the kernels block and the command line macro to
+    \\                       limine.conf. --cmdline <value> sets the macro's value
+    \\                       (default: the running kernel's command line).
     \\
     \\Integration entry points (called by hook scripts, not meant to be typed):
     \\  kernel-hook [<argument>...]
@@ -44,11 +48,12 @@ pub const help_text =
     \\
 ;
 
-const ValueOption = enum { config, root };
+const ValueOption = enum { config, root, cmdline };
 
-const value_options = [_]struct { short: []const u8, long: []const u8, option: ValueOption }{
+const value_options = [_]struct { short: ?[]const u8, long: []const u8, option: ValueOption }{
     .{ .short = "-c", .long = "--config", .option = .config },
     .{ .short = "-r", .long = "--root", .option = .root },
+    .{ .short = null, .long = "--cmdline", .option = .cmdline },
 };
 
 pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocator.Error!Parsed {
@@ -72,7 +77,7 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
 
         for (value_options) |spec| {
             var value: []const u8 = undefined;
-            if (std.mem.eql(u8, arg, spec.short) or std.mem.eql(u8, arg, spec.long)) {
+            if (spec.short != null and std.mem.eql(u8, arg, spec.short.?) or std.mem.eql(u8, arg, spec.long)) {
                 if (i + 1 >= args.len) return usageError(arena, "option '{s}' needs a value", .{arg});
                 i += 1;
                 value = args[i];
@@ -83,6 +88,7 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
             switch (spec.option) {
                 .config => options.config_path = value,
                 .root => options.root = value,
+                .cmdline => options.cmdline = value,
             }
             continue :next_arg;
         }
@@ -94,6 +100,8 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
             .sync
         else if (std.mem.eql(u8, arg, "list"))
             .list
+        else if (std.mem.eql(u8, arg, "init"))
+            .init
         else if (std.mem.eql(u8, arg, "kernel-hook"))
             .kernel_hook
         else
@@ -101,10 +109,9 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
         if (command == .kernel_hook) break;
     }
 
-    return .{ .run = .{
-        .command = command orelse return .{ .usage_error = "missing command" },
-        .options = options,
-    } };
+    const chosen = command orelse return .{ .usage_error = "missing command" };
+    if (options.cmdline != null and chosen != .init) return .{ .usage_error = "'--cmdline' only applies to init" };
+    return .{ .run = .{ .command = chosen, .options = options } };
 }
 
 fn usageError(arena: std.mem.Allocator, comptime fmt: []const u8, args: anytype) std.mem.Allocator.Error!Parsed {
@@ -156,6 +163,19 @@ test "usage errors" {
         .{ .args = &.{ "sync", "--bogus" }, .message = "unknown option '--bogus'" },
         .{ .args = &.{ "sync", "-c" }, .message = "option '-c' needs a value" },
         .{ .args = &.{ "sync", "extra" }, .message = "'sync' takes no arguments" },
+        .{ .args = &.{ "sync", "--cmdline", "x" }, .message = "'--cmdline' only applies to init" },
+        .{ .args = &.{ "init", "extra" }, .message = "'init' takes no arguments" },
     };
     for (cases) |c| try testing.expectEqualStrings(c.message, (try parse(arena, c.args)).usage_error);
+}
+
+test "init takes --cmdline anywhere on the line" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const spaced = try parse(arena, &.{ "init", "--cmdline", "root=x rw" });
+    try testing.expectEqual(Command.init, spaced.run.command);
+    try testing.expectEqualStrings("root=x rw", spaced.run.options.cmdline.?);
+    const inline_value = try parse(arena, &.{ "--cmdline=y", "init" });
+    try testing.expectEqualStrings("y", inline_value.run.options.cmdline.?);
 }

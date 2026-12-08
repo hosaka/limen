@@ -1,6 +1,10 @@
 const std = @import("std");
 const build_options = @import("build_options");
 const cli = @import("cli.zig");
+const config = @import("config.zig");
+const reason = @import("reason.zig").reason;
+
+const config_limit = 64 * 1024;
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
@@ -28,6 +32,43 @@ pub fn main(init: std.process.Init) !void {
             break :blk 2;
         },
         .run => |invocation| blk: {
+            const options = invocation.options;
+            const cwd = std.Io.Dir.cwd();
+
+            const resolved_root = cwd.realPathFileAlloc(io, options.root, arena) catch |err| {
+                try stderr.print("limen: cannot use root {s}: {s}\n", .{ options.root, reason(err) });
+                break :blk 2;
+            };
+            var root_dir = cwd.openDir(io, resolved_root, .{}) catch |err| {
+                try stderr.print("limen: cannot use root {s}: {s}\n", .{ options.root, reason(err) });
+                break :blk 2;
+            };
+            defer root_dir.close(io);
+            const root_display: []const u8 = if (std.mem.eql(u8, resolved_root, "/")) "" else resolved_root;
+
+            const config_path = options.config_path orelse "etc/limen.conf";
+            const config_display = options.config_path orelse
+                try std.fmt.allocPrint(arena, "{s}/etc/limen.conf", .{root_display});
+            const config_dir = if (options.config_path == null) root_dir else cwd;
+            const config_text = config_dir.readFileAlloc(io, config_path, arena, .limited(config_limit)) catch |err| switch (err) {
+                error.FileNotFound => if (options.config_path == null) "" else {
+                    try stderr.print("limen: cannot read {s}: {s}\n", .{ config_path, reason(err) });
+                    break :blk 2;
+                },
+                else => {
+                    try stderr.print("limen: cannot read {s}: {s}\n", .{ config_path, reason(err) });
+                    break :blk 2;
+                },
+            };
+            const loaded = switch (try config.parse(arena, config_text)) {
+                .ok => |c| c,
+                .invalid => |invalid| {
+                    try stderr.print("limen: {s}:{d}: {s}\n", .{ config_display, invalid.line, invalid.message });
+                    break :blk 2;
+                },
+            };
+            _ = loaded;
+
             try stderr.print("limen: {s} is not implemented yet\n", .{@tagName(invocation.command)});
             break :blk 1;
         },
@@ -44,4 +85,6 @@ test "build options carry the version" {
 
 test {
     _ = @import("cli.zig");
+    _ = @import("config.zig");
+    _ = @import("reason.zig");
 }

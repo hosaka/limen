@@ -1,0 +1,233 @@
+const std = @import("std");
+const build_options = @import("build_options");
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
+
+pub const SnapshotsMode = enum { auto, off };
+pub const SkipTypes = struct { single: bool = false, pre: bool = false, post: bool = false };
+pub const Reserve = union(enum) { auto, mib: u32 };
+
+pub const Config = struct {
+    esp: []const u8 = "/boot",
+    limine_conf: ?[]const u8 = null,
+    title: ?[]const u8 = null,
+    cmdline_macro: []const u8 = "CMDLINE",
+    update_efi: bool = true,
+    snapshots: SnapshotsMode = .auto,
+    snapshots_dir: []const u8 = "/.snapshots",
+    snapper_subvolume: []const u8 = "/",
+    skip_types: SkipTypes = .{},
+    max_entries: u32 = 10,
+    reserve: Reserve = .auto,
+    snapshot_cmdline_append: []const u8 = "",
+};
+
+pub const Invalid = struct { line: usize, message: []const u8 };
+pub const Result = union(enum) { ok: Config, invalid: Invalid };
+
+const Key = std.meta.FieldEnum(Config);
+
+pub fn parse(arena: Allocator, text: []const u8) Allocator.Error!Result {
+    var config: Config = .{};
+    var seen: std.EnumSet(Key) = .{};
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var line_number: usize = 0;
+    while (lines.next()) |raw_line| {
+        line_number += 1;
+        const line = std.mem.trim(u8, raw_line, " \t\r");
+        if (line.len == 0 or line[0] == '#') continue;
+
+        const failure = try applyLine(arena, &config, &seen, line);
+        if (failure) |message| return .{ .invalid = .{ .line = line_number, .message = message } };
+    }
+    return .{ .ok = config };
+}
+
+fn applyLine(arena: Allocator, config: *Config, seen: *std.EnumSet(Key), line: []const u8) Allocator.Error!?[]const u8 {
+    const eq = std.mem.indexOfScalar(u8, line, '=') orelse return "expected 'key = value'";
+    const key_text = std.mem.trim(u8, line[0..eq], " \t");
+    const value = std.mem.trim(u8, line[eq + 1 ..], " \t");
+
+    const key = std.meta.stringToEnum(Key, key_text) orelse
+        return try std.fmt.allocPrint(arena, "unknown key '{s}'", .{key_text});
+    if (seen.contains(key)) return try std.fmt.allocPrint(arena, "'{s}' is set twice", .{key_text});
+    seen.insert(key);
+
+    const expected: ?[]const u8 = switch (key) {
+        .esp, .snapshots_dir, .snapper_subvolume => blk: {
+            if (!std.mem.startsWith(u8, value, "/")) break :blk "an absolute path";
+            switch (key) {
+                .esp => config.esp = value,
+                .snapshots_dir => config.snapshots_dir = value,
+                else => config.snapper_subvolume = value,
+            }
+            break :blk null;
+        },
+        .limine_conf => blk: {
+            if (std.mem.startsWith(u8, value, "/")) break :blk "a path relative to esp";
+            config.limine_conf = if (value.len == 0) null else value;
+            break :blk null;
+        },
+        .title => blk: {
+            config.title = if (value.len == 0) null else value;
+            break :blk null;
+        },
+        .cmdline_macro => blk: {
+            if (value.len == 0) break :blk "letters, digits and _";
+            for (value) |c| {
+                if (!std.ascii.isAlphanumeric(c) and c != '_') break :blk "letters, digits and _";
+            }
+            config.cmdline_macro = value;
+            break :blk null;
+        },
+        .update_efi => blk: {
+            config.update_efi = if (std.mem.eql(u8, value, "yes"))
+                true
+            else if (std.mem.eql(u8, value, "no"))
+                false
+            else
+                break :blk "yes or no";
+            break :blk null;
+        },
+        .snapshots => blk: {
+            config.snapshots = std.meta.stringToEnum(SnapshotsMode, value) orelse break :blk "auto or off";
+            break :blk null;
+        },
+        .skip_types => blk: {
+            var skip: SkipTypes = .{};
+            var words = std.mem.tokenizeAny(u8, value, ", \t");
+            while (words.next()) |word| {
+                if (std.mem.eql(u8, word, "single")) {
+                    skip.single = true;
+                } else if (std.mem.eql(u8, word, "pre")) {
+                    skip.pre = true;
+                } else if (std.mem.eql(u8, word, "post")) {
+                    skip.post = true;
+                } else break :blk "single, pre or post";
+            }
+            config.skip_types = skip;
+            break :blk null;
+        },
+        .max_entries => blk: {
+            config.max_entries = parseNumber(value) orelse break :blk "a number";
+            break :blk null;
+        },
+        .reserve => blk: {
+            config.reserve = if (std.mem.eql(u8, value, "auto"))
+                .auto
+            else
+                .{ .mib = parseNumber(value) orelse break :blk "auto or a number of MiB" };
+            break :blk null;
+        },
+        .snapshot_cmdline_append => blk: {
+            config.snapshot_cmdline_append = value;
+            break :blk null;
+        },
+    };
+    const wording = expected orelse return null;
+    return try std.fmt.allocPrint(arena, "invalid value '{s}' for '{s}', expected {s}", .{ value, key_text, wording });
+}
+
+fn parseNumber(value: []const u8) ?u32 {
+    if (value.len == 0) return null;
+    for (value) |c| {
+        if (!std.ascii.isDigit(c)) return null;
+    }
+    return std.fmt.parseInt(u32, value, 10) catch null;
+}
+
+test "empty text gives the defaults" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualDeep(Config{}, (try parse(arena, "")).ok);
+}
+
+test "values" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const c = (try parse(arena,
+        \\esp = /efi
+        \\max_entries = 0
+        \\reserve = 512
+        \\skip_types = pre, post
+        \\update_efi = no
+        \\cmdline_macro = MY_CMDLINE
+        \\
+    )).ok;
+    try testing.expectEqualStrings("/efi", c.esp);
+    try testing.expectEqual(@as(u32, 0), c.max_entries);
+    try testing.expectEqual(Reserve{ .mib = 512 }, c.reserve);
+    try testing.expectEqual(SkipTypes{ .pre = true, .post = true }, c.skip_types);
+    try testing.expect(!c.update_efi);
+    try testing.expectEqualStrings("MY_CMDLINE", c.cmdline_macro);
+}
+
+test "comments, blank lines and surrounding whitespace" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("My Linux", (try parse(arena, "  # c\n\n  title =   My Linux  \n")).ok.title.?);
+}
+
+test "empty optional values mean unset" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const c = (try parse(arena, "limine_conf =\ntitle =\n")).ok;
+    try testing.expect(c.limine_conf == null and c.title == null);
+}
+
+test "invalid lines name the line and the problem" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cases = [_]struct { text: []const u8, line: usize, message: []const u8 }{
+        .{ .text = "colour = blue", .line = 1, .message = "unknown key 'colour'" },
+        .{ .text = "esp = /a\nesp = /b", .line = 2, .message = "'esp' is set twice" },
+        .{ .text = "max_entries", .line = 1, .message = "expected 'key = value'" },
+        .{ .text = "update_efi = maybe", .line = 1, .message = "invalid value 'maybe' for 'update_efi', expected yes or no" },
+        .{ .text = "esp = boot", .line = 1, .message = "invalid value 'boot' for 'esp', expected an absolute path" },
+        .{ .text = "skip_types = snapshot", .line = 1, .message = "invalid value 'snapshot' for 'skip_types', expected single, pre or post" },
+        .{ .text = "max_entries = -1", .line = 1, .message = "invalid value '-1' for 'max_entries', expected a number" },
+        .{ .text = "reserve = lots", .line = 1, .message = "invalid value 'lots' for 'reserve', expected auto or a number of MiB" },
+        .{ .text = "cmdline_macro =", .line = 1, .message = "invalid value '' for 'cmdline_macro', expected letters, digits and _" },
+        .{ .text = "limine_conf = /x", .line = 1, .message = "invalid value '/x' for 'limine_conf', expected a path relative to esp" },
+    };
+    for (cases) |c| {
+        const invalid = (try parse(arena, c.text)).invalid;
+        try testing.expectEqual(c.line, invalid.line);
+        try testing.expectEqualStrings(c.message, invalid.message);
+    }
+}
+
+test "dist/limen.conf with every key line uncommented parses to the defaults" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var dist = try std.Io.Dir.cwd().openDir(testing.io, build_options.dist_dir, .{});
+    defer dist.close(testing.io);
+    const text = try dist.readFileAlloc(testing.io, "limen.conf", arena, .limited(64 * 1024));
+
+    var uncommented: std.ArrayList(u8) = .empty;
+    var key_lines = std.EnumArray(Key, usize).initFill(0);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "# ")) continue;
+        const rest = line[2..];
+        inline for (comptime std.meta.fieldNames(Config)) |name| {
+            const after = rest[@min(name.len, rest.len)..];
+            if (std.mem.startsWith(u8, rest, name) and std.mem.startsWith(u8, after, " =")) {
+                key_lines.getPtr(@field(Key, name)).* += 1;
+                try uncommented.appendSlice(arena, rest);
+                try uncommented.append(arena, '\n');
+            }
+        }
+    }
+    var counts = key_lines.iterator();
+    while (counts.next()) |entry| try testing.expectEqual(@as(usize, 1), entry.value.*);
+
+    try testing.expectEqualDeep(Config{}, (try parse(arena, uncommented.items)).ok);
+}

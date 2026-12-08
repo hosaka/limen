@@ -111,7 +111,6 @@ fn usageError(arena: std.mem.Allocator, comptime fmt: []const u8, args: anytype)
     return .{ .usage_error = try std.fmt.allocPrint(arena, fmt, args) };
 }
 
-
 test "options before and after the command" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

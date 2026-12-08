@@ -7,6 +7,7 @@ pub fn build(b: *std.Build) void {
 
     const options = b.addOptions();
     options.addOption([]const u8, "version", zon.version);
+    options.addOptionPathDirectory("dist_dir", b.path("dist"));
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),

@@ -39,10 +39,6 @@ cache=$work/cache
 local_repo=$mnt/opt/limen-test/repo
 ovmf=${OVMF_DIR:-/usr/share/edk2/x64}
 mirror=${XBPS_MIRROR_URL:-https://repo-default.voidlinux.org}
-case $mirror in
-  *://*) ;;
-  *) mirror=https://$mirror ;;
-esac
 btrfs_options=rw,noatime,compress=zstd:3,space_cache=v2
 
 if [ -f "$image/manifest" ]; then

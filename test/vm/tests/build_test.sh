@@ -16,11 +16,11 @@ STUB
 chmod 755 "$stub"
 
 status=0
-VM_SUDO=$stub VM_OUT=$out OVMF_DIR=/ovmf XBPS_MIRROR_URL=mirror.example/void \
+VM_SUDO=$stub VM_OUT=$out OVMF_DIR=/ovmf XBPS_MIRROR_URL=https://mirror.example/void \
   run_unprivileged test/vm/void/build.sh --some-arg "two words" >/dev/null 2>&1 || status=$?
 t_eq 0 "$status" "build.sh as a normal user exits 0 through VM_SUDO"
 recipe=$(cd test/vm/void && pwd)
-expected=$(printf '%s\n' env XBPS_MIRROR_URL=mirror.example/void "VM_OUT=$out" OVMF_DIR=/ovmf LIMEN_BUILD_ELEVATED=1 \
+expected=$(printf '%s\n' env XBPS_MIRROR_URL=https://mirror.example/void "VM_OUT=$out" OVMF_DIR=/ovmf LIMEN_BUILD_ELEVATED=1 \
   /bin/bash "$recipe/build.sh" --some-arg "two words")
 t_eq "$expected" "$(cat "$calls" 2>/dev/null || true)" "build.sh hands its settings and arguments to the privilege tool"
 t_fails "build.sh as a normal user creates nothing" test -e "$out"

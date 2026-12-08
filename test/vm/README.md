@@ -130,7 +130,7 @@ when run as root: the tests that need a normal user drop to `nobody`. `python3` 
 | --- | --- | --- |
 | `VM_OUT` | all scripts | `<repo>/out/vm` |
 | `OVMF_DIR` | `run.sh`, `shell.sh`, `build.sh` | `/usr/share/edk2/x64` |
-| `ZIG` | `run.sh`, `just test`, `just build` | `zig` |
+| `ZIG` | `run.sh`, `just test`, `just build`, the `zig fmt` hook of `just lint` | `zig` |
 | `XBPS_MIRROR_URL` | `build.sh` | `https://repo-default.voidlinux.org`; a repository URL with its scheme, used as given. The repository is `<mirror>/current` |
 | `VM_SUDO` | `build.sh` | `sudo` if installed, else `doas`; the command that gives `build.sh` root |
 | `QEMU_DISPLAY` | `shell.sh` | `gtk` |

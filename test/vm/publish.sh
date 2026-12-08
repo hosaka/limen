@@ -11,7 +11,7 @@ fi
 [ -n "${VM_IMAGE_TOKEN:-}" ] || fail "VM_IMAGE_TOKEN is not set" || exit 1
 
 dir=$(vm_image_dir "$image")
-vm_image_ready "$dir" || fail "$dir is not a built image; run vm-image first" || exit 1
+vm_image_ready "$dir" || fail "$dir is not a built image; run just vm build first" || exit 1
 hash=${dir##*-}
 base=$FORGEJO_URL/api/packages/$VM_IMAGE_OWNER/generic/limen-vm-$image/$hash
 

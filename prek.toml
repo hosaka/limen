@@ -1,7 +1,7 @@
 #:schema https://www.schemastore.org/prek.json
 
-# Every hook runs its tool through mise so the versions pinned in mise.toml apply
-# even where mise is not activated in the shell.
+# The linters run through mise so the versions pinned in mise.toml apply even where mise is not activated in the
+# shell.
 
 [[repos]]
 repo = "local"
@@ -39,7 +39,7 @@ exclude = '^testdata/'
 id = "no-distro-names"
 name = "no distribution names in the binary"
 language = "system"
-entry = "bash -c '! grep -nE \"Void|VOID|xbps\" \"$@\"' --"
+entry = "bash -c '! grep -HnE \"Void|VOID|xbps\" \"$@\"' --"
 files = '^src/'
 
 [[repos.hooks]]

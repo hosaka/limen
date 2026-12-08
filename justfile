@@ -66,5 +66,5 @@ _lint-just: (onpath 'shellcheck') (onpath 'jq') (onpath 'git')
     if [ "$failed" -ne 0 ]; then error "the justfiles need fixing"; fi
     success "every recipe passes shellcheck"
 
-# the Void VM harness: images and scenarios
+# the VM harness: images and scenarios
 mod vm 'test/vm/vm.just'

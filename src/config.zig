@@ -57,7 +57,7 @@ fn applyLine(arena: Allocator, config: *Config, seen: *std.EnumSet(Key), line: [
         .esp, .snapshots_dir, .snapper_subvolume => blk: {
             if (!std.mem.startsWith(u8, value, "/")) break :blk "an absolute path";
             switch (key) {
-                .esp => config.esp = value,
+                .esp => config.esp = if (std.mem.trimEnd(u8, value, "/").len == 0) "/" else std.mem.trimEnd(u8, value, "/"),
                 .snapshots_dir => config.snapshots_dir = value,
                 else => config.snapper_subvolume = value,
             }
@@ -69,6 +69,7 @@ fn applyLine(arena: Allocator, config: *Config, seen: *std.EnumSet(Key), line: [
             break :blk null;
         },
         .title => blk: {
+            if (std.mem.startsWith(u8, value, "/")) break :blk "a name that does not start with '/'";
             config.title = if (value.len == 0) null else value;
             break :blk null;
         },
@@ -171,6 +172,15 @@ test "comments, blank lines and surrounding whitespace" {
     try testing.expectEqualStrings("My Linux", (try parse(arena, "  # c\n\n  title =   My Linux  \n")).ok.title.?);
 }
 
+test "esp loses trailing slashes but keeps the root" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("/boot", (try parse(arena, "esp = /boot/")).ok.esp);
+    try testing.expectEqualStrings("/boot", (try parse(arena, "esp = /boot//")).ok.esp);
+    try testing.expectEqualStrings("/", (try parse(arena, "esp = /")).ok.esp);
+}
+
 test "empty optional values mean unset" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -193,6 +203,7 @@ test "invalid lines name the line and the problem" {
         .{ .text = "max_entries = -1", .line = 1, .message = "invalid value '-1' for 'max_entries', expected a number" },
         .{ .text = "reserve = lots", .line = 1, .message = "invalid value 'lots' for 'reserve', expected auto or a number of MiB" },
         .{ .text = "cmdline_macro =", .line = 1, .message = "invalid value '' for 'cmdline_macro', expected letters, digits and _" },
+        .{ .text = "title = /My Linux", .line = 1, .message = "invalid value '/My Linux' for 'title', expected a name that does not start with '/'" },
         .{ .text = "limine_conf = /x", .line = 1, .message = "invalid value '/x' for 'limine_conf', expected a path relative to esp" },
     };
     for (cases) |c| {

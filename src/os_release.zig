@@ -14,9 +14,19 @@ pub fn title(arena: Allocator, text: []const u8) Allocator.Error!?[]const u8 {
             name = try unquote(arena, line["NAME=".len..]);
         }
     }
-    if (pretty_name) |value| if (value.len > 0) return value;
-    if (name) |value| if (value.len > 0) return value;
+    if (pretty_name) |value| if (try normalizeTitle(arena, value)) |usable| return usable;
+    if (name) |value| if (try normalizeTitle(arena, value)) |usable| return usable;
     return null;
+}
+
+// A leading '/' would turn the entry into a sub-entry and an empty name into a bare '/'.
+pub fn normalizeTitle(arena: Allocator, raw: []const u8) Allocator.Error!?[]const u8 {
+    const spaced = try arena.dupe(u8, raw);
+    for (spaced) |*c| {
+        if (std.ascii.isControl(c.*)) c.* = ' ';
+    }
+    const trimmed = std.mem.trimStart(u8, std.mem.trim(u8, spaced, " "), "/ ");
+    return if (trimmed.len == 0) null else trimmed;
 }
 
 fn unquote(arena: Allocator, value: []const u8) Allocator.Error![]const u8 {
@@ -44,4 +54,17 @@ test "PRETTY_NAME, then NAME" {
     try testing.expectEqualStrings("Bar", (try title(arena, "NAME='Bar'\n")).?);
     try testing.expectEqualStrings("A \"B\" $C", (try title(arena, "PRETTY_NAME=\"A \\\"B\\\" \\$C\"\n")).?);
     try testing.expect((try title(arena, "ID=x\n")) == null);
+}
+
+test "titles never start with '/' and fall through when empty" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("Foo", (try title(arena, "PRETTY_NAME=\"   \"\nNAME=Foo\n")).?);
+    try testing.expectEqualStrings("Foo", (try title(arena, "PRETTY_NAME=\"/Foo\"\n")).?);
+    try testing.expectEqualStrings("Foo", (try title(arena, "PRETTY_NAME=\"// Foo\"\n")).?);
+    try testing.expectEqualStrings("Bar", (try title(arena, "PRETTY_NAME=\"\t \t\"\nNAME=Bar\n")).?);
+    try testing.expectEqualStrings("A B", (try normalizeTitle(arena, " A\tB ")).?);
+    try testing.expect((try normalizeTitle(arena, "\t / \t")) == null);
+    try testing.expect((try title(arena, "PRETTY_NAME=\"/\"\nNAME=\" \"\n")) == null);
 }

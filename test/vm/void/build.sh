@@ -13,8 +13,9 @@ die() {
 
 recipe=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$recipe/../../.." && pwd)
+given_out=${VM_OUT:-$repo/out/vm}
 # xbps takes relative -C and -c paths as relative to the image root
-out=$(realpath -m "${VM_OUT:-$repo/out/vm}")
+out=$(realpath -m "$given_out")
 hash=$("$recipe/../hash.sh" void)
 image=$out/void-$hash
 work=$image.tmp
@@ -27,12 +28,12 @@ mirror=${XBPS_MIRROR_URL:-https://repo-default.voidlinux.org}
 btrfs_options=rw,noatime,compress=zstd:3,space_cache=v2
 
 if [ -f "$image/manifest" ]; then
-  echo "build.sh: $image is already built"
+  echo "build.sh: $given_out/void-$hash is already built"
   exit 0
 fi
 
-for tool in sfdisk losetup blkid mountpoint mkfs.vfat mkfs.btrfs btrfs xbps-install xbps-query xbps-rindex \
-  ssh-keygen qemu-system-x86_64 qemu-img; do
+for tool in truncate sfdisk losetup mknod blkid mount umount mountpoint chroot timeout mkfs.vfat mkfs.btrfs btrfs \
+  xbps-install xbps-query xbps-rindex ssh-keygen qemu-system-x86_64 qemu-img; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
 [ -w /dev/kvm ] || die "/dev/kvm is not writable"
@@ -46,10 +47,9 @@ fi
 owner=${DOAS_USER:-${SUDO_USER:-}}
 [ "$owner" != root ] || owner=
 if [ -n "$owner" ]; then
-  owner_ids=$(id -u "$owner"):$(id -g "$owner") || die "no user $owner, named by DOAS_USER or SUDO_USER"
+  owner_uid=$(id -u "$owner") || die "no user $owner, named by DOAS_USER or SUDO_USER"
+  owner_gid=$(id -g "$owner")
 fi
-created_out=
-[ -d "$out" ] || created_out=yes
 
 export XBPS_ARCH=x86_64
 loop=
@@ -69,8 +69,8 @@ cleanup() {
       umount -R "$mnt" || echo "build.sh: could not unmount $mnt, unmount it before the next build" >&2
     fi
     losetup -d "$loop"
-    rm -f "${made_nodes[@]}"
   fi
+  rm -f "${made_nodes[@]}"
   if [ "$status" -ne 0 ]; then
     echo "build.sh: failed while $current_step" >&2
     if [ -d "$work" ]; then
@@ -102,9 +102,9 @@ attach() {
 detach() {
   umount -R "$mnt"
   losetup -d "$loop"
+  loop=
   rm -f "${made_nodes[@]}"
   made_nodes=()
-  loop=
 }
 
 mount_image() {
@@ -121,6 +121,20 @@ xbps_install() {
 }
 
 step "building $image (recipe revision $revision)"
+if [ -n "$owner" ]; then
+  missing=()
+  dir=$out
+  while [ ! -d "$dir" ]; do
+    missing=("$dir" "${missing[@]}")
+    dir=$(dirname "$dir")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    install -d -o "$owner_uid" -g "$owner_gid" "${missing[@]}"
+  elif [ "$(stat -c %u "$out")" -eq 0 ]; then
+    # left to root by an earlier build that failed
+    chown "$owner_uid:$owner_gid" "$out"
+  fi
+fi
 rm -rf --one-file-system "$work"
 mkdir -p "$mnt"
 trap cleanup EXIT
@@ -180,10 +194,16 @@ for fs in dev proc sys; do
   mount --rbind "/$fs" "$mnt/$fs"
   mount --make-rslave "$mnt/$fs"
 done
-# The host's EFI variables are visible through /sys: hide them, so that no kernel hook in the image, however it
-# is configured, can change the host's boot entries.
-if [ -d "$mnt/sys/firmware/efi/efivars" ]; then
-  mount -t tmpfs -o ro tmpfs "$mnt/sys/firmware/efi/efivars"
+# The host's EFI variables are reachable through /sys, as efivarfs or as the older sysfs vars directory: cover
+# all of /sys/firmware/efi, so that no kernel hook in the image, however it is configured, can change the host's
+# boot entries. The image's copy of the efivarfs mount is unmounted first, which leaves the host's in place,
+# because under the cover umount -R could no longer reach it.
+efi=$mnt/sys/firmware/efi
+if [ -d "$efi" ]; then
+  if mountpoint -q "$efi/efivars"; then
+    umount "$efi/efivars"
+  fi
+  mount -t tmpfs -o ro tmpfs "$efi"
 fi
 xbps_install -c "$cache" linux6.18
 mapfile -t kernels < <(find "$mnt/boot" -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n')
@@ -273,9 +293,6 @@ rm -rf --one-file-system "$image"
 mv -T "$work" "$image"
 if [ -n "$owner" ]; then
   step "handing $image to $owner"
-  chown -R "$owner_ids" "$image"
-  if [ -n "$created_out" ]; then
-    chown "$owner_ids" "$out"
-  fi
+  chown -R "$owner_uid:$owner_gid" "$image"
 fi
 echo "build.sh: built $image"

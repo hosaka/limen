@@ -321,30 +321,44 @@ anything else is derived.
 
 ### 5.4 Source layout
 
-A suggested layout. Keep pure logic and I/O in separate files.
+Pure logic and I/O live in separate files.
 
 ```
 build.zig, build.zig.zon
-src/main.zig          argument parsing, command dispatch, exit codes
+src/main.zig          entry point: arguments, config file, context, exit codes
+src/cli.zig           argument parsing (pure)
 src/config.zig        /etc/limen.conf parsing and defaults (pure)
+src/commands.zig      sync, list, init and kernel-hook: reading, planning, executing, messages, lock and log
+src/snapshot_commands.zig   capture, eliminate and the snapper plugin on top of commands.zig
+src/state.zig         reading everything the planner needs (I/O)
+src/plan.zig          the sync plan: limine.conf text and the actions on the ESP (pure)
+src/execute.zig       carrying out a plan (I/O)
 src/limine_conf.zig   marker blocks, macro lookup, block replacement (pure)
-src/version.zig       version ordering equivalent to sort -V (pure)
+src/init.zig          the lines that init adds to limine.conf (pure)
 src/kernels.zig       kernel block rendering from a list of kernels (pure)
+src/version.zig       version ordering equivalent to sort -V (pure)
 src/layout.zig        kernel layout seam: the interface and the variant switch (section 5.5)
 src/layout/versioned.zig   vmlinuz-<ver> / initramfs-<ver>.img / modules/<ver> (pure)
 src/initramfs.zig     initramfs generator seam: the interface and the variant switch (section 5.5)
 src/initramfs/dracut.zig   overlay kernel parameters for dracut (pure)
+src/os_release.zig    the entry title from os-release (pure)
 src/cmdline.zig       kernel command line tokenizing and rootflags rewriting (pure)
-src/mountinfo.zig     /proc/self/mountinfo parsing, snapshot subvolume path, booted snapshot (pure)
+src/mountinfo.zig     /proc/self/mountinfo parsing and snapshot subvolume paths (pure)
 src/snapper.zig       info.xml extraction (pure)
 src/record.zig        record parsing and formatting (pure)
-src/snapshots.zig     capture/prune/gc planning and snapshot block rendering (pure)
-src/plan.zig          the action list and the executor (I/O)
-src/esp.zig           ESP and limine.conf discovery, statfs, store copy with hashing (I/O)
-src/state.zig         reading everything the planner needs (I/O)
+src/snapshots.zig     snapshot support and boot detection, capture/prune/gc planning, snapshots block rendering (pure)
+src/reserve.zig       the reserve in bytes (pure)
+src/store.zig         store copy with hashing, store and record listing (I/O)
+src/esp.zig           limine.conf discovery, ESP listing, statfs, atomic writes (I/O)
+src/list.zig          list output (pure)
 src/time.zig          UTC parsing, local time via std.tz
+src/lock.zig          the lock file (I/O)
+src/log.zig           /var/log/limen.log lines (I/O)
+src/reason.zig        error names as words for messages (pure)
+src/sync_cases_test.zig   the golden case runner (section 13)
 dist/                 hook scripts, snapper plugin, example config, dracut snippet (section 9.4)
 testdata/             fixtures and golden files
+test/vm/              the VM test harness and its scenarios (section 13)
 ```
 
 ### 5.5 Distribution-specific parts
@@ -694,8 +708,9 @@ When no record renders an entry (none exist, or only records whose `info.xml` is
 its marker lines: a limine directory needs at least one sub-entry.
 
 The hash suffix is BLAKE2b-512 in lowercase hex, the same output as `b2sum`. CONFIG.md ("Paths") documents the
-suffix; M2 must confirm on hardware that limine accepts limen's digests and the long path lines (see
-[section 14](#14-milestones)).
+suffix. Limine accepts limen's digests and the long path lines: the VM test `test/vm/void/scenarios/snapshot-boot.sh`
+boots a snapshot entry (see [section 14](#14-milestones)). Limine also checks the digest: a store file changed
+after the capture stops the boot with a panic about the hash mismatch, which was seen in the test VM.
 
 ### 8.8 Booted into a snapshot
 
@@ -1006,7 +1021,8 @@ The executor must preserve these. Tests should assert them.
    `BOOT*.EFI` next to limine.conf, `<esp>/vmlinuz-*` and `<esp>/initramfs-*.img` (`restore-kernels` only),
    `/var/log/limen.log` and the lock file.
 10. Leftover temporary files in `<esp>/limen/` from an interrupted run are deleted by the next mutating run
-    (under the lock).
+    (under the lock) that renders the snapshots block from the records. With `snapshots = off`, with inactive
+    support or without the snapshots pair, limen leaves `<esp>/limen/` alone, leftovers included.
 
 Invariant 3 holds for the blocks limen renders. A snapshots block that is copied through while snapshot support
 is inactive ([section 8.1](#81-when-snapshot-support-is-active)) is the user's, like everything outside the
@@ -1097,7 +1113,8 @@ arguments, `id -u` and its parent process to a file, to learn how snapper 0.13.1
 Acceptance, in the test VM:
 
 - `snapper -c root create -d test` adds an entry; booting it gives `/` as an overlay over
-  `/@snapshots/N/snapshot`, which also proves that limine accepts limen's hash suffix and path lines;
+  `/@snapshots/N/snapshot`, which also proves that limine accepts limen's hash suffix and path lines
+  (`test/vm/void/scenarios/snapshot-boot.sh` checks this);
 - deleting the snapshot removes the entry, and the store files once nothing references them;
 - with an artificially high `reserve`, a capture prunes the oldest record or fails with a clear message, and
   the ESP never drops below the reserve;

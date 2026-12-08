@@ -104,7 +104,7 @@ vm_start() {
   qemu-img create -q -f qcow2 -F qcow2 -b "$IMAGE_DIR/disk.qcow2" "$RUN_DIR/disk.qcow2" || return
   cp "$IMAGE_DIR/ovmf-vars.fd" "$RUN_DIR/ovmf-vars.fd" || return
   # QEMU binds the port only after vm_free_port found it free, and a VM started in between can take it.
-  for _ in 1 2 3; do
+  for attempt in 1 2 3; do
     port=$(vm_free_port) || return
     echo "$port" >"$RUN_DIR/port"
     if qemu-system-x86_64 \
@@ -117,7 +117,9 @@ vm_start() {
       -daemonize -pidfile "$RUN_DIR/qemu.pid"; then
       return
     fi
-    warning "QEMU did not start on port $port"
+    if [ "$attempt" -lt 3 ]; then
+      warning "QEMU did not start, trying again in case another program took port $port"
+    fi
   done
   fail "QEMU did not start in 3 attempts"
 }

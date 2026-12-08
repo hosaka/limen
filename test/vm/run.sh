@@ -103,7 +103,7 @@ failed=()
 start_job() {
   starts[$1]=$((${starts[$1]:-0} + 1))
   RUN_DIR=$VM_OUT/runs/$image-$1-$(date -u +%Y%m%dT%H%M%SZ)-$$
-  # A scenario named twice starts twice within the same second, and both runs would get one directory.
+  # A scenario named twice can start twice within the same second, and both runs would get one directory.
   if [ "${starts[$1]}" -gt 1 ]; then
     RUN_DIR+=-${starts[$1]}
   fi
@@ -145,22 +145,22 @@ finish_lost_jobs() {
   done
 }
 
-# kill_qemu <run dir>
-kill_qemu() {
-  local RUN_DIR=$1 pid
-  if pid=$(vm_qemu_pid); then
-    kill "$pid" 2>/dev/null || true
-  fi
+# The QEMUs still running in this run's directories.
+qemu_pids() {
+  local RUN_DIR
+  for RUN_DIR in "${run_dirs[@]}"; do
+    vm_qemu_pid || true
+  done
 }
 
 # The jobs cannot stop themselves: a Ctrl-C does not reach their process groups, a shell runs no trap while it
 # waits for a command, and QEMU runs in a session of its own.
 stop_jobs() {
-  local dir pid
+  local pid
   # A second Ctrl-C must not cut this short and leave a VM running.
   trap '' INT TERM HUP
-  for dir in "${run_dirs[@]}"; do
-    kill_qemu "$dir"
+  for pid in $(qemu_pids); do
+    kill "$pid" 2>/dev/null || true
   done
   # The shell's list of running jobs also holds one that a signal kept start_job from recording.
   for pid in $(jobs -p); do
@@ -168,8 +168,16 @@ stop_jobs() {
   done
   wait
   # A job stopped while it started QEMU leaves a VM whose pid file the first pass did not find.
-  for dir in "${run_dirs[@]}"; do
-    kill_qemu "$dir"
+  for pid in $(qemu_pids); do
+    kill "$pid" 2>/dev/null || true
+  done
+  # QEMU takes a moment to exit, and none may outlive run.sh.
+  for _ in {1..50}; do
+    [ -n "$(qemu_pids)" ] || return 0
+    sleep 0.1
+  done
+  for pid in $(qemu_pids); do
+    kill -KILL "$pid" 2>/dev/null || true
   done
 }
 trap stop_jobs EXIT

@@ -70,10 +70,11 @@ throwaway overlay of the image, copies in the binary and `dist/`, runs the scena
 scenarios run in parallel, each in a VM with one vCPU and 2 GiB of memory, `VM_JOBS` of them at a time: by
 default as many as there are CPUs and 2.5 GiB of available memory, whichever is fewer. It reports
 `PASS <scenario>` or `FAIL <scenario>` as each one finishes, then how many failed, and exits 1 if any failed. A
-passing run leaves nothing behind. A failing one is kept in `out/vm/runs/void-<scenario>-<timestamp>-<pid>/`, with
-`output.log` (what the scenario printed), `serial.log` (the guest's console) and the `limine.conf` copies the
-scenario fetched. The last 40 lines of both logs are printed on failure. Interrupting `run.sh` stops every VM and
-keeps the run directories of the scenarios it cut short.
+passing run leaves nothing behind. A failing one is kept in `out/vm/runs/void-<scenario>-<timestamp>-<pid>/`
+(with `-2`, `-3` and so on added for a scenario named more than once), with `output.log` (what the scenario
+printed), `serial.log` (the guest's console) and the `limine.conf` copies the scenario fetched. The last 40 lines
+of both logs are printed on failure. Interrupting `run.sh` stops every VM and keeps the run directories of the
+scenarios it cut short.
 
 For poking around, open a VM with a window and an SSH command to log in as root:
 

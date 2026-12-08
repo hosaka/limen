@@ -4,8 +4,19 @@ set -euo pipefail
 source "$(dirname "$0")/testlib.sh"
 unset VM_JOBS FAKE_PORTS_TAKEN
 
-# A fake image whose VMs are stand-ins. The stand-in QEMU starts a sleeping process in a session of its own, named
-# after QEMU's arguments as vm_is_qemu expects; the stand-in ssh reaches it on its port and ends it on poweroff.
+# The run.sh of interrupt_fake has a process group of its own, which a Ctrl-C on the self-test does not reach.
+interrupt_run=
+stop_interrupt_run() {
+  if [ -n "$interrupt_run" ]; then
+    kill -TERM "$interrupt_run" 2>/dev/null || true
+    wait "$interrupt_run" 2>/dev/null || true
+  fi
+}
+trap 'stop_interrupt_run; rm -rf "$tmp"' EXIT
+
+# A fake image whose VMs are stand-ins. The stand-in QEMU starts a process in a session of its own, named after
+# QEMU's arguments as vm_is_qemu expects, which takes a moment to exit on SIGTERM as QEMU does; the stand-in ssh
+# reaches it on its port and ends it at once on poweroff.
 recipes=$tmp/recipes
 out=$tmp/out
 export FAKE_VM_STATE=$tmp/state
@@ -37,7 +48,8 @@ if ! (set -C && : >"$FAKE_VM_STATE/vms/$port") 2>/dev/null; then
   echo "qemu-system-x86_64: Could not set up host forwarding rule 'tcp:127.0.0.1:$port-:22'" >&2
   exit 1
 fi
-setsid -f bash -c 'echo "$$" >"$1"; exec -a "$2" sleep 30' fake-vm "$pidfile" "qemu-system-x86_64 $*" \
+vm='trap "sleep 0.3; : >$FAKE_VM_STATE/terminated/\$\$; exit" TERM; for _ in {1..300}; do sleep 0.1; done'
+setsid -f bash -c 'echo "$$" >"$1"; exec -a "$2" bash -c "$3"' fake-vm "$pidfile" "qemu-system-x86_64 $*" "$vm" \
   </dev/null >/dev/null 2>&1
 for _ in {1..100}; do
   [ ! -s "$pidfile" ] || break
@@ -64,7 +76,7 @@ fi
 if [ "${args[-1]}" = poweroff ]; then
   pid=$(cat "$vm")
   rm "$FAKE_VM_STATE/running/$pid" "$vm"
-  kill "$pid"
+  kill -KILL "$pid"
   while grep -qa . "/proc/$pid/cmdline" 2>/dev/null; do
     sleep 0.01
   done
@@ -110,7 +122,7 @@ chmod 755 "$tmp/holding-tail/tail"
 
 fresh_state() {
   rm -rf "$FAKE_VM_STATE" "$out/runs"
-  mkdir -p "$FAKE_VM_STATE/vms" "$FAKE_VM_STATE/running" "$FAKE_VM_STATE/scenarios"
+  mkdir -p "$FAKE_VM_STATE/vms" "$FAKE_VM_STATE/running" "$FAKE_VM_STATE/scenarios" "$FAKE_VM_STATE/terminated"
 }
 
 # run_fake <scenario>...: runs the scenarios on the fake image, setting status and output.
@@ -132,21 +144,21 @@ qemu_starts() {
   cat "$FAKE_VM_STATE"/ports-* 2>/dev/null | wc -l
 }
 
-# The processes whose command line names the test's directory: run.sh and its subshells (see interrupt_fake), the
-# stand-in VMs and commands, and the slow scenario.
+# leftovers [<text>]: the processes whose command line names the test's directory, and holds the text if given:
+# run.sh and its subshells (see interrupt_fake), the stand-in VMs and commands, and the slow scenario.
 leftovers() {
   local f args
   for f in /proc/[0-9]*/cmdline; do
     { mapfile -d '' args <"$f"; } 2>/dev/null || continue
-    [[ ${args[*]} != *"$tmp/"* ]] || echo "${f//[!0-9]/}"
+    [[ ${args[*]} != *"$tmp/"* || ${args[*]} != *"${1-}"* ]] || echo "${f//[!0-9]/}"
   done
 }
 
 # interrupt_fake <signal> <group|process>: runs the slow scenario twice, two at a time, and sends the signal to
 # run.sh's process group, as a Ctrl-C on a terminal does, or to run.sh alone, once both scenarios run. Sets status
-# and elapsed.
+# and elapsed, and vms_at_exit to the stand-in VMs still running the moment run.sh is gone.
 interrupt_fake() {
-  local pid start
+  local start
   fresh_state
   # With job control, run.sh gets a process group of its own and keeps SIGINT, which a background job of a script
   # ignores. Its own name makes it and its subshells show up in leftovers.
@@ -155,7 +167,7 @@ interrupt_fake() {
     PATH=$tmp/bin:$PATH VM_OUT=$out VM_RECIPES=$recipes ZIG=true VM_JOBS=2 \
       exec -a "fake-run $tmp/" bash test/vm/run.sh fake slow slow >"$tmp/interrupted.log" 2>&1
   ) &
-  pid=$!
+  interrupt_run=$!
   set +m
   for _ in {1..50}; do
     [ "$(find "$FAKE_VM_STATE/scenarios" -type f | wc -l)" -lt 2 ] || break
@@ -163,12 +175,14 @@ interrupt_fake() {
   done
   start=$SECONDS
   if [ "$2" = group ]; then
-    kill -s "$1" -- "-$pid" || true
+    kill -s "$1" -- "-$interrupt_run" || true
   else
-    kill -s "$1" "$pid" || true
+    kill -s "$1" "$interrupt_run" || true
   fi
   status=0
-  wait "$pid" || status=$?
+  wait "$interrupt_run" || status=$?
+  vms_at_exit=$(leftovers qemu-system-x86_64)
+  interrupt_run=
   elapsed=$((SECONDS - start))
   for _ in {1..20}; do
     [ -n "$(leftovers)" ] || break
@@ -226,11 +240,14 @@ t_eq 3 "$(grep -c "Could not set up host forwarding rule" "$(run_dirs)/output.lo
 interrupt_fake INT group
 t_eq 130 "$status" "run.sh exits 130 on SIGINT"
 t_ok "run.sh stops at once on SIGINT" test "$elapsed" -le 5
+t_eq "" "$vms_at_exit" "every VM is gone when run.sh exits on SIGINT"
+t_eq 2 "$(find "$FAKE_VM_STATE/terminated" -type f | wc -l)" "the VMs end on SIGTERM, not SIGKILL"
 t_eq "" "$(leftovers)" "no VM, scenario or subshell outlives run.sh on SIGINT"
 t_eq 2 "$(run_dirs | grep -c .)" "the runs stopped by SIGINT are kept, each in a directory of its own"
 
 interrupt_fake TERM process
 t_eq 143 "$status" "run.sh exits 143 on SIGTERM"
 t_ok "run.sh stops at once on SIGTERM" test "$elapsed" -le 5
+t_eq "" "$vms_at_exit" "every VM is gone when run.sh exits on SIGTERM"
 t_eq "" "$(leftovers)" "no VM, scenario or subshell outlives run.sh on SIGTERM"
 t_done

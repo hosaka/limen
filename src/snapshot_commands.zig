@@ -57,22 +57,36 @@ const PluginJob = struct {
     num: u32,
 
     pub fn run(self: PluginJob, ctx: *const Context, target: state.Target, conf: state.Conf, outcome: *Outcome) Exit {
-        if (self.action == .create) {
-            const numbers = [_]u32{self.num};
-            const job: CaptureJob = .{ .numbers = &numbers, .force = false, .mode = .plugin };
-            return job.run(ctx, target, conf, outcome);
-        }
-        var ready = switch (prepare(ctx, .plugin, target, conf, ctx.verbose, outcome)) {
+        var ready = switch (prepare(ctx, .plugin, target, conf, self.action == .create or ctx.verbose, outcome)) {
             .ready => |ready| ready,
             .exit => |exit| return exit,
         };
-        // snapper has deleted the snapshot by now, so its record goes even if some of the snapshot is left.
-        if (self.action == .delete) {
-            ready.snapshots.snapshots = without(ctx.arena, ready.snapshots.snapshots, self.num) catch return outOfMemory(ctx, outcome);
+        switch (self.action) {
+            .create => {
+                // snapper has just created snapshot N, so a record N belongs to an older snapshot whose number snapper
+                // reused after it was deleted: it is replaced, or removed when the new snapshot gets no entry.
+                const numbers = [_]u32{self.num};
+                if (hasRecord(ready.snapshots.records, self.num) and skipsType(ctx, ready, self.num)) {
+                    ready.snapshots.eliminated = &numbers;
+                    return planAndFinish(ctx, .plugin, target, conf, &ready, .{ .eliminated = &numbers }, outcome);
+                }
+                const job: CaptureJob = .{ .numbers = &numbers, .force = true, .mode = .plugin };
+                return job.captureFrom(ctx, target, conf, &ready, outcome);
+            },
+            // snapper has deleted the snapshot by now, so its record goes even if some of the snapshot is left.
+            .delete => ready.snapshots.snapshots = without(ctx.arena, ready.snapshots.snapshots, self.num) catch
+                return outOfMemory(ctx, outcome),
+            .modify => {},
         }
         return planAndFinish(ctx, .plugin, target, conf, &ready, null, outcome);
     }
 };
+
+fn skipsType(ctx: *const Context, ready: Ready, num: u32) bool {
+    const snapshot = findSnapshot(ready.snapshots.snapshots, num) orelse return false;
+    const info = snapshot.info orelse return false;
+    return snapshots.skips(ctx.config.skip_types, info.kind);
+}
 
 fn without(arena: Allocator, found: []const snapshots.Snapshot, num: u32) Allocator.Error![]const snapshots.Snapshot {
     var kept: std.ArrayList(snapshots.Snapshot) = .empty;
@@ -115,6 +129,8 @@ fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Co
     var input = state.readSyncInput(ctx.io, ctx.arena, target, conf, ctx.config, &read_failure) catch |err|
         return .{ .exit = commands.failRead(ctx, outcome, err, read_failure) };
     input.booted = env.booted;
+    // The pair is the opt-in, so the plugin installed before limine.conf is set up must not fail snapper.
+    if (mode == .plugin and !hasSnapshotsMarker(input.conf_text)) return .{ .exit = outcome.refuse(ctx, mode, no_block, .{conf.display}) };
     switch (limine_conf.parse(input.conf_text, input.macro_name)) {
         .ok => {},
         .problem => |problem| return .{ .exit = commands.failProblem(ctx, target, conf, mode, input, .{ .conf = problem }, outcome) },
@@ -128,6 +144,14 @@ fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Co
         .copy, .empty => return .{ .exit = outcome.refuse(ctx, mode, no_block, .{conf.display}) },
     };
     return .{ .ready = .{ .input = input, .snapshots = snapshot_input, .largest = snapshot_read.largest } };
+}
+
+fn hasSnapshotsMarker(conf_text: []const u8) bool {
+    var lines: limine_conf.LineIterator = .{ .text = conf_text };
+    while (lines.next()) |line| {
+        if (limine_conf.isMarkerLine(line, limine_conf.snapshots_begin) or limine_conf.isMarkerLine(line, limine_conf.snapshots_end)) return true;
+    }
+    return false;
 }
 
 fn inactiveReason(ctx: *const Context, why: snapshots.Inactive) []const u8 {
@@ -231,25 +255,30 @@ const CaptureJob = struct {
             .ready => |ready| ready,
             .exit => |exit| return exit,
         };
+        return self.captureFrom(ctx, target, conf, &ready, outcome);
+    }
+
+    /// Captures from state that `prepare` read with the modules of every snapshot.
+    fn captureFrom(self: CaptureJob, ctx: *const Context, target: state.Target, conf: state.Conf, ready: *Ready, outcome: *Outcome) Exit {
         const numbers = uniqueSorted(ctx.arena, self.numbers) catch return outOfMemory(ctx, outcome);
 
         var picked: std.ArrayList(Picked) = .empty;
         var already: std.ArrayList(u32) = .empty;
         for (numbers) |num| {
-            switch (self.pick(ctx, ready, num, outcome)) {
+            switch (self.pick(ctx, ready.*, num, outcome)) {
                 .picked => |chosen| picked.append(ctx.arena, chosen) catch return outOfMemory(ctx, outcome),
                 .already => already.append(ctx.arena, num) catch return outOfMemory(ctx, outcome),
                 .refused => |exit| return exit,
             }
         }
-        if (self.reportAlready(ctx, already.items, picked.items.len == 0, outcome)) |exit| return exit;
+        if (reportAlready(ctx, already.items, picked.items.len == 0, outcome)) |exit| return exit;
 
         const hashed = hashSources(ctx, target, ready.snapshots.store, picked.items, outcome) catch |err| switch (err) {
             error.Reported => return .failure,
             error.OutOfMemory => return outOfMemory(ctx, outcome),
         };
         ready.snapshots.captures = hashed.captures;
-        return planAndFinish(ctx, self.mode, target, conf, &ready, .{ .captured = hashed.captured }, outcome);
+        return planAndFinish(ctx, self.mode, target, conf, ready, .{ .captured = hashed.captured }, outcome);
     }
 
     const Picked = struct { num: u32, kernel: layout.Kernel };
@@ -279,12 +308,12 @@ const CaptureJob = struct {
     }
 
     /// Reports the snapshots that already have an entry; returns the exit when that is all there is to do.
-    fn reportAlready(self: CaptureJob, ctx: *const Context, already: []const u32, nothing_else: bool, outcome: *Outcome) ?Exit {
+    fn reportAlready(ctx: *const Context, already: []const u32, nothing_else: bool, outcome: *Outcome) ?Exit {
         const suffix = if (nothing_else) ", nothing was changed" else "";
         var log: Io.Writer.Allocating = .init(ctx.arena);
         for (already, 0..) |num, i| {
             const message = "snapshot {d} already has an entry (--force captures it again){s}";
-            if (self.mode != .plugin) ctx.out.print("limen: " ++ message ++ "\n", .{ num, suffix }) catch {};
+            ctx.out.print("limen: " ++ message ++ "\n", .{ num, suffix }) catch {};
             log.writer.print("{s}" ++ message, .{ if (i == 0) "" else "; ", num, suffix }) catch {};
         }
         if (!nothing_else) return null;

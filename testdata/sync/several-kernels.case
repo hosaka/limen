@@ -1,0 +1,53 @@
+--- tree
+boot/vmlinuz-6.18.9_1
+boot/initramfs-6.18.9_1.img
+usr/lib/modules/6.18.9_1/modules.builtin
+boot/vmlinuz-6.18.10_1
+boot/initramfs-6.18.10_1.img
+usr/lib/modules/6.18.10_1/modules.builtin
+boot/vmlinuz-6.12.60_1
+boot/initramfs-6.12.60_1.img
+usr/lib/modules/6.12.60_1/modules.builtin
+run/
+var/log/
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rw
+
+# BEGIN limen kernels
+# written by limen, edits are overwritten
+stale
+# END limen kernels
+/Windows
+    protocol: efi
+
+--- expected
+timeout: 3
+${CMDLINE}=root=UUID=abc rw
+
+# BEGIN limen kernels
+# written by limen, edits are overwritten
+/Linux
+    comment: kernel 6.18.10_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.10_1
+    module_path: boot():/initramfs-6.18.10_1.img
+    cmdline: ${CMDLINE}
+/Linux (older kernels)
+//6.18.9_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.9_1
+    module_path: boot():/initramfs-6.18.9_1.img
+    cmdline: ${CMDLINE}
+//6.12.60_1
+    protocol: linux
+    path: boot():/vmlinuz-6.12.60_1
+    module_path: boot():/initramfs-6.12.60_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+/Windows
+    protocol: efi
+
+--- stdout
+limen: kernel 6.18.10_1 is the default, older: 6.18.9_1, 6.12.60_1
+limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old

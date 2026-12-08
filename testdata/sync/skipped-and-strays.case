@@ -1,0 +1,42 @@
+--- tree
+boot/vmlinuz-6.18.67_1
+boot/initramfs-6.18.67_1.img
+usr/lib/modules/6.18.67_1/modules.builtin
+boot/vmlinuz-6.18.67_1.bak
+boot/vmlinuz-6.18.25_1
+usr/lib/modules/6.18.25_1/build/
+run/
+var/log/
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rw
+
+# BEGIN limen kernels
+# written by limen, edits are overwritten
+stale
+# END limen kernels
+/Windows
+    protocol: efi
+
+--- expected
+timeout: 3
+${CMDLINE}=root=UUID=abc rw
+
+# BEGIN limen kernels
+# written by limen, edits are overwritten
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+/Windows
+    protocol: efi
+
+--- stdout
+limen: kernel 6.18.67_1 is the default, no older kernels
+limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
+--- stderr
+limen: warning: skipped /boot/vmlinuz-6.18.67_1.bak: no modules for 6.18.67_1.bak
+limen: warning: skipped /boot/vmlinuz-6.18.25_1: no modules for 6.18.25_1

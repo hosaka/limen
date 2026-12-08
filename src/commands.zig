@@ -1,0 +1,331 @@
+const std = @import("std");
+const Io = std.Io;
+const Dir = Io.Dir;
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
+const Config = @import("config.zig").Config;
+const state = @import("state.zig");
+const plan_mod = @import("plan.zig");
+const limine_conf = @import("limine_conf.zig");
+const execute_mod = @import("execute.zig");
+const lock = @import("lock.zig");
+const log = @import("log.zig");
+const esp_files = @import("esp.zig");
+const reason = @import("reason.zig").reason;
+
+pub const Exit = enum(u8) { ok = 0, failure = 1, usage = 2 };
+pub const Mode = enum { interactive, hook };
+
+pub const Context = struct {
+    io: Io,
+    arena: Allocator,
+    root: Dir,
+    root_display: []const u8,
+    config: Config,
+    dry_run: bool,
+    verbose: bool,
+    out: *Io.Writer,
+    err: *Io.Writer,
+    lock_timeout: Io.Duration = .fromSeconds(60),
+};
+
+const Outcome = struct {
+    text: []const u8 = "",
+
+    // The stderr message and the log outcome share this one formatting so they cannot drift.
+    fn fail(self: *Outcome, ctx: *const Context, comptime fmt: []const u8, args: anytype) Exit {
+        const message = std.fmt.allocPrint(ctx.arena, fmt, args) catch "out of memory";
+        ctx.err.print("limen: {s}\n", .{message}) catch {};
+        self.text = std.fmt.allocPrint(ctx.arena, "error: {s}", .{message}) catch "error: out of memory";
+        return .failure;
+    }
+};
+
+fn describeProblem(ctx: *const Context, problem: limine_conf.Problem, conf_display: []const u8) []const u8 {
+    var buffer: Io.Writer.Allocating = .init(ctx.arena);
+    limine_conf.describe(&buffer.writer, problem, ctx.config.cmdline_macro, conf_display) catch return "out of memory";
+    return buffer.written();
+}
+
+fn printConfLookupFailure(ctx: *const Context, target: state.Target) void {
+    if (ctx.config.limine_conf) |override| {
+        ctx.err.print("limen: no limine.conf found in {s} (looked for {s})\n", .{ target.esp_display, override }) catch {};
+        return;
+    }
+    ctx.err.print("limen: no limine.conf found in {s} (looked for ", .{target.esp_display}) catch {};
+    for (esp_files.conf_search, 0..) |candidate, i| {
+        ctx.err.print("{s}{s}", .{ if (i == 0) "" else ", ", candidate }) catch {};
+    }
+    ctx.err.writeAll(")\n") catch {};
+}
+
+pub fn sync(ctx: *const Context, mode: Mode) Exit {
+    const io = ctx.io;
+    const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config) catch |err| {
+        ctx.err.print("limen: reading the system state failed: {s}, nothing was changed\n", .{reason(err)}) catch {};
+        return .failure;
+    } orelse {
+        if (mode == .hook) return .ok;
+        const esp_display = state.displayPath(ctx.arena, ctx.root_display, ctx.config.esp) catch ctx.config.esp;
+        ctx.err.print("limen: the ESP {s} does not exist\n", .{esp_display}) catch {};
+        return .failure;
+    };
+    defer target.esp.close(io);
+    const conf = target.conf orelse {
+        if (mode == .hook) return .ok;
+        printConfLookupFailure(ctx, target);
+        return .failure;
+    };
+    defer conf.dir.close(io);
+
+    const lock_display = std.fmt.allocPrint(ctx.arena, "{s}/{s}", .{ ctx.root_display, lock.path }) catch lock.path;
+    var lock_file: ?Io.File = null;
+    defer if (lock_file) |file| file.close(io);
+    if (!ctx.dry_run) {
+        lock_file = lock.acquire(io, ctx.root, ctx.lock_timeout) catch |err| {
+            if (err == error.LockTimeout) {
+                ctx.err.print("limen: another limen run holds {s}, nothing was changed\n", .{lock_display}) catch {};
+            } else {
+                ctx.err.print("limen: could not lock {s}: {s}, nothing was changed\n", .{ lock_display, reason(err) }) catch {};
+            }
+            return .failure;
+        };
+    }
+
+    var outcome: Outcome = .{};
+    const exit = syncLocked(ctx, target, conf, &outcome);
+    if (!ctx.dry_run) appendLog(ctx, mode, outcome.text);
+    return exit;
+}
+
+fn appendLog(ctx: *const Context, mode: Mode, outcome: []const u8) void {
+    var line: Io.Writer.Allocating = .init(ctx.arena);
+    const command = if (mode == .hook) "kernel-hook" else "sync";
+    const now = Io.Clock.real.now(ctx.io).toSeconds();
+    log.formatLine(&line.writer, now, command, outcome) catch return;
+    log.append(ctx.io, ctx.root, line.written()) catch |err| {
+        ctx.err.print("limen: warning: could not write {s}/{s}: {s}\n", .{ ctx.root_display, log.path, reason(err) }) catch {};
+    };
+}
+
+fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, outcome: *Outcome) Exit {
+    const io = ctx.io;
+    const input = state.readSyncInput(io, ctx.arena, target, conf, ctx.config) catch |err|
+        return outcome.fail(ctx, "reading the system state failed: {s}, nothing was changed", .{reason(err)});
+
+    for (input.discovery.skipped) |kernel| {
+        ctx.err.print("limen: warning: skipped {s}/{s}: no modules for {s}\n", .{ target.esp_display, kernel.vmlinuz.name, kernel.version }) catch {};
+    }
+    for (input.discovery.kernels) |kernel| {
+        if (kernel.initramfs == null) {
+            ctx.err.print("limen: warning: kernel {s} has no initramfs, its entry boots without one\n", .{kernel.version}) catch {};
+        }
+    }
+
+    const result = plan_mod.planSync(ctx.arena, input) catch
+        return outcome.fail(ctx, "planning failed: out of memory, nothing was changed", .{});
+    const plan = switch (result) {
+        .ok => |plan| plan,
+        .problem => |problem| return switch (problem) {
+            .conf => |conf_problem| outcome.fail(ctx, "{s}, nothing was changed", .{describeProblem(ctx, conf_problem, conf.display)}),
+            .no_kernels => outcome.fail(ctx, "no kernels with modules in {s}, nothing was changed", .{target.esp_display}),
+        },
+    };
+
+    if (ctx.verbose) {
+        ctx.out.print("limen: using {s}\n", .{conf.display}) catch {};
+        for (plan.kernels) |kernel| {
+            ctx.out.print("limen: kernel {s}: {s}, {s}\n", .{
+                kernel.version,
+                kernel.vmlinuz.name,
+                if (kernel.initramfs) |initramfs| initramfs.name else "no initramfs",
+            }) catch {};
+        }
+    }
+
+    const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
+    if (ctx.dry_run) {
+        for (plan.efi_updates) |binary| {
+            ctx.out.print("limen: would update {s}/{s} from the limine package\n", .{ conf_dir_display, binary.name }) catch {};
+        }
+        printDefaultKernel(ctx, plan);
+        if (plan.new_conf) |new_conf| {
+            ctx.out.print("limen: {s} would change to:\n{s}", .{ conf.display, new_conf }) catch {};
+        } else {
+            ctx.out.print("limen: {s} unchanged\n", .{conf.display}) catch {};
+        }
+        return .ok;
+    }
+
+    var failure: execute_mod.Failure = undefined;
+    execute_mod.execute(io, ctx.arena, target, conf, plan, &failure) catch {
+        if (failure.conf_replaced) {
+            return outcome.fail(ctx, "could not sync {s} after replacing it: {s}", .{ conf.display, reason(failure.err) });
+        }
+        return outcome.fail(ctx, "could not write {s}: {s}, {s} is unchanged", .{ failure.path, reason(failure.err), conf.display });
+    };
+
+    for (plan.efi_updates) |binary| {
+        ctx.out.print("limen: updated {s}/{s} from the limine package\n", .{ conf_dir_display, binary.name }) catch {};
+    }
+    printDefaultKernel(ctx, plan);
+    const conf_state: []const u8 = if (plan.new_conf != null) "updated" else "unchanged";
+    if (plan.new_conf != null) {
+        ctx.out.print("limen: {s} updated, previous version in {s}.old\n", .{ conf.display, conf.name }) catch {};
+    } else {
+        ctx.out.print("limen: {s} unchanged\n", .{conf.display}) catch {};
+    }
+    outcome.text = std.fmt.allocPrint(ctx.arena, "default {s}, {d} older, {d} EFI updated, limine.conf {s}", .{
+        plan.kernels[0].version,
+        plan.kernels.len - 1,
+        plan.efi_updates.len,
+        conf_state,
+    }) catch "";
+    return .ok;
+}
+
+fn printDefaultKernel(ctx: *const Context, plan: plan_mod.Plan) void {
+    ctx.out.print("limen: kernel {s} is the default, ", .{plan.kernels[0].version}) catch {};
+    if (plan.kernels.len == 1) {
+        ctx.out.writeAll("no older kernels\n") catch {};
+        return;
+    }
+    ctx.out.writeAll("older: ") catch {};
+    for (plan.kernels[1..], 0..) |kernel, i| {
+        ctx.out.print("{s}{s}", .{ if (i == 0) "" else ", ", kernel.version }) catch {};
+    }
+    ctx.out.writeAll("\n") catch {};
+}
+
+const migrated_conf_old =
+    "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n\n# BEGIN limen kernels\n# written by /etc/kernel.d/post-install/60-limine, edits are overwritten\n" ++
+    "/Old Title\n    comment: kernel 6.18.67_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.67_1\n" ++
+    "    module_path: boot():/initramfs-6.18.67_1.img\n    cmdline: ${CMDLINE}\n# END limen kernels\n\n/Windows\n    protocol: efi\n";
+const migrated_conf_new =
+    "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n\n# BEGIN limen kernels\n# written by limen, edits are overwritten\n" ++
+    "/Linux\n    comment: kernel 6.18.67_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.67_1\n" ++
+    "    module_path: boot():/initramfs-6.18.67_1.img\n    cmdline: ${CMDLINE}\n# END limen kernels\n\n/Windows\n    protocol: efi\n";
+const conf_path = "boot/EFI/limine/limine.conf";
+
+fn writeFile(dir: Dir, path: []const u8, data: []const u8) !void {
+    if (std.fs.path.dirname(path)) |parent| try dir.createDirPath(testing.io, parent);
+    try dir.writeFile(testing.io, .{ .sub_path = path, .data = data });
+}
+
+fn populate(dir: Dir, with_run: bool, with_log: bool) !void {
+    try writeFile(dir, "boot/vmlinuz-6.18.67_1", "k");
+    try writeFile(dir, "boot/initramfs-6.18.67_1.img", "i");
+    try writeFile(dir, "usr/lib/modules/6.18.67_1/modules.builtin", "");
+    try writeFile(dir, conf_path, migrated_conf_old);
+    if (with_run) try dir.createDirPath(testing.io, "run");
+    if (with_log) try dir.createDirPath(testing.io, "var/log");
+}
+
+const Captured = struct { exit: Exit, out: []const u8, err: []const u8 };
+
+fn runSync(arena: Allocator, root: Dir, mode: Mode, dry_run: bool, lock_timeout: Io.Duration) !Captured {
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = root,
+        .root_display = "",
+        .config = .{},
+        .dry_run = dry_run,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+        .lock_timeout = lock_timeout,
+    };
+    return .{ .exit = sync(&ctx, mode), .out = out.written(), .err = err.written() };
+}
+
+test "kernel-hook exits 0 silently without an ESP or limine.conf" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+
+    var hook = try runSync(arena, tmp.dir, .hook, false, .fromSeconds(1));
+    try testing.expectEqual(Exit.ok, hook.exit);
+    try testing.expectEqualStrings("", hook.out);
+    try testing.expectEqualStrings("", hook.err);
+    const interactive = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1));
+    try testing.expectEqual(Exit.failure, interactive.exit);
+    try testing.expectEqualStrings("limen: the ESP /boot does not exist\n", interactive.err);
+
+    try tmp.dir.createDirPath(testing.io, "boot");
+    hook = try runSync(arena, tmp.dir, .hook, false, .fromSeconds(1));
+    try testing.expectEqual(Exit.ok, hook.exit);
+    try testing.expectEqualStrings("", hook.out);
+    try testing.expectEqualStrings("", hook.err);
+    const no_conf = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1));
+    try testing.expectEqual(Exit.failure, no_conf.exit);
+    try testing.expectEqualStrings(
+        "limen: no limine.conf found in /boot (looked for EFI/limine/limine.conf, EFI/BOOT/limine.conf, limine/limine.conf, limine.conf)\n",
+        no_conf.err,
+    );
+}
+
+test "dry-run changes nothing and prints the new limine.conf" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, false, false);
+
+    const result = try runSync(arena, tmp.dir, .interactive, true, .fromSeconds(1));
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings(
+        "limen: kernel 6.18.67_1 is the default, no older kernels\nlimen: /boot/EFI/limine/limine.conf would change to:\n" ++ migrated_conf_new,
+        result.out,
+    );
+    try testing.expectEqualStrings("", result.err);
+    var buf: [1024]u8 = undefined;
+    try testing.expectEqualStrings(migrated_conf_old, try tmp.dir.readFile(testing.io, conf_path, &buf));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, conf_path ++ ".old", .{}));
+}
+
+test "a missing log directory is only a warning" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, false);
+
+    const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1));
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings("limen: warning: could not write /var/log/limen.log: no such file or directory\n", result.err);
+}
+
+test "a held lock fails the run" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+    const held = try lock.acquire(testing.io, tmp.dir, .fromSeconds(1));
+    defer held.close(testing.io);
+
+    const result = try runSync(arena, tmp.dir, .interactive, false, .fromMilliseconds(200));
+    try testing.expectEqual(Exit.failure, result.exit);
+    try testing.expectEqualStrings("limen: another limen run holds /run/limen.lock, nothing was changed\n", result.err);
+}
+
+test "a root without run/ fails clearly" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, false, true);
+
+    const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1));
+    try testing.expectEqual(Exit.failure, result.exit);
+    try testing.expectEqualStrings("limen: could not lock /run/limen.lock: no such file or directory, nothing was changed\n", result.err);
+}

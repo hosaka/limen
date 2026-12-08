@@ -1,6 +1,7 @@
 const std = @import("std");
 const build_options = @import("build_options");
 const cli = @import("cli.zig");
+const commands = @import("commands.zig");
 const config = @import("config.zig");
 const reason = @import("reason.zig").reason;
 
@@ -61,10 +62,28 @@ pub fn main(init: std.process.Init) !void {
                     break :blk 2;
                 },
             };
-            _ = loaded;
-
-            try stderr.print("limen: {s} is not implemented yet\n", .{@tagName(invocation.command)});
-            break :blk 1;
+            const command = invocation.command;
+            if (command == .list) {
+                try stderr.print("limen: list is not implemented yet\n", .{});
+                break :blk 1;
+            }
+            const command_name = if (command == .sync) "sync" else "kernel-hook";
+            if (!options.dry_run and std.os.linux.geteuid() != 0) {
+                try stderr.print("limen: {s} changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", .{command_name});
+                break :blk 1;
+            }
+            const ctx: commands.Context = .{
+                .io = io,
+                .arena = arena,
+                .root = root_dir,
+                .root_display = root_display,
+                .config = loaded,
+                .dry_run = options.dry_run,
+                .verbose = options.verbose,
+                .out = stdout,
+                .err = stderr,
+            };
+            break :blk @backingInt(commands.sync(&ctx, if (command == .sync) .interactive else .hook));
         },
     };
 
@@ -92,4 +111,6 @@ test {
     _ = @import("execute.zig");
     _ = @import("lock.zig");
     _ = @import("log.zig");
+    _ = @import("commands.zig");
+    _ = @import("sync_cases_test.zig");
 }

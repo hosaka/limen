@@ -1,0 +1,14 @@
+--- tree
+boot/vmlinuz-6.18.25_1
+usr/lib/modules/6.18.25_1/build/
+run/
+var/log/
+--- limine.conf
+${CMDLINE}=root=UUID=abc rw
+# BEGIN limen kernels
+# written by limen, edits are overwritten
+x
+# END limen kernels
+--- error
+limen: warning: skipped /boot/vmlinuz-6.18.25_1: no modules for 6.18.25_1
+limen: no kernels with modules in /boot, nothing was changed

@@ -1,0 +1,49 @@
+--- tree
+boot/vmlinuz-6.18.67_1
+boot/initramfs-6.18.67_1.img
+boot/config-6.18.67_1
+usr/lib/modules/6.18.67_1/modules.builtin
+usr/lib/modules/6.18.25_1/build/
+usr/lib/modules/6.18.26_1/kernel/
+etc/os-release <<< PRETTY_NAME="Void Linux"
+run/
+var/log/
+--- limine.conf
+timeout: 3
+
+${CMDLINE}=root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rootflags=subvol=/@ rw loglevel=4
+
+# BEGIN limen kernels
+# written by /etc/kernel.d/post-install/60-limine, edits are overwritten
+/Void Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+    path: uuid(d0727da1-f3df-460e-9088-1b7c5703aa49):/EFI/Microsoft/Boot/bootmgfw.efi
+--- expected
+timeout: 3
+
+${CMDLINE}=root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rootflags=subvol=/@ rw loglevel=4
+
+# BEGIN limen kernels
+# written by limen, edits are overwritten
+/Void Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+    path: uuid(d0727da1-f3df-460e-9088-1b7c5703aa49):/EFI/Microsoft/Boot/bootmgfw.efi
+--- stdout
+limen: kernel 6.18.67_1 is the default, no older kernels
+limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old

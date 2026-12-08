@@ -1,0 +1,12 @@
+--- tree
+boot/vmlinuz-6.18.67_1
+boot/initramfs-6.18.67_1.img
+usr/lib/modules/6.18.67_1/modules.builtin
+run/
+var/log/
+--- limine.conf
+${CMDLINE}=root=UUID=abc rw
+# END limen kernels
+# BEGIN limen kernels
+--- error
+limen: the '# END limen kernels' line comes before its BEGIN line in /boot/EFI/limine/limine.conf, nothing was changed

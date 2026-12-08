@@ -11,6 +11,8 @@ die() {
 
 recipe=$(cd "$(dirname "$0")" && pwd)
 if [ "$(id -u)" -ne 0 ]; then
+  # A tool that runs the script without making it root would otherwise send it round forever.
+  [ -z "${LIMEN_BUILD_ELEVATED:-}" ] || die "the privilege tool did not run build.sh as root"
   if [ -n "${VM_SUDO:-}" ]; then
     elevate=$VM_SUDO
   elif command -v sudo >/dev/null; then
@@ -22,7 +24,7 @@ if [ "$(id -u)" -ne 0 ]; then
   fi
   # doas drops the environment and sudo may, so the settings travel as arguments; empty means unset.
   exec "$elevate" env XBPS_MIRROR_URL="${XBPS_MIRROR_URL:-}" VM_OUT="${VM_OUT:-}" OVMF_DIR="${OVMF_DIR:-}" \
-    "$BASH" "$recipe/build.sh" "$@"
+    LIMEN_BUILD_ELEVATED=1 "$BASH" "$recipe/build.sh" "$@"
 fi
 repo=$(cd "$recipe/../../.." && pwd)
 given_out=${VM_OUT:-$repo/out/vm}

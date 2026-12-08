@@ -19,9 +19,9 @@ The commands below run from the repository root.
 - write access to `/dev/kvm`
 - Zig, to build limen before each run
 
-Building an image needs more, and root, which `build.sh` asks for through `sudo` or `doas`: `sfdisk`, `losetup`, `mkfs.vfat`, `mkfs.btrfs`, `xbps-install`,
-`xbps-rindex`, `ssh-keygen`, `chroot` and the other tools `build.sh` checks for at the start. It builds on a Void
-host or in a Void container.
+Building an image needs more, and root, which `build.sh` asks for through `sudo` or `doas`: `sfdisk`,
+`losetup`, `mkfs.vfat`, `mkfs.btrfs`, `xbps-install`, `xbps-rindex`, `ssh-keygen`, `chroot` and the other tools
+`build.sh` checks for at the start. It builds on a Void host or in a Void container.
 
 ## Getting an image
 
@@ -39,8 +39,8 @@ test/vm/void/build.sh
 
 The build installs the base system, Limine and the kernels from the Void repository, boots the result once to
 finish the setup inside the VM, and compresses the disk. It takes several minutes. It hands the finished
-image and the output directories it created to the invoking user, so the next steps run unprivileged. A failed build keeps `out/vm/void-<hash>.tmp`, including `firstboot.log`
-if the first boot was reached. The build mounts the image in a mount namespace of its own, so no mount outlives
+image and the output directories it created to the invoking user, so the next steps run unprivileged. A failed
+build keeps `out/vm/void-<hash>.tmp`, including `firstboot.log` if the first boot was reached. The build mounts the image in a mount namespace of its own, so no mount outlives
 it, however it ends. A second build of the same recipe exits at once while the first runs; the lock file
 `out/vm/void-<hash>.lock` may stay behind.
 

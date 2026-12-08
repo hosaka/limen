@@ -20,7 +20,7 @@ VM_SUDO=$stub VM_OUT=$out OVMF_DIR=/ovmf XBPS_MIRROR_URL=mirror.example/void \
   run_unprivileged test/vm/void/build.sh --some-arg "two words" >/dev/null 2>&1 || status=$?
 t_eq 0 "$status" "build.sh as a normal user exits 0 through VM_SUDO"
 recipe=$(cd test/vm/void && pwd)
-expected=$(printf '%s\n' env XBPS_MIRROR_URL=mirror.example/void "VM_OUT=$out" OVMF_DIR=/ovmf \
+expected=$(printf '%s\n' env XBPS_MIRROR_URL=mirror.example/void "VM_OUT=$out" OVMF_DIR=/ovmf LIMEN_BUILD_ELEVATED=1 \
   /bin/bash "$recipe/build.sh" --some-arg "two words")
 t_eq "$expected" "$(cat "$calls" 2>/dev/null || true)" "build.sh hands its settings and arguments to the privilege tool"
 t_fails "build.sh as a normal user creates nothing" test -e "$out"
@@ -31,8 +31,17 @@ rm -f "$calls"
   unset VM_OUT OVMF_DIR XBPS_MIRROR_URL
   VM_SUDO=$stub run_unprivileged test/vm/void/build.sh >/dev/null 2>&1
 )
-expected=$(printf '%s\n' env XBPS_MIRROR_URL= VM_OUT= OVMF_DIR= /bin/bash "$recipe/build.sh")
+expected=$(printf '%s\n' env XBPS_MIRROR_URL= VM_OUT= OVMF_DIR= LIMEN_BUILD_ELEVATED=1 /bin/bash "$recipe/build.sh")
 t_eq "$expected" "$(cat "$calls" 2>/dev/null || true)" "unset settings are handed over empty"
+
+# A tool that runs the script without making it root must not send build.sh round again.
+passthrough=$tmp/stub-passthrough
+printf '#!/bin/bash\nexec "$@"\n' >"$passthrough"
+chmod 755 "$passthrough"
+status=0
+msg=$(VM_SUDO=$passthrough VM_OUT=$out run_unprivileged timeout 10 test/vm/void/build.sh 2>&1) || status=$?
+t_eq 1 "$status" "build.sh exits 1 when the privilege tool does not make it root"
+t_eq "build.sh: the privilege tool did not run build.sh as root" "$msg" "build.sh names the problem"
 
 # Only what build.sh runs before the root check (and setpriv, for the drop to nobody) is on this PATH.
 bare=$tmp/bare

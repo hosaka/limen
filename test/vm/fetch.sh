@@ -1,0 +1,48 @@
+#!/bin/bash
+set -euo pipefail
+# shellcheck source=test/vm/lib.sh
+source "$(dirname "$0")/lib.sh"
+
+image=${1:?usage: fetch.sh <image>}
+dir=$(vm_image_dir "$image")
+hash=${dir##*-}
+
+if vm_image_ready "$dir"; then
+  echo "fetch.sh: $dir is already here"
+  exit 0
+fi
+
+if [ -z "${FETCH_BASE_URL:-}" ]; then
+  if [ -z "${FORGEJO_URL:-}" ] || [ -z "${VM_IMAGE_OWNER:-}" ]; then
+    fail "set FORGEJO_URL and VM_IMAGE_OWNER (the forge and owner that publish the images)" || exit 1
+  fi
+  FETCH_BASE_URL=$FORGEJO_URL/api/packages/$VM_IMAGE_OWNER/generic
+fi
+base=$FETCH_BASE_URL/limen-vm-$image/$hash
+
+# The token goes through a config file descriptor so it never shows in the process list.
+download() {
+  local auth=()
+  if [ -n "${VM_IMAGE_TOKEN:-}" ]; then
+    auth=(--config <(printf 'header = "Authorization: token %s"\n' "$VM_IMAGE_TOKEN"))
+  fi
+  curl --fail --silent --show-error --location "${auth[@]}" "$@"
+}
+
+tmpdir=$dir.tmp
+rm -rf "$tmpdir"
+mkdir -p "$tmpdir"
+trap 'rm -rf "$tmpdir"' EXIT
+
+code=$(download --write-out '%{http_code}' --output "$tmpdir/manifest" "$base/manifest") || {
+  if [ "$code" = 404 ]; then
+    fail "no published $image image for recipe $hash" || exit 3
+  fi
+  exit 1
+}
+
+for file in disk.qcow2 ovmf-vars.fd id_ed25519 id_ed25519.pub known_hosts; do
+  download --output "$tmpdir/$file" "$base/$file"
+done
+chmod 600 "$tmpdir/id_ed25519"
+mv "$tmpdir" "$dir"

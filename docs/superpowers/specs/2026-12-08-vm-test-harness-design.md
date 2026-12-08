@@ -190,22 +190,24 @@ suggestions:
 ```
 just test                        zig build test
 just build                       zig build -Doptimize=ReleaseSafe
-just vm-image [image]            test/vm/<image>/build.sh
-just vm-fetch [image]            test/vm/fetch.sh <image>
-just vm-test [image] [scenario...]   test/vm/run.sh <image> [scenario...]
-just vm-shell [image]            boot the image's overlay with a display and print the ssh command
+just lint                        every check, through prek
+just vm build [image]            test/vm/<image>/build.sh
+just vm fetch [image]            test/vm/fetch.sh <image>
+just vm test [image] [scenario...]   test/vm/run.sh <image> [scenario...]
+just vm shell [image]            boot the image's overlay with a display and print the ssh command
 ```
 
 `image` defaults to `void`.
 
 ## CI
 
-`.forgejo/workflows/ci.yml`, on every push and pull request and by hand:
+`.forgejo/workflows/ci.yml`, on every push to `main`, every pull request and by hand:
 
 - **unit** on `linux-amd64`, in `ghcr.io/void-linux/void-glibc-full`: point xbps at `XBPS_MIRROR_URL` when the
   Forgejo variable of that name is set, add the vast-packages repository (`https://hosaka.cc/void/current`)
-  with its public key from `.forgejo/keys/`, install `zig0.17`, then `zig build test`,
-  `zig fmt --check src build.zig` and the `grep -rn "Void\|VOID\|xbps" src/` check.
+  with its public key from `.forgejo/keys/`, install `zig0.17`, then `just lint`
+  (shellcheck, shfmt, jactionlint, `zig fmt --check`, the distro-name check on `src/` and the recipe lint, all
+  through prek with the tools pinned by mise), `zig build test` and `test/vm/selftest.sh`.
 - **vm** on `linux-amd64-privileged`, same container with `--privileged -v /dev:/dev`, after **unit**: install
   qemu, edk2-ovmf, openssh, curl, btrfs-progs, dosfstools, util-linux, nodejs and `zig0.17` (same repository
   setup), compute the recipe hash, fetch the image; if the registry has none, build it. Then
@@ -213,15 +215,15 @@ just vm-shell [image]            boot the image's overlay with a display and pri
   to `main`. A failure uploads the kept run directories as an artifact.
 - Secret `VM_IMAGE_TOKEN` (`read:package` and `write:package`) for fetching and publishing. Registry package
   `limen-vm-void`, version = recipe hash, under the forge and owner of the repository the workflow runs in
-  (`forgejo.server_url`, `forgejo.repository_owner`).
+  (`github.server_url`, `github.repository_owner`).
 - The vast-packages repository stays the source of `zig0.17` for both jobs; it is public, so forks can use it
   too.
 
 ## Local use
 
-Build an image with `just vm-image` (it asks for root itself, for loop devices and mounts; it never touches
-the host's ESP) or download one with `just vm-fetch` (with `VM_IMAGE_TOKEN` set if the package is private).
-Then `just vm-test` runs as the normal user, given access to `/dev/kvm`.
+Build an image with `just vm build` (it asks for root itself, for loop devices and mounts; it never touches
+the host's ESP) or download one with `just vm fetch` (with `VM_IMAGE_TOKEN` set if the package is private).
+Then `just vm test` runs as the normal user, given access to `/dev/kvm`.
 
 ## Left to the builder
 

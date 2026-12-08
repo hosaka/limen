@@ -106,17 +106,21 @@ A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/void/lib.s
 | Recipe | Runs |
 | --- | --- |
 | `just test` | `zig build test` and `test/vm/selftest.sh` |
-| `just vm-image [image]` | `test/vm/<image>/build.sh`, which asks for root itself |
-| `just vm-fetch [image]` | `test/vm/fetch.sh` |
-| `just vm-test [image] [scenario...]` | `test/vm/run.sh` |
-| `just vm-shell [image]` | `test/vm/shell.sh` |
+| `just lint` | every check: shellcheck, shfmt, jactionlint, `zig fmt`, the distro-name check and the recipe lint |
+| `just vm build [image]` | `test/vm/<image>/build.sh`, which asks for root itself |
+| `just vm fetch [image]` | `test/vm/fetch.sh` |
+| `just vm test [image] [scenario...]` | `test/vm/run.sh` |
+| `just vm shell [image]` | `test/vm/shell.sh` |
 
-The image defaults to `void`.
+The image defaults to `void`. `just usage vm test` shows a recipe's arguments.
+
+`just lint` and `just init` need [mise](https://mise.jdx.dev); run `just init` once to install the linters pinned
+in `mise.toml` and the git hook that runs them on commit. The other recipes do not need it.
 
 ## Self-test
 
-`test/vm/selftest.sh` checks the harness scripts themselves: `shellcheck`, `shfmt -i 2 -ci` and the tests in
-`test/vm/tests/`. It does not start a VM. It needs `shellcheck`, `shfmt`, `curl` and `ssh-keygen`, and `setpriv`
+`test/vm/selftest.sh` runs the tests in `test/vm/tests/` against the harness scripts. The scripts themselves are
+checked by `just lint`. The self-test does not start a VM. It needs `curl` and `ssh-keygen`, and `setpriv`
 when run as root: the tests that need a normal user drop to `nobody`. `python3` is optional; without it,
 `fetch_test.sh` skips the tests that need a stand-in package registry.
 
@@ -138,7 +142,7 @@ when run as root: the tests that need a normal user drop to `nobody`. `python3` 
 
 `.forgejo/workflows/ci.yml` has two jobs, both in a Void container:
 
-- `unit` runs `zig build test`, the format check, a check that no distro names appear in `src/`, and
+- `unit` installs the pinned linters with mise and runs `just lint`, then `zig build test` and
   `test/vm/selftest.sh`.
 - `vm` needs `unit` and a runner that exposes `/dev/kvm` to a privileged container. It runs `fetch.sh void`;
   if no image is published for the recipe (status 3) it builds one with `build.sh`. Then it runs every scenario.

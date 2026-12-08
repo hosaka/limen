@@ -28,3 +28,8 @@ Keep comments to a minimum — prefer code that explains itself through naming a
 
 When you do write comments, describe *why* the code does something, not *what* it is doing. Comments are in English. It's okay to use comments for visual separation in HTML/CSS, but do not decorate them with symbols or try to make them "pretty".
 
+
+## Linting
+Run `just init` once: it installs the linters pinned in `mise.toml` and the git hook. Every commit runs the checks
+(shellcheck, shfmt, jactionlint, `zig fmt`, the recipe lint), and `just lint` runs them all on the whole tree. Fix
+what they report; never bypass the hook with `--no-verify`.

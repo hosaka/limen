@@ -134,6 +134,17 @@ finish_job() {
   fi
 }
 
+# Bash may drop a job killed by a signal from its list once it has reported the death itself, and wait -n then
+# has no job to return: every job still recorded is such a job, whose status wait <pid> may still know.
+finish_lost_jobs() {
+  local pid status
+  for pid in "${!job_run_dir[@]}"; do
+    status=0
+    wait "$pid" 2>/dev/null || status=$?
+    finish_job "$pid" "$status"
+  done
+}
+
 # kill_qemu <run dir>
 kill_qemu() {
   local RUN_DIR=$1 pid
@@ -179,7 +190,11 @@ while [ "$next" -lt "${#scenarios[@]}" ] || [ "${#job_run_dir[@]}" -gt 0 ]; do
   else
     status=0
     wait -n -p pid || status=$?
-    finish_job "$pid" "$status"
+    if [ -n "${pid-}" ]; then
+      finish_job "$pid" "$status"
+    else
+      finish_lost_jobs
+    fi
   fi
 done
 

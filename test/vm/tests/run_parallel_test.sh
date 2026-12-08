@@ -84,6 +84,30 @@ cat >"$recipes/fake/scenarios/slow.sh" <<'EOF'
 (exec -a "fake-scenario $FAKE_VM_STATE" sleep 30)
 EOF
 
+# It kills the bash of its own job with SIGKILL while run.sh is outside wait -n, in print_tail, where the stand-in
+# tail holds it until the job is dead: then bash may report the death itself and drop the job from its list,
+# unless it is the last one started.
+cat >"$recipes/fake/scenarios/killed.sh" <<'EOF'
+for _ in {1..100}; do
+  [ ! -e "$FAKE_VM_STATE/in-tail" ] || break
+  sleep 0.05
+done
+read -r -a stat <"/proc/$BASHPID/stat"
+kill -KILL "${stat[3]}"
+: >"$FAKE_VM_STATE/job-killed"
+EOF
+mkdir "$tmp/holding-tail"
+cat >"$tmp/holding-tail/tail" <<EOF
+#!/bin/bash
+: >"\$FAKE_VM_STATE/in-tail"
+for _ in {1..100}; do
+  [ ! -e "\$FAKE_VM_STATE/job-killed" ] || break
+  sleep 0.05
+done
+exec $(command -v tail) "\$@"
+EOF
+chmod 755 "$tmp/holding-tail/tail"
+
 fresh_state() {
   rm -rf "$FAKE_VM_STATE" "$out/runs"
   mkdir -p "$FAKE_VM_STATE/vms" "$FAKE_VM_STATE/running" "$FAKE_VM_STATE/scenarios"
@@ -128,8 +152,8 @@ interrupt_fake() {
   # ignores. Its own name makes it and its subshells show up in leftovers.
   set -m
   (
-    export PATH=$tmp/bin:$PATH VM_OUT=$out VM_RECIPES=$recipes ZIG=true VM_JOBS=2
-    exec -a "fake-run $tmp/" bash test/vm/run.sh fake slow slow >"$tmp/interrupted.log" 2>&1
+    PATH=$tmp/bin:$PATH VM_OUT=$out VM_RECIPES=$recipes ZIG=true VM_JOBS=2 \
+      exec -a "fake-run $tmp/" bash test/vm/run.sh fake slow slow >"$tmp/interrupted.log" 2>&1
   ) &
   pid=$!
   set +m
@@ -182,6 +206,13 @@ t_eq "" "$(run_dirs)" "passed runs leave nothing behind"
 
 VM_JOBS=8 run_fake a
 t_eq "[run.sh] 1 scenario, 1 at a time" "$(head -n 1 <<<"$output")" "VM_JOBS above the number of scenarios is cut down"
+
+VM_JOBS=3 PATH=$tmp/holding-tail:$PATH run_fake broken killed a
+t_eq 1 "$status" "a run whose job was killed exits 1"
+t_ok "the job killed with SIGKILL is reported as failed" grep -qE '^\[run.sh\] FAIL killed \(kept ' <<<"$output"
+t_ok "the other jobs are reported next to the killed one" grep -qxF "[run.sh] PASS a" <<<"$output"
+t_eq "[run.sh] 2 of 3 failed: broken, killed" "$(tail -n 1 <<<"$output")" "the summary counts the killed job"
+t_eq "" "$(leftovers)" "the killed job's VM does not outlive run.sh"
 
 FAKE_PORTS_TAKEN=1 run_fake a
 t_eq 0 "$status" "a scenario passes when its first port is taken, on another"

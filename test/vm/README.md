@@ -1,0 +1,142 @@
+# VM tests
+
+The acceptance tests run limen inside a QEMU virtual machine. The machine boots from UEFI firmware (OVMF) into
+Limine, the way a real install does, and each scenario drives limen and the kernel hook over SSH, then checks
+`limine.conf` and, where it matters, reboots into the entries limen wrote. Everything happens on a copy of a disk
+image, with QEMU's network restricted to a forwarded SSH port on 127.0.0.1. The tests never touch the boot
+setup, the EFI variables or the disks of the machine that runs them.
+
+Only one image exists so far, `void`: a Void Linux install on btrfs with an EFI system partition, Limine, two
+kernels (one installed, one in a local package repository inside the image) and a `tester` user.
+
+## Requirements
+
+- `qemu-system-x86_64` and `qemu-img`
+- the OVMF firmware files `OVMF_CODE.4m.fd` and `OVMF_VARS.4m.fd` (the `edk2-ovmf` package on Void)
+- an `ssh` and `scp` client
+- write access to `/dev/kvm`
+- Zig, to build limen before each run
+
+Building an image needs more, and root: `sfdisk`, `losetup`, `mkfs.vfat`, `mkfs.btrfs`, `xbps-install`,
+`xbps-rindex`, `ssh-keygen`, `chroot` and the other tools `build.sh` checks for at the start. It builds on a Void
+host or in a Void container.
+
+## Getting an image
+
+An image is named after a hash of its recipe (everything under `test/vm/void/` except `lib.sh` and the
+scenarios), so editing a scenario does not rebuild it and editing the recipe does. It lives in
+`out/vm/void-<hash>`.
+
+Build it as root, because it uses loop devices and a chroot:
+
+```
+sudo test/vm/void/build.sh
+```
+
+The build installs the base system, Limine and the kernels from the Void repository, boots the result once to
+finish the setup inside the VM, and compresses the disk. It takes several minutes. When started
+through `sudo` or `doas`, it hands the finished image and the output directories it created to the invoking user,
+so the next steps run unprivileged. A failed build keeps `out/vm/void-<hash>.tmp`, including `firstboot.log`
+if the first boot was reached.
+
+Or download an image that was published for the same recipe:
+
+```
+test/vm/fetch.sh void
+```
+
+`fetch.sh` needs `curl`, and `FORGEJO_URL` and `VM_IMAGE_OWNER` (see below), or `FETCH_BASE_URL` instead. It
+exits with status 3 when no image has been published for the current recipe, and 1 on any other failure. Set
+`VM_IMAGE_TOKEN` if the package is private.
+
+## Running the scenarios
+
+As a normal user:
+
+```
+test/vm/run.sh void                       # all scenarios
+test/vm/run.sh void first-use lock        # chosen scenarios
+```
+
+`run.sh` builds limen with `zig build -Doptimize=ReleaseSafe`, then for each scenario starts a fresh VM on a
+throwaway overlay of the image, copies in the binary and `dist/`, runs the scenario and powers the VM off. It
+prints `PASS <scenario>` or `FAIL <scenario>` and exits 1 if any failed. A passing run leaves nothing behind. A
+failing one is kept in `out/vm/runs/void-<scenario>-<timestamp>-<pid>/`, with `output.log` (what the scenario
+printed), `serial.log` (the guest's console) and the `limine.conf` copies the scenario fetched. The last 40 lines
+of both logs are printed on failure.
+
+For poking around, open a VM with a window and an SSH command to log in as root:
+
+```
+test/vm/shell.sh void
+```
+
+The VM is discarded when you close it or stop the script. Set `QEMU_DISPLAY` to change the display (the default
+is `gtk`).
+
+## Scenarios
+
+The scenarios are in `test/vm/void/scenarios/`:
+
+- `first-use`: `limen sync` and `limen init` on a `limine.conf` without the block, dry runs first, then
+  `init`, `sync`, a second `sync` and a second `init` that change nothing, checking the file and
+  `limine.conf.old` byte for byte at each step.
+- `kernel-hook`: reconfiguring the kernel package runs the hook, which fills the block and writes the limen log.
+- `kernel-install-remove`: installing the second kernel adds an older-kernels entry and removing it takes the
+  entry and the files away; after each change the VM reboots into the entry limen wrote.
+- `esp-permissions`: with a root-only ESP, `limen sync --dry-run` as the unprivileged user fails with a
+  permission error and changes nothing, and succeeds as root.
+- `lock`: while another process holds `/run/limen.lock`, the kernel hook reports it and leaves `limine.conf`
+  untouched.
+
+A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/void/lib.sh`, which provide the helpers
+(`vm_ok`, `vm_run`, `vm_copy_out`, `vm_reboot`, the `assert_*` functions and the Void-specific ones).
+
+## Just recipes
+
+`just` wraps the same commands:
+
+| Recipe | Runs |
+| --- | --- |
+| `just test` | `zig build test` and `test/vm/selftest.sh` |
+| `just vm-image [image]` | `test/vm/<image>/build.sh` through `doas`, passing `XBPS_MIRROR_URL` along (use `sudo` with the script directly if you have no `doas`) |
+| `just vm-fetch [image]` | `test/vm/fetch.sh` |
+| `just vm-test [image] [scenario...]` | `test/vm/run.sh` |
+| `just vm-shell [image]` | `test/vm/shell.sh` |
+
+The image defaults to `void`.
+
+## Self-test
+
+`test/vm/selftest.sh` checks the harness scripts themselves: `shellcheck`, `shfmt -i 2 -ci` and the tests in
+`test/vm/tests/`. It needs `shellcheck`, `shfmt` and `python3`, and does not start a VM.
+
+## Environment variables
+
+| Variable | Used by | Default |
+| --- | --- | --- |
+| `VM_OUT` | all scripts | `<repo>/out/vm` |
+| `OVMF_DIR` | `run.sh`, `shell.sh`, `build.sh` | `/usr/share/edk2/x64` |
+| `ZIG` | `run.sh` | `zig` |
+| `XBPS_MIRROR_URL` | `build.sh` | `https://repo-default.voidlinux.org`; the repository is `$XBPS_MIRROR_URL/current` |
+| `QEMU_DISPLAY` | `shell.sh` | `gtk` |
+| `VM_IMAGE_TOKEN` | `fetch.sh`, `publish.sh` | none; sent as an API token, required to publish |
+| `FORGEJO_URL`, `VM_IMAGE_OWNER` | `fetch.sh`, `publish.sh` | none; the Forgejo server and the owner of its generic package registry that holds the images. Required by `publish.sh` and by `fetch.sh` unless `FETCH_BASE_URL` is set; both exit 1 with a message when they are missing |
+| `FETCH_BASE_URL` | `fetch.sh` | `$FORGEJO_URL/api/packages/$VM_IMAGE_OWNER/generic` |
+
+## Continuous integration
+
+`.forgejo/workflows/ci.yml` has two jobs, both in a Void container:
+
+- `unit` runs `zig build test`, the format check, a check that no distro names appear in `src/`, and
+  `test/vm/selftest.sh`.
+- `vm` needs `unit` and a runner that exposes `/dev/kvm` to a privileged container. It runs `fetch.sh void`;
+  if no image is published for the recipe (status 3) it builds one with `build.sh`. Then it runs every scenario.
+  On a push to `main` that built a new image, and only if the scenarios passed, it publishes the image with
+  `publish.sh`. On failure it uploads the kept run directories as an artifact.
+
+CI sets `FORGEJO_URL` and `VM_IMAGE_OWNER` from the repository it runs in. It needs one secret, `VM_IMAGE_TOKEN`
+(a token that may write packages), for fetching and publishing. The repository variable `XBPS_MIRROR_URL` is
+optional: when set, the containers and the image build use that mirror instead of the official one.
+
+Both jobs install Zig 0.17 as `zig0.17` from the `vast-packages` repository, which is public, and set `ZIG` to it.

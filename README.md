@@ -151,4 +151,10 @@ With two kernels installed, `limen sync` turns the block into:
 The entries are titled with `PRETTY_NAME` from `/etc/os-release`; set `title` in `/etc/limen.conf` to change
 it.
 
+## Development
+
+`zig build test` runs the unit and golden tests, and `just test` adds the self-test of the shell harness. The
+acceptance tests boot a virtual machine under QEMU and run limen in it; they are described in
+`test/vm/README.md`.
+
 License: GPL-3.0-or-later, see LICENSE.

@@ -1,0 +1,30 @@
+## Limen
+
+Limine entry and snapshot management.
+
+## Commit Conventions
+Always use Conventional Commits:
+
+- `feat:` - New features
+- `fix:` - Bug fixes
+- `chore:` - Maintenance tasks
+- `test:` - Tests
+- `refactor:` - Code refactoring
+- `ci:` - CI/CD changes
+- `docs:` - Documentation
+- `style:` - Code style changes
+
+## Comment Conventions
+Keep comments to a minimum — prefer code that explains itself through naming and structure.
+
+- No comment is needed when the definition name or the logic already makes the intent obvious.
+- A comment is **not** the fix for these cases — fix the code instead:
+  - The definition name diverges from what the code actually does → rename it.
+  - Simple logic is written in a needlessly complex way → simplify it.
+- Write a comment when it adds non-obvious value:
+  - Complex logic where the *why* is not intuitive even after following the code.
+  - Intentional deviations from convention — when something is done against the usual approach on purpose to achieve a goal, explain why.
+  - Do not document what the code "did before" you change something, keep it in the present, discard history. We do not need to document how the code changed in the comments.
+
+When you do write comments, describe *why* the code does something, not *what* it is doing. Comments are in English. It's okay to use comments for visual separation in HTML/CSS, but do not decorate them with symbols or try to make them "pretty".
+

@@ -1,13 +1,14 @@
 #!/bin/bash
 set -euo pipefail
+# shellcheck source=test/vm/log.sh
+. "$(dirname "$0")/log.sh"
 
 root=${VM_RECIPES:-$(cd "$(dirname "$0")" && pwd)}
 image=${1:?usage: hash.sh <image>}
 dir=$root/$image
 
 if [ ! -f "$dir/build.sh" ]; then
-  echo "hash.sh: no image recipe test/vm/$image/build.sh" >&2
-  exit 1
+  error "no image recipe test/vm/$image/build.sh"
 fi
 
 cd "$dir"

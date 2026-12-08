@@ -11,8 +11,7 @@ VM_OUT=$(realpath -m "${VM_OUT:-$repo/out/vm}")
 
 IMAGE_DIR=$(vm_image_dir "$image")
 if ! vm_image_ready "$IMAGE_DIR"; then
-  echo "shell.sh: no $image image for recipe ${IMAGE_DIR##*-}, run test/vm/$image/build.sh or test/vm/fetch.sh $image" >&2
-  exit 1
+  error "no $image image for recipe ${IMAGE_DIR##*-}, run test/vm/$image/build.sh or test/vm/fetch.sh $image"
 fi
 
 RUN_DIR=$VM_OUT/runs/$image-shell-$(date -u +%Y%m%dT%H%M%SZ)-$$

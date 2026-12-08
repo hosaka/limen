@@ -70,6 +70,7 @@ theirs later.
 
 ```
 justfile                         thin wrappers (see "Entry points")
+test/vm/log.sh                   the log functions of the harness scripts and of the justfile
 test/vm/lib.sh                   distro-neutral run helpers: overlay, VM start/stop, ssh/scp, reboot, asserts
 test/vm/run.sh                   run.sh <image> [<scenario>...]: run scenarios, default all of that image
 test/vm/hash.sh                  hash.sh <image>: the recipe hash

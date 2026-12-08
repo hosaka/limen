@@ -5,11 +5,8 @@
 set -euo pipefail
 
 vm_repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-
-fail() {
-  echo "${0##*/}: $*" >&2
-  return 1
-}
+# shellcheck source=test/vm/log.sh
+. "$vm_repo/test/vm/log.sh"
 
 assert_eq() {
   [ "$1" != "$2" ] || return 0
@@ -193,7 +190,7 @@ vm_stop() {
     vm_is_qemu "$pid" || return 0
     sleep 1
   done
-  echo "${0##*/}: the guest did not power off within 60 s, killing QEMU" >&2
+  warning "the guest did not power off within 60 s, killing QEMU"
   kill "$pid" 2>/dev/null || true
   for _ in {1..10}; do
     vm_is_qemu "$pid" || return 0

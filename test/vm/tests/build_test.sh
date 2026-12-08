@@ -41,7 +41,7 @@ chmod 755 "$passthrough"
 status=0
 msg=$(VM_SUDO=$passthrough VM_OUT=$out run_unprivileged timeout 10 test/vm/void/build.sh 2>&1) || status=$?
 t_eq 1 "$status" "build.sh exits 1 when the privilege tool does not make it root"
-t_eq "build.sh: the privilege tool did not run build.sh as root" "$msg" "build.sh names the problem"
+t_eq "[build.sh] the privilege tool did not run build.sh as root" "$msg" "build.sh names the problem"
 
 # Only what build.sh runs before the root check (and setpriv, for the drop to nobody) is on this PATH.
 bare=$tmp/bare
@@ -56,6 +56,6 @@ msg=$(
   run_unprivileged /bin/bash test/vm/void/build.sh 2>&1
 ) || status=$?
 t_eq 1 "$status" "build.sh without sudo and doas exits 1"
-t_eq "build.sh: must run as root, and neither sudo nor doas is available" "$msg" "build.sh names the problem"
+t_eq "[build.sh] must run as root, and neither sudo nor doas is available" "$msg" "build.sh names the problem"
 t_fails "build.sh without sudo and doas creates nothing" test -e "$out"
 t_done

@@ -4,15 +4,12 @@ set -euo pipefail
 # Bump to rebuild the image with newer packages: the recipe hash covers this file.
 revision=1
 
-die() {
-  echo "build.sh: $*" >&2
-  exit 1
-}
-
 recipe=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=test/vm/log.sh
+. "$recipe/../log.sh"
 if [ "$(id -u)" -ne 0 ]; then
   # A tool that runs the script without making it root would otherwise send it round forever.
-  [ -z "${LIMEN_BUILD_ELEVATED:-}" ] || die "the privilege tool did not run build.sh as root"
+  [ -z "${LIMEN_BUILD_ELEVATED:-}" ] || error "the privilege tool did not run build.sh as root"
   if [ -n "${VM_SUDO:-}" ]; then
     elevate=$VM_SUDO
   elif command -v sudo >/dev/null; then
@@ -20,7 +17,7 @@ if [ "$(id -u)" -ne 0 ]; then
   elif command -v doas >/dev/null && [ -f /etc/doas.conf ]; then
     elevate=doas
   else
-    die "must run as root, and neither sudo nor doas is available"
+    error "must run as root, and neither sudo nor doas is available"
   fi
   # doas drops the environment and sudo may, so the settings travel as arguments; empty means unset.
   exec "$elevate" env XBPS_MIRROR_URL="${XBPS_MIRROR_URL:-}" VM_OUT="${VM_OUT:-}" OVMF_DIR="${OVMF_DIR:-}" \
@@ -42,29 +39,29 @@ mirror=${XBPS_MIRROR_URL:-https://repo-default.voidlinux.org}
 btrfs_options=rw,noatime,compress=zstd:3,space_cache=v2
 
 if [ -f "$image/manifest" ]; then
-  echo "build.sh: $given_out/void-$hash is already built"
+  info "$given_out/void-$hash is already built"
   exit 0
 fi
 
 for tool in truncate sfdisk losetup mknod blkid mount umount mountpoint chroot timeout flock unshare mkfs.vfat \
   mkfs.btrfs btrfs xbps-install xbps-query xbps-rindex ssh-keygen qemu-system-x86_64 qemu-img; do
-  command -v "$tool" >/dev/null || die "$tool is required"
+  command -v "$tool" >/dev/null || error "$tool is required"
 done
-[ -w /dev/kvm ] || die "/dev/kvm is not writable"
+[ -w /dev/kvm ] || error "/dev/kvm is not writable"
 for firmware in OVMF_CODE.4m.fd OVMF_VARS.4m.fd; do
-  [ -f "$ovmf/$firmware" ] || die "no $firmware in $ovmf, install edk2-ovmf or set OVMF_DIR"
+  [ -f "$ovmf/$firmware" ] || error "no $firmware in $ovmf, install edk2-ovmf or set OVMF_DIR"
 done
 # The mounts of a private mount namespace go away with the build however it ends, SIGKILL included, so the binds
 # of the host's /dev, /proc and /sys never stay behind under out/ for an rm -rf to recurse into.
 [ -n "${LIMEN_BUILD_NS:-}" ] || LIMEN_BUILD_NS=1 exec unshare --mount --propagation private -- "$BASH" "$recipe/build.sh" "$@"
 if mountpoint -q "$mnt"; then
-  die "$mnt is still mounted by an earlier build, unmount it first"
+  error "$mnt is still mounted by an earlier build, unmount it first"
 fi
 # Through doas or sudo the image goes to the user who asked for it: run.sh runs as that user and reads its key.
 owner=${DOAS_USER:-${SUDO_USER:-}}
 [ "$owner" != root ] || owner=
 if [ -n "$owner" ]; then
-  owner_uid=$(id -u "$owner") || die "no user $owner, named by DOAS_USER or SUDO_USER"
+  owner_uid=$(id -u "$owner") || error "no user $owner, named by DOAS_USER or SUDO_USER"
   owner_gid=$(id -g "$owner")
 fi
 
@@ -75,7 +72,7 @@ current_step=
 
 step() {
   current_step=$1
-  echo "build.sh: $1"
+  info "$1"
 }
 
 cleanup() {
@@ -89,15 +86,15 @@ cleanup() {
   fi
   if [ -n "$loop" ]; then
     if mountpoint -q "$mnt"; then
-      umount -R "$mnt" || echo "build.sh: could not unmount $mnt, unmount it before the next build" >&2
+      umount -R "$mnt" || warning "could not unmount $mnt, unmount it before the next build"
     fi
     losetup -d "$loop"
   fi
   rm -f "${made_nodes[@]}"
   if [ "$status" -ne 0 ]; then
-    echo "build.sh: failed while $current_step" >&2
+    fail "failed while $current_step" || true
     if [ -d "$work" ]; then
-      echo "build.sh: kept $work" >&2
+      warning "kept $work"
     fi
     exit 1
   fi
@@ -113,12 +110,12 @@ attach() {
       [ -b "${loop}p$n" ] && break
       sleep 0.1
     done
-    dev=$(cat "/sys/block/$name/${name}p$n/dev") || die "$loop has no partition $n"
+    dev=$(cat "/sys/block/$name/${name}p$n/dev") || error "$loop has no partition $n"
     if [ ! -e "${loop}p$n" ]; then
       mknod "${loop}p$n" b "${dev%:*}" "${dev#*:}"
       made_nodes+=("${loop}p$n")
     fi
-    [ "$(stat -c %Hr:%Lr "${loop}p$n")" = "$dev" ] || die "${loop}p$n is not partition $n of $loop"
+    [ "$(stat -c %Hr:%Lr "${loop}p$n")" = "$dev" ] || error "${loop}p$n is not partition $n of $loop"
   done
 }
 
@@ -157,8 +154,9 @@ fi
 mkdir -p "$out"
 exec {lock}>"$image.lock"
 [ -z "$owner" ] || chown "$owner_uid:$owner_gid" "$image.lock"
-flock -n "$lock" || die "another build or fetch of void-$hash is running"
-step "building $image (recipe revision $revision)"
+flock -n "$lock" || error "another build or fetch of void-$hash is running"
+header "building $image (recipe revision $revision)"
+current_step="building $image"
 rm -rf --one-file-system "$work"
 mkdir -p "$mnt"
 trap cleanup EXIT
@@ -233,9 +231,9 @@ if [ -d "$efi" ]; then
 fi
 xbps_install -c "$cache" linux6.18
 mapfile -t kernels < <(find "$mnt/boot" -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n')
-[ "${#kernels[@]}" -eq 1 ] || die "expected one vmlinuz-* in /boot of the image, found ${#kernels[@]}"
+[ "${#kernels[@]}" -eq 1 ] || error "expected one vmlinuz-* in /boot of the image, found ${#kernels[@]}"
 kernel=${kernels[0]#vmlinuz-}
-[ -f "$mnt/boot/initramfs-$kernel.img" ] || die "dracut wrote no /boot/initramfs-$kernel.img"
+[ -f "$mnt/boot/initramfs-$kernel.img" ] || error "dracut wrote no /boot/initramfs-$kernel.img"
 sed -e "s/@ROOT_UUID@/$root_uuid/g" -e "s/@KERNEL@/$kernel/g" "$recipe/fixtures/limine.conf.in" \
   >"$mnt/boot/EFI/limine/limine.conf"
 
@@ -244,7 +242,7 @@ mkdir -p "$local_repo"
 xbps_install -c "$local_repo" --download-only linux6.12
 xbps-rindex -a "$local_repo"/*.xbps
 second_kernel=$(xbps-query -i --repository="$local_repo" -p pkgver linux6.12) || true
-[ -n "$second_kernel" ] || die "linux6.12 is not in the local repository $local_repo"
+[ -n "$second_kernel" ] || error "linux6.12 is not in the local repository $local_repo"
 second_kernel=${second_kernel#linux6.12-}
 
 step "setting up access"
@@ -261,7 +259,7 @@ chroot "$mnt" ssh-keygen -A
 read -r key_type key _ <"$mnt/etc/ssh/ssh_host_ed25519_key.pub"
 echo "limen-vm $key_type $key" >"$work/known_hosts"
 for service in sshd dhcpcd; do
-  [ -d "$mnt/etc/sv/$service" ] || die "the image has no service $service"
+  [ -d "$mnt/etc/sv/$service" ] || error "the image has no service $service"
   ln -s "/etc/sv/$service" "$mnt/etc/runit/runsvdir/default/"
 done
 
@@ -286,10 +284,10 @@ timeout --foreground 900 qemu-system-x86_64 \
   -append "root=UUID=$root_uuid rootflags=subvol=@ rw console=ttyS0,115200 rd.shell=0 rd.emergency=poweroff rd.retry=30 panic=10" \
   -nic none -display none -no-reboot -pidfile "$work/qemu.pid" \
   -serial "file:$work/firstboot.log" || qemu_status=$?
-[ "$qemu_status" -ne 124 ] || die "the first boot did not power off within 900 seconds, see $work/firstboot.log"
-[ "$qemu_status" -eq 0 ] || die "QEMU failed during the first boot (exit $qemu_status), see $work/firstboot.log"
+[ "$qemu_status" -ne 124 ] || error "the first boot did not power off within 900 seconds, see $work/firstboot.log"
+[ "$qemu_status" -eq 0 ] || error "QEMU failed during the first boot (exit $qemu_status), see $work/firstboot.log"
 grep -q 'limen-firstboot: done' "$work/firstboot.log" ||
-  die "the first boot did not finish, see $work/firstboot.log"
+  error "the first boot did not finish, see $work/firstboot.log"
 
 step "removing the first-boot service"
 attach
@@ -326,4 +324,4 @@ if [ -n "$owner" ]; then
   step "handing $image to $owner"
   chown -R "$owner_uid:$owner_gid" "$image"
 fi
-echo "build.sh: built $image"
+success "built $image"

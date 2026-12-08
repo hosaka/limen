@@ -13,5 +13,5 @@ status=0
 # With ZIG=false, a run that gets past the check stops at the build instead of building limen.
 msg=$(VM_OUT=$tmp/out ZIG=false run_unprivileged test/vm/run.sh void 2>&1) || status=$?
 t_eq 1 "$status" "run.sh with an unreadable key exits 1"
-t_eq "run.sh: cannot read the image's ssh key $image/id_ed25519; an image built as root without doas or sudo belongs to root, chown -R it to your user" "$msg" "run.sh names the unreadable key"
+t_eq "[run.sh] cannot read the image's ssh key $image/id_ed25519; an image built as root without doas or sudo belongs to root, chown -R it to your user" "$msg" "run.sh names the unreadable key"
 t_done

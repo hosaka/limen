@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 # Sourced by every *_test.sh; run from the repository root.
+# Without a timestamp, the messages of the scripts under test compare exactly.
+export CI=true
 passed=0
 failed=0
 tmp=$(mktemp -d)

@@ -1,18 +1,19 @@
 #!/bin/bash
 set -euo pipefail
+# shellcheck source=test/vm/log.sh
+. "$(dirname "$0")/log.sh"
 
 cd "$(dirname "$0")/../.."
 
 failed=0
 
 for t in test/vm/tests/*_test.sh; do
-  echo "== $t"
+  header "$t"
   bash "$t" || failed=1
 done
 
 if [ "$failed" -eq 0 ]; then
-  echo "selftest: ok"
+  success "ok"
 else
-  echo "selftest: failed" >&2
-  exit 1
+  error "failed"
 fi

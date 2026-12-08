@@ -8,11 +8,11 @@ unset VM_IMAGE_TOKEN
 status=0
 msg=$(env -u FETCH_BASE_URL -u FORGEJO_URL -u VM_IMAGE_OWNER VM_OUT="$tmp/out" test/vm/fetch.sh void 2>&1) || status=$?
 t_eq 1 "$status" "fetch without a forge configured exits 1"
-t_eq "fetch.sh: set FORGEJO_URL and VM_IMAGE_OWNER (the forge and owner that publish the images)" "$msg" "fetch names the missing settings"
+t_eq "[fetch.sh] set FORGEJO_URL and VM_IMAGE_OWNER (the forge and owner that publish the images)" "$msg" "fetch names the missing settings"
 status=0
 msg=$(env -u VM_IMAGE_TOKEN -u FORGEJO_URL -u VM_IMAGE_OWNER test/vm/publish.sh void 2>&1) || status=$?
 t_eq 1 "$status" "publish without a forge configured exits 1"
-t_eq "publish.sh: set FORGEJO_URL and VM_IMAGE_OWNER (the forge and owner that publish the images)" "$msg" "publish names the missing settings"
+t_eq "[publish.sh] set FORGEJO_URL and VM_IMAGE_OWNER (the forge and owner that publish the images)" "$msg" "publish names the missing settings"
 
 if ! command -v python3 >/dev/null; then
   echo "SKIP fetch_test: no python3"
@@ -56,7 +56,7 @@ t_ok "fetched image is ready" test -f "$tmp/out/fake-$h/manifest"
 t_eq 600 "$(stat -c %a "$tmp/out/fake-$h/id_ed25519")" "private key is 600"
 t_eq 6 "$(find "$tmp/out/fake-$h" -type f | wc -l)" "fetched image has six files"
 t_fails "no tmp directory is left after a fetch" test -e "$tmp/out/fake-$h.tmp"
-t_eq "fetch.sh: $tmp/out/fake-$h is already here" "$(VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fetch.sh fake)" "a ready image is not fetched again"
+t_eq "[fetch.sh] $tmp/out/fake-$h is already here" "$(VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fetch.sh fake 2>&1)" "a ready image is not fetched again"
 mkdir -p "$tmp/out/other-$h2.tmp"
 echo junk >"$tmp/out/other-$h2.tmp/disk.qcow2"
 status=0
@@ -110,7 +110,7 @@ flock -n "$busy"
 status=0
 msg=$(VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fetch.sh busy 2>&1) || status=$?
 t_eq 1 "$status" "fetch while the recipe is locked exits 1"
-t_eq "fetch.sh: another build or fetch of busy-$h6 is running" "$msg" "fetch names the running build or fetch"
+t_eq "[fetch.sh] another build or fetch of busy-$h6 is running" "$msg" "fetch names the running build or fetch"
 t_fails "a locked fetch leaves no tmp dir" test -e "$tmp/out/busy-$h6.tmp"
 t_fails "a locked fetch leaves no image" test -e "$tmp/out/busy-$h6"
 exec {busy}>&-
@@ -190,15 +190,15 @@ status=0
 msg=$(VM_IMAGE_TOKEN=wrong FORGEJO_URL=$registry VM_IMAGE_OWNER=x VM_OUT=$tmp/out VM_RECIPES=$tmp \
   test/vm/publish.sh secret 2>&1) || status=$?
 t_eq 1 "$status" "publish with a refused delete exits 1"
-t_ok "publish names the file it could not delete" grep -qx "publish.sh: deleting manifest failed with HTTP status 401" <<<"$msg"
+t_ok "publish names the file it could not delete" grep -qxF "[publish.sh] deleting manifest failed with HTTP status 401" <<<"$msg"
 status=0
 msg=$(VM_IMAGE_TOKEN=$token FORGEJO_URL=$registry VM_IMAGE_OWNER=x VM_OUT=$tmp/out VM_RECIPES=$tmp \
   test/vm/publish.sh secret 2>&1) || status=$?
 t_eq 1 "$status" "publish with a refused upload exits 1"
-t_ok "publish names the file it could not upload" grep -qx "publish.sh: uploading disk.qcow2 failed" <<<"$msg"
+t_ok "publish names the file it could not upload" grep -qxF "[publish.sh] uploading disk.qcow2 failed" <<<"$msg"
 status=0
 msg=$(VM_IMAGE_TOKEN=$token FORGEJO_URL=http://127.0.0.1:$dead VM_IMAGE_OWNER=x VM_OUT=$tmp/out VM_RECIPES=$tmp \
   test/vm/publish.sh secret 2>&1) || status=$?
 t_eq 1 "$status" "publish to an unreachable registry exits 1"
-t_ok "publish to an unreachable registry names the file" grep -qx "publish.sh: deleting manifest failed" <<<"$msg"
+t_ok "publish to an unreachable registry names the file" grep -qxF "[publish.sh] deleting manifest failed" <<<"$msg"
 t_done

@@ -6,12 +6,12 @@ source "$(dirname "$0")/lib.sh"
 image=${1:?usage: publish.sh <image>}
 
 if [ -z "${FORGEJO_URL:-}" ] || [ -z "${VM_IMAGE_OWNER:-}" ]; then
-  fail "set FORGEJO_URL and VM_IMAGE_OWNER (the forge and owner that publish the images)" || exit 1
+  error "set FORGEJO_URL and VM_IMAGE_OWNER (the forge and owner that publish the images)"
 fi
-[ -n "${VM_IMAGE_TOKEN:-}" ] || fail "VM_IMAGE_TOKEN is not set" || exit 1
+[ -n "${VM_IMAGE_TOKEN:-}" ] || error "VM_IMAGE_TOKEN is not set"
 
 dir=$(vm_image_dir "$image")
-vm_image_ready "$dir" || fail "$dir is not a built image; run just vm build first" || exit 1
+vm_image_ready "$dir" || error "$dir is not a built image; run just vm build first"
 hash=${dir##*-}
 base=$FORGEJO_URL/api/packages/$VM_IMAGE_OWNER/generic/limen-vm-$image/$hash
 
@@ -24,17 +24,17 @@ request() {
 delete() {
   local code
   code=$(request --request DELETE --output /dev/null --write-out '%{http_code}' "$base/$1") ||
-    fail "deleting $1 failed" || exit 1
+    error "deleting $1 failed"
   case $code in
     2?? | 404) ;;
-    *) fail "deleting $1 failed with HTTP status $code" || exit 1 ;;
+    *) error "deleting $1 failed with HTTP status $code" ;;
   esac
 }
 
 upload() {
-  echo "publish.sh: uploading $1"
+  info "uploading $1"
   request --fail --request PUT --upload-file "$dir/$1" --output /dev/null "$base/$1" ||
-    fail "uploading $1 failed" || exit 1
+    error "uploading $1 failed"
 }
 
 # The registry refuses to overwrite, so each file is deleted first. The manifest goes first and last: without

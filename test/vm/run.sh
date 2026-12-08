@@ -5,11 +5,6 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=test/vm/lib.sh
 . "$repo/test/vm/lib.sh"
 
-die() {
-  echo "run.sh: $*" >&2
-  exit 1
-}
-
 image=${1:?usage: run.sh <image> [<scenario>...]}
 shift
 # QEMU changes to / when it daemonizes, so every path it is given must be absolute.
@@ -18,10 +13,10 @@ cd "$repo"
 
 IMAGE_DIR=$(vm_image_dir "$image")
 if ! vm_image_ready "$IMAGE_DIR"; then
-  die "no $image image for recipe ${IMAGE_DIR##*-}, run test/vm/$image/build.sh or test/vm/fetch.sh $image"
+  error "no $image image for recipe ${IMAGE_DIR##*-}, run test/vm/$image/build.sh or test/vm/fetch.sh $image"
 fi
 if [ ! -r "$IMAGE_DIR/id_ed25519" ]; then
-  die "cannot read the image's ssh key $IMAGE_DIR/id_ed25519; an image built as root without doas or sudo belongs to root, chown -R it to your user"
+  error "cannot read the image's ssh key $IMAGE_DIR/id_ed25519; an image built as root without doas or sudo belongs to root, chown -R it to your user"
 fi
 
 scenarios=("$@")
@@ -31,10 +26,10 @@ if [ "${#scenarios[@]}" -eq 0 ]; then
     name=${path##*/}
     scenarios+=("${name%.sh}")
   done
-  [ "${#scenarios[@]}" -gt 0 ] || die "no scenarios in test/vm/$image/scenarios"
+  [ "${#scenarios[@]}" -gt 0 ] || error "no scenarios in test/vm/$image/scenarios"
 fi
 for scenario in "${scenarios[@]}"; do
-  [ -f "test/vm/$image/scenarios/$scenario.sh" ] || die "no scenario test/vm/$image/scenarios/$scenario.sh"
+  [ -f "test/vm/$image/scenarios/$scenario.sh" ] || error "no scenario test/vm/$image/scenarios/$scenario.sh"
 done
 
 "${ZIG:-zig}" build -Doptimize=ReleaseSafe
@@ -59,7 +54,7 @@ boot_guest() {
 }
 
 print_tail() {
-  echo "== $1 (last 40 lines)"
+  info "== $1 (last 40 lines)"
   # The firmware and Limine draw on the serial line with terminal control sequences, which must not reach the
   # terminal.
   tail -n 40 "$RUN_DIR/$1" 2>/dev/null | LC_ALL=C tr -cd '[:print:]\t\n' || true
@@ -88,11 +83,11 @@ for scenario in "${scenarios[@]}"; do
   fi
   vm_stop >>"$RUN_DIR/output.log" 2>&1
   if [ "$status" -eq 0 ]; then
-    echo "PASS $scenario"
+    success "PASS $scenario"
     rm -rf "$RUN_DIR"
   else
     failed=1
-    echo "FAIL $scenario (kept $RUN_DIR)"
+    fail "FAIL $scenario (kept $RUN_DIR)" || true
     print_tail output.log
     print_tail serial.log
   fi

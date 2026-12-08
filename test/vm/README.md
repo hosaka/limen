@@ -66,7 +66,7 @@ test/vm/run.sh void first-use lock        # chosen scenarios
 
 `run.sh` builds limen with `zig build -Doptimize=ReleaseSafe`, then for each scenario starts a fresh VM on a
 throwaway overlay of the image, copies in the binary and `dist/`, runs the scenario and powers the VM off. It
-prints `PASS <scenario>` or `FAIL <scenario>` and exits 1 if any failed. A passing run leaves nothing behind. A
+reports `PASS <scenario>` or `FAIL <scenario>` and exits 1 if any failed. A passing run leaves nothing behind. A
 failing one is kept in `out/vm/runs/void-<scenario>-<timestamp>-<pid>/`, with `output.log` (what the scenario
 printed), `serial.log` (the guest's console) and the `limine.conf` copies the scenario fetched. The last 40 lines
 of both logs are printed on failure.
@@ -116,6 +116,13 @@ The image defaults to `void`. `just usage vm test` shows a recipe's arguments.
 
 `just lint` and `just init` need [mise](https://mise.jdx.dev); run `just init` once to install the linters pinned
 in `mise.toml` and the git hook that runs them on commit. The other recipes do not need it.
+
+## Log messages
+
+Every script prints through `test/vm/log.sh`, which the justfile uses too: `info`, `success`, `header`,
+`warning`, `error` (prints and exits 1) and `fail` (prints and returns 1). Messages go to stderr as
+`[<tag>][HH:MM:SS] <message>`, where the tag is the script's name unless the script sets `tag`. When `CI` is set
+the time is left out, as CI log viewers add their own. Colour is used only when stderr is a terminal.
 
 ## Self-test
 

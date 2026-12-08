@@ -4,29 +4,50 @@ const Dir = Io.Dir;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const build_options = @import("build_options");
+const cli = @import("cli.zig");
 const commands = @import("commands.zig");
 const config_file = @import("config.zig");
+const esp_files = @import("esp.zig");
+const lock = @import("lock.zig");
+const log = @import("log.zig");
+const snapshots = @import("snapshots.zig");
 
 const cases_dir = build_options.testdata_dir ++ "/sync";
 const conf_path = "boot/EFI/limine/limine.conf";
+const limen_path = "boot/limen";
+const store_path = "boot/limen/store";
 const section_prefix = "--- ";
+const file_section_prefix = "file ";
 
 // A case file is a list of sections, each started by a "--- name" line: tree (files, one per line, "path <<< content"
-// or a trailing "/" for a directory), config, limine.conf (input), expected (final limine.conf) or error (stderr of a
-// failing run), stdout and stderr of the first run, and log (the first run's log line without its timestamp).
+// or a trailing "/" for a directory), "file <path>" (a file whose content is the whole section), config,
+// limine.conf (input), mountinfo and cmdline (the running system; without both the root is not the running
+// system), space ("<free> <total>" of the ESP in bytes), command (the command line after "limen", default sync),
+// expected (final limine.conf) or error (stderr of a failing run), stdout and stderr of the first run, log (the
+// first run's log line without its timestamp) and remaining (every file under boot/limen after the first run,
+// sorted).
+const File = struct { path: []const u8, content: []const u8 };
+
 const Case = struct {
     tree: []const u8 = "",
+    files: []const File = &.{},
     config: ?[]const u8 = null,
     limine_conf: ?[]const u8 = null,
+    mountinfo: ?[]const u8 = null,
+    cmdline: ?[]const u8 = null,
+    space: ?[]const u8 = null,
+    command: []const u8 = "sync",
     expected: ?[]const u8 = null,
     @"error": ?[]const u8 = null,
     stdout: ?[]const u8 = null,
     stderr: ?[]const u8 = null,
     log: ?[]const u8 = null,
+    remaining: ?[]const u8 = null,
 };
 
-fn parseCase(text: []const u8) !Case {
+fn parseCase(arena: Allocator, text: []const u8) !Case {
     var result: Case = .{};
+    var files: std.ArrayList(File) = .empty;
     var section: ?[]const u8 = null;
     var start: usize = 0;
     var offset: usize = 0;
@@ -35,23 +56,34 @@ fn parseCase(text: []const u8) !Case {
         const line = text[offset..end];
         const next = @min(end + 1, text.len + 1);
         if (std.mem.startsWith(u8, line, section_prefix)) {
-            if (section) |name| try setSection(&result, name, text[start..offset]);
+            if (section) |name| try setSection(arena, &result, &files, name, text[start..offset]);
             section = line[section_prefix.len..];
             start = @min(next, text.len);
         }
         offset = next;
     }
-    if (section) |name| try setSection(&result, name, text[start..]);
+    if (section) |name| try setSection(arena, &result, &files, name, text[start..]);
+    result.files = files.items;
     return result;
 }
 
-fn setSection(result: *Case, name: []const u8, content: []const u8) !void {
-    if (std.mem.eql(u8, name, "tree")) {
+fn setSection(arena: Allocator, result: *Case, files: *std.ArrayList(File), name: []const u8, content: []const u8) !void {
+    if (std.mem.startsWith(u8, name, file_section_prefix)) {
+        try files.append(arena, .{ .path = name[file_section_prefix.len..], .content = content });
+    } else if (std.mem.eql(u8, name, "tree")) {
         result.tree = content;
     } else if (std.mem.eql(u8, name, "config")) {
         result.config = content;
     } else if (std.mem.eql(u8, name, "limine.conf")) {
         result.limine_conf = content;
+    } else if (std.mem.eql(u8, name, "mountinfo")) {
+        result.mountinfo = content;
+    } else if (std.mem.eql(u8, name, "cmdline")) {
+        result.cmdline = content;
+    } else if (std.mem.eql(u8, name, "space")) {
+        result.space = content;
+    } else if (std.mem.eql(u8, name, "command")) {
+        result.command = content;
     } else if (std.mem.eql(u8, name, "expected")) {
         result.expected = content;
     } else if (std.mem.eql(u8, name, "error")) {
@@ -62,9 +94,29 @@ fn setSection(result: *Case, name: []const u8, content: []const u8) !void {
         result.stderr = content;
     } else if (std.mem.eql(u8, name, "log")) {
         result.log = content;
+    } else if (std.mem.eql(u8, name, "remaining")) {
+        result.remaining = content;
     } else {
         return error.UnknownSection;
     }
+}
+
+fn parseCommand(arena: Allocator, text: []const u8) !cli.Invocation {
+    var args: std.ArrayList([]const u8) = .empty;
+    var words = std.mem.tokenizeAny(u8, text, " \t\n");
+    while (words.next()) |word| try args.append(arena, word);
+    return switch (try cli.parse(arena, args.items)) {
+        .run => |invocation| invocation,
+        else => error.InvalidCaseCommand,
+    };
+}
+
+fn parseSpace(text: []const u8) !esp_files.Space {
+    var words = std.mem.tokenizeAny(u8, text, " \t\n");
+    const free = try std.fmt.parseInt(u64, words.next() orelse return error.InvalidCaseSpace, 10);
+    const total = try std.fmt.parseInt(u64, words.next() orelse return error.InvalidCaseSpace, 10);
+    if (words.next() != null) return error.InvalidCaseSpace;
+    return .{ .free = free, .total = total };
 }
 
 fn buildTree(dir: Dir, tree: []const u8) !void {
@@ -100,9 +152,60 @@ fn exists(dir: Dir, path: []const u8) !bool {
     return true;
 }
 
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
+
+const Listing = struct { text: []const u8, file_bytes: u64 };
+
+// Lists the entries under sub_path, sorted, one per line; with contents, files carry what they hold.
+fn listTree(arena: Allocator, root: Dir, sub_path: []const u8, with_contents: bool) !Listing {
+    var dir = root.openDir(testing.io, sub_path, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return .{ .text = "", .file_bytes = 0 },
+        else => return err,
+    };
+    defer dir.close(testing.io);
+    var lines: std.ArrayList([]const u8) = .empty;
+    var file_bytes: u64 = 0;
+    var walker = try dir.walk(arena);
+    defer walker.deinit();
+    while (try walker.next(testing.io)) |entry| {
+        const path = if (std.mem.eql(u8, sub_path, "."))
+            try arena.dupe(u8, entry.path)
+        else
+            try std.fs.path.join(arena, &.{ sub_path, entry.path });
+        // The log grows and the lock file appears with every run that is not a dry run.
+        if (std.mem.eql(u8, path, log.path) or std.mem.eql(u8, path, lock.path)) continue;
+        if (entry.kind == .directory) {
+            if (with_contents) try lines.append(arena, try std.fmt.allocPrint(arena, "{s}/\n", .{path}));
+            continue;
+        }
+        file_bytes += (try entry.dir.statFile(testing.io, entry.basename, .{})).size;
+        if (!with_contents) {
+            try lines.append(arena, try std.fmt.allocPrint(arena, "{s}\n", .{path}));
+            continue;
+        }
+        const content = try entry.dir.readFileAlloc(testing.io, entry.basename, arena, .limited(16 * 1024 * 1024));
+        try lines.append(arena, try std.fmt.allocPrint(arena, "{s} <<< {s}\n", .{ path, content }));
+    }
+    std.mem.sort([]const u8, lines.items, {}, lessThan);
+    return .{ .text = try std.mem.concat(arena, u8, lines.items), .file_bytes = file_bytes };
+}
+
+fn snapshotTree(arena: Allocator, root: Dir) ![]const u8 {
+    return (try listTree(arena, root, ".", true)).text;
+}
+
+const Setup = struct {
+    config: config_file.Config,
+    invocation: cli.Invocation,
+    live: ?snapshots.Live,
+    space: ?esp_files.Space,
+};
+
 const Run = struct { exit: commands.Exit, out: []const u8, err: []const u8 };
 
-fn run(arena: Allocator, root: Dir, config: config_file.Config) !Run {
+fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
     var out: Io.Writer.Allocating = .init(arena);
     var err: Io.Writer.Allocating = .init(arena);
     const ctx: commands.Context = .{
@@ -110,13 +213,20 @@ fn run(arena: Allocator, root: Dir, config: config_file.Config) !Run {
         .arena = arena,
         .root = root,
         .root_display = "",
-        .config = config,
-        .dry_run = false,
-        .verbose = false,
+        .config = setup.config,
+        .dry_run = setup.invocation.options.dry_run,
+        .verbose = setup.invocation.options.verbose,
         .out = &out.writer,
         .err = &err.writer,
+        .live = setup.live,
+        .space_override = setup.space,
     };
-    return .{ .exit = commands.sync(&ctx, .interactive), .out = out.written(), .err = err.written() };
+    const exit = switch (setup.invocation.command) {
+        .sync => commands.sync(&ctx, .interactive),
+        .kernel_hook => commands.sync(&ctx, .hook),
+        else => return error.UnsupportedCaseCommand,
+    };
+    return .{ .exit = exit, .out = out.written(), .err = err.written() };
 }
 
 fn lastLine(text: []const u8) []const u8 {
@@ -129,24 +239,33 @@ fn runCase(arena: Allocator, case: Case) !void {
     defer tmp.cleanup();
     const root = tmp.dir;
     try buildTree(root, case.tree);
+    for (case.files) |file| try writeFile(root, file.path, file.content);
     const input = case.limine_conf orelse return error.MissingLimineConf;
     try writeFile(root, conf_path, input);
 
-    const config = if (case.config) |text| switch (try config_file.parse(arena, text)) {
-        .ok => |parsed| parsed,
-        .invalid => return error.InvalidCaseConfig,
-    } else config_file.Config{};
-
     if (case.expected != null and case.@"error" != null) return error.ExpectedAndError;
+    if ((case.mountinfo == null) != (case.cmdline == null)) return error.MountinfoWithoutCmdline;
+    var setup: Setup = .{
+        .config = if (case.config) |text| switch (try config_file.parse(arena, text)) {
+            .ok => |parsed| parsed,
+            .invalid => return error.InvalidCaseConfig,
+        } else .{},
+        .invocation = try parseCommand(arena, case.command),
+        .live = if (case.mountinfo) |mountinfo| .{ .mountinfo = mountinfo, .cmdline = case.cmdline.? } else null,
+        .space = if (case.space) |text| try parseSpace(text) else null,
+    };
+    const dry_run = setup.invocation.options.dry_run;
 
-    const first = try run(arena, root, config);
+    const initial_tree = try snapshotTree(arena, root);
+    const initial_store_bytes = (try listTree(arena, root, store_path, false)).file_bytes;
+    const first = try run(arena, root, setup);
     const final_conf = try readAll(arena, root, conf_path);
 
     if (case.@"error") |expected_error| {
         try testing.expectEqual(commands.Exit.failure, first.exit);
         try testing.expectEqualStrings(expected_error, first.err);
         try testing.expectEqualStrings(input, final_conf);
-        try testing.expect(!try exists(root, conf_path ++ ".old"));
+        try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
         return;
     }
 
@@ -159,20 +278,34 @@ fn runCase(arena: Allocator, case: Case) !void {
     if (case.stdout) |stdout| try testing.expectEqualStrings(stdout, first.out);
     try testing.expectEqualStrings(case.stderr orelse "", first.err);
     if (case.log) |expected_log| {
-        const log_text = try readAll(arena, root, "var/log/limen.log");
+        const log_text = try readAll(arena, root, log.path);
         const first_line = log_text[0 .. std.mem.findScalar(u8, log_text, '\n') orelse log_text.len];
         const after_timestamp = std.mem.findScalar(u8, first_line, ' ') orelse return error.MalformedLogLine;
         try testing.expectEqualStrings(std.mem.trimEnd(u8, expected_log, "\n"), first_line[after_timestamp + 1 ..]);
     }
+    const store_listing = try listTree(arena, root, store_path, false);
+    if (case.remaining) |remaining| {
+        try testing.expectEqualStrings(remaining, (try listTree(arena, root, limen_path, false)).text);
+    }
 
-    const second = try run(arena, root, config);
+    // The ESP's free space follows the store, so the second run sees what the first one removed or added.
+    if (setup.space) |*space| space.free = space.free + initial_store_bytes - store_listing.file_bytes;
+    const settled_tree = try snapshotTree(arena, root);
+    const second = try run(arena, root, setup);
     try testing.expectEqual(commands.Exit.ok, second.exit);
-    try testing.expectEqualStrings(expected, try readAll(arena, root, conf_path));
-    try testing.expect(std.mem.endsWith(u8, lastLine(second.out), "unchanged"));
-    try testing.expect(std.mem.find(u8, second.out, "from the limine package") == null);
+    try testing.expectEqualStrings(settled_tree, try snapshotTree(arena, root));
+    if (!dry_run) {
+        if (second.out.len > 0) try testing.expect(std.mem.endsWith(u8, lastLine(second.out), "unchanged"));
+        for ([_][]const u8{ "from the limine package", "dropped", "removed" }) |change| {
+            try testing.expect(std.mem.find(u8, second.out, change) == null);
+        }
+    }
     if (try exists(root, "var/log")) {
-        const log_text = try readAll(arena, root, "var/log/limen.log");
-        try testing.expectEqual(@as(usize, 2), std.mem.count(u8, log_text, "\n"));
+        const log_text = readAll(arena, root, log.path) catch |err| switch (err) {
+            error.FileNotFound => "",
+            else => return err,
+        };
+        try testing.expectEqual(@as(usize, if (dry_run) 0 else 2), std.mem.count(u8, log_text, "\n"));
     }
 }
 
@@ -189,7 +322,7 @@ test "every sync case file" {
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         const text = try dir.readFileAlloc(testing.io, entry.name, arena, .limited(1024 * 1024));
-        const case = try parseCase(text);
+        const case = try parseCase(arena, text);
         runCase(arena, case) catch |err| {
             std.debug.print("sync case {s} failed: {s}\n", .{ entry.name, @errorName(err) });
             failed = true;

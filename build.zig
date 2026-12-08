@@ -26,5 +26,8 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run limen").dependOn(&run_cmd.step);
 
     const tests = b.addTest(.{ .root_module = mod });
-    b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(tests).step);
+    const run_tests = b.addRunArtifact(tests);
+    // The golden cases read testdata/ at run time, which the build cache does not track.
+    run_tests.has_side_effects = true;
+    b.step("test", "Run unit tests").dependOn(&run_tests.step);
 }

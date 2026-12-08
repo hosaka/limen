@@ -97,6 +97,12 @@ for num in "$manual" "${pair3%..*}"; do
   entry=$(void_snapshot_entry "$num")
   [ -n "$entry" ] || fail "snapshot $num has no entry at the end of the day"
 done
+timeline=$(vm_ok "grep -lx '  <cleanup>timeline</cleanup>' /.snapshots/*/info.xml | cut -d / -f 3 | sort -n")
+[ -n "$timeline" ] || fail "no timeline snapshot at the end of the day"
+for num in $timeline; do
+  entry=$(void_snapshot_entry "$num")
+  [ -n "$entry" ] || fail "timeline snapshot $num has no entry at the end of the day"
+done
 
 log=$(vm_ok "cat /var/log/limen.log")
 for num in ${pair1#*..} ${pair2#*..} ${pair3#*..}; do

@@ -56,8 +56,8 @@ const PluginJob = struct {
     action: Action,
     num: u32,
 
-    pub fn run(self: PluginJob, ctx: *const Context, target: state.Target, conf: state.Conf, outcome: *Outcome) Exit {
-        var ready = switch (prepare(ctx, .plugin, target, conf, self.action == .create or ctx.verbose, outcome)) {
+    pub fn run(self: PluginJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+        var ready = switch (prepare(ctx, .plugin, target, conf, env, self.action == .create or ctx.verbose, outcome)) {
             .ready => |ready| ready,
             .exit => |exit| return exit,
         };
@@ -113,13 +113,7 @@ const no_block = "{s} has no snapshots block: add the lines '" ++ limine_conf.sn
     limine_conf.snapshots_end ++ "', nothing was changed";
 
 /// Refuses what no snapshot command can do, then reads what they plan from.
-fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Conf, with_modules: bool, outcome: *Outcome) Prepared {
-    const env = commands.snapshotEnvironment(ctx) catch
-        return .{ .exit = outcome.fail(ctx, "could not read the system state: out of memory, nothing was changed", .{}) };
-    switch (env.booted) {
-        .normal => {},
-        .snapshot => |num| return .{ .exit = commands.refuseSnapshotBoot(ctx, mode, outcome, num) },
-    }
+fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Conf, env: snapshots.Environment, with_modules: bool, outcome: *Outcome) Prepared {
     switch (env.support) {
         .active => {},
         .off => return .{ .exit = outcome.refuse(ctx, mode, "snapshot support is not active (snapshots = off), nothing was changed", .{}) },
@@ -273,8 +267,8 @@ const CaptureJob = struct {
     /// so that the menu never keeps an entry that boots the new snapshot with the old one's kernel.
     stale_record: ?u32 = null,
 
-    pub fn run(self: CaptureJob, ctx: *const Context, target: state.Target, conf: state.Conf, outcome: *Outcome) Exit {
-        var ready = switch (prepare(ctx, self.mode, target, conf, true, outcome)) {
+    pub fn run(self: CaptureJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+        var ready = switch (prepare(ctx, self.mode, target, conf, env, true, outcome)) {
             .ready => |ready| ready,
             .exit => |exit| return exit,
         };
@@ -451,8 +445,8 @@ fn removeStaleRecord(ctx: *const Context, target: state.Target, conf: state.Conf
 const EliminateJob = struct {
     numbers: []const u32,
 
-    pub fn run(self: EliminateJob, ctx: *const Context, target: state.Target, conf: state.Conf, outcome: *Outcome) Exit {
-        var ready = switch (prepare(ctx, .interactive, target, conf, ctx.verbose, outcome)) {
+    pub fn run(self: EliminateJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+        var ready = switch (prepare(ctx, .interactive, target, conf, env, ctx.verbose, outcome)) {
             .ready => |ready| ready,
             .exit => |exit| return exit,
         };

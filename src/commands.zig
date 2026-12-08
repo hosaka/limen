@@ -225,13 +225,14 @@ pub fn sync(ctx: *const Context, mode: Mode) Exit {
 const SyncJob = struct {
     mode: Mode,
 
-    pub fn run(self: SyncJob, ctx: *const Context, target: state.Target, conf: state.Conf, outcome: *Outcome) Exit {
-        return syncLocked(ctx, target, conf, self.mode, outcome);
+    pub fn run(self: SyncJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+        return syncLocked(ctx, target, conf, env, self.mode, outcome);
     }
 };
 
-/// Opens the ESP and limine.conf, then holds the lock while `job.run(ctx, target, conf, outcome)` reads, plans and
-/// executes, and logs its outcome under the command's name.
+/// Opens the ESP and limine.conf and refuses a snapshot boot, then holds the lock while
+/// `job.run(ctx, target, conf, env, outcome)` reads, plans and executes, and logs its outcome under the command's
+/// name.
 pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, job: anytype) Exit {
     const io = ctx.io;
     var read_failure: state.ReadFailure = undefined;
@@ -251,6 +252,14 @@ pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, job: anyt
     };
     defer conf.dir.close(io);
 
+    const env = snapshotEnvironment(ctx) catch {
+        ctx.err.writeAll("limen: could not read the system state: out of memory, nothing was changed\n") catch {};
+        return .failure;
+    };
+    switch (env.booted) {
+        .normal => {},
+        .snapshot => |num| return refuseInSnapshotBoot(ctx, mode, command, num),
+    }
     if (!ctx.dry_run and !ctx.privileged) {
         printNeedsRoot(ctx.err, command);
         return .failure;
@@ -259,8 +268,21 @@ pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, job: anyt
     defer if (lock_file) |file| file.close(io);
 
     var outcome: Outcome = .{};
-    const exit = job.run(ctx, target, conf, &outcome);
+    const exit = job.run(ctx, target, conf, env, &outcome);
     if (!ctx.dry_run) appendLog(ctx, command, outcome.text);
+    return exit;
+}
+
+// A snapshot boot is refused before anything else is read and before the root check, so that neither an I/O error
+// nor a missing root can make the kernel hook fail (spec 8.8). The lock only guards the log line, which is left out
+// when the lock cannot be taken.
+fn refuseInSnapshotBoot(ctx: *const Context, mode: Mode, command: []const u8, num: ?u32) Exit {
+    var outcome: Outcome = .{};
+    const exit = refuseSnapshotBoot(ctx, mode, &outcome, num);
+    if (ctx.dry_run or !ctx.privileged) return exit;
+    const lock_file = acquireLock(ctx) catch return exit;
+    defer if (lock_file) |file| file.close(ctx.io);
+    appendLog(ctx, command, outcome.text);
     return exit;
 }
 
@@ -323,43 +345,24 @@ fn appendLog(ctx: *const Context, command: []const u8, outcome: []const u8) void
 }
 
 pub fn init(ctx: *const Context, cmdline_arg: ?[]const u8) Exit {
-    const io = ctx.io;
-    var read_failure: state.ReadFailure = undefined;
-    const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config, &read_failure) catch |err| {
-        printOpenFailure(ctx, err, read_failure);
-        return .failure;
-    } orelse {
-        printMissingEsp(ctx);
-        return .failure;
-    };
-    defer target.esp.close(io);
-    const conf = target.conf orelse {
-        printConfLookupFailure(ctx, target);
-        return .failure;
-    };
-    defer conf.dir.close(io);
-
-    const lock_file = acquireLock(ctx) catch return .failure;
-    defer if (lock_file) |file| file.close(io);
-
-    var outcome: Outcome = .{};
-    const exit = initLocked(ctx, target, conf, cmdline_arg, &outcome);
-    if (!ctx.dry_run) appendLog(ctx, "init", outcome.text);
-    return exit;
+    const job: InitJob = .{ .cmdline_arg = cmdline_arg };
+    return runLocked(ctx, .interactive, "init", job);
 }
 
-fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, cmdline_arg: ?[]const u8, outcome: *Outcome) Exit {
+const InitJob = struct {
+    cmdline_arg: ?[]const u8,
+
+    pub fn run(self: InitJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+        return initLocked(ctx, target, conf, env, self.cmdline_arg, outcome);
+    }
+};
+
+fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, cmdline_arg: ?[]const u8, outcome: *Outcome) Exit {
     const macro_name = ctx.config.cmdline_macro;
     var read_failure: state.ReadFailure = undefined;
     const text = state.readConfText(ctx.io, ctx.arena, conf, &read_failure) catch |err| {
         return failRead(ctx, outcome, err, read_failure);
     };
-    const env = snapshotEnvironment(ctx) catch
-        return outcome.fail(ctx, "could not read the system state: out of memory, nothing was changed", .{});
-    switch (env.booted) {
-        .normal => {},
-        .snapshot => |num| return refuseSnapshotBoot(ctx, .interactive, outcome, num),
-    }
     const add_snapshots = env.support == .active;
     const prepared = init_mod.prepare(ctx.arena, text, macro_name, cmdline_arg orelse ctx.running_cmdline, add_snapshots) catch
         return outcome.fail(ctx, "planning failed: out of memory, nothing was changed", .{});
@@ -481,9 +484,7 @@ fn activeSnapshotInput(
     };
 }
 
-fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, mode: Mode, outcome: *Outcome) Exit {
-    const env = snapshotEnvironment(ctx) catch
-        return outcome.fail(ctx, "could not read the system state: out of memory, nothing was changed", .{});
+fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, mode: Mode, outcome: *Outcome) Exit {
     var read_failure: state.ReadFailure = undefined;
     var input = state.readSyncInput(ctx.io, ctx.arena, target, conf, ctx.config, &read_failure) catch |err| {
         return failRead(ctx, outcome, err, read_failure);
@@ -635,7 +636,7 @@ pub fn finish(
     return .ok;
 }
 
-pub fn refuseSnapshotBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, num: ?u32) Exit {
+fn refuseSnapshotBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, num: ?u32) Exit {
     const message = if (num) |n|
         std.fmt.allocPrint(ctx.arena, "booted into snapshot {d}, the ESP was not changed", .{n}) catch "out of memory"
     else
@@ -1232,6 +1233,52 @@ test "init refuses in a snapshot boot" {
     var buf: [1024]u8 = undefined;
     try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, conf_path, &buf));
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, conf_path ++ ".old", .{}));
+}
+
+test "init refuses in a snapshot boot before it reads limine.conf" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populateBare(tmp.dir);
+    try tmp.dir.deleteFile(testing.io, conf_path);
+    try tmp.dir.createDirPath(testing.io, conf_path);
+
+    var live = active_live;
+    live.cmdline = "root=UUID=x rw rootflags=subvol=/@snapshots/4/snapshot\n";
+    const result = try runInitLive(arena, tmp.dir, false, null, "root=UUID=x rw", live);
+    try testing.expectEqual(Exit.failure, result.exit);
+    try testing.expectEqualStrings("limen: booted into snapshot 4, the ESP was not changed\n", result.err);
+}
+
+test "kernel-hook in a snapshot boot only warns, also without root" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+        .live = .{ .mountinfo = active_live.mountinfo, .cmdline = "root=UUID=x rw rootflags=subvol=/@snapshots/4/snapshot\n" },
+        .privileged = false,
+    };
+    try testing.expectEqual(Exit.ok, sync(&ctx, .hook));
+    try testing.expectEqualStrings("", out.written());
+    try testing.expectEqualStrings("limen: warning: booted into snapshot 4, the ESP was not changed\n", err.written());
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, lock.path, .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, log.path, .{}));
 }
 
 test "--cmdline wins over the running command line" {

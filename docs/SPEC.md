@@ -709,8 +709,10 @@ one. So `sync`, `capture`, `eliminate` and `init` refuse with `booted into snaps
 (or `booted into a snapshot, …` when N is unknown) and exit 1. `init` refuses because the running command line
 carries the snapshot's `rootflags` and overlay parameters, which it would copy into `${CMDLINE}`. The entry
 points exit 0, so a package install inside the snapshot boot doesn't fail: `kernel-hook` prints the message
-as a warning, the snapper plugin only logs it (snapper shows no plugin output). `list` and `restore-kernels`
-work, and `list` shows which snapshot is booted.
+as a warning, the snapper plugin only logs it (snapper shows no plugin output). The refusal comes as soon as the
+ESP and limine.conf are found, before anything else is read and before the check for root, so neither an I/O
+error nor a run without root makes an entry point fail; its log line is written when the lock can be taken.
+`list` and `restore-kernels` work, and `list` shows which snapshot is booted.
 
 With the nested layout, `/.snapshots` lies inside the `/` mount, which is the overlay in a snapshot boot. Then
 snapshot mode still holds through the overlay, but support reads as inactive and N may be unknown.

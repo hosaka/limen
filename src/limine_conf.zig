@@ -18,6 +18,7 @@ pub const Problem = union(enum) {
     blocks_overlap,
     no_kernels_block,
     missing_macro,
+    empty_macro,
     duplicate_macro,
 };
 pub const ParseResult = union(enum) { ok: Parsed, problem: Problem };
@@ -113,6 +114,7 @@ pub fn parse(text: []const u8, macro_name: []const u8) ParseResult {
         if (snapshots != null and insideBlock(line.start, snapshots.?)) continue;
         const value = macroValue(line, macro_name) orelse continue;
         if (found != null) return .{ .problem = .duplicate_macro };
+        if (value.len == 0) return .{ .problem = .empty_macro };
         found = value;
     }
     return .{ .ok = .{
@@ -144,6 +146,10 @@ pub fn describe(w: *std.Io.Writer, problem: Problem, macro_name: []const u8, con
         .no_kernels_block => try w.print("{s} has no limen kernels block", .{conf_display}),
         .missing_macro => try w.print(
             "the ${{{s}}}= line is missing from {s}; limine expands an undefined macro to nothing, so the entries would boot without root=",
+            .{ macro_name, conf_display },
+        ),
+        .empty_macro => try w.print(
+            "the ${{{s}}}= line in {s} is empty; limine expands it to nothing, so the entries would boot without root=",
             .{ macro_name, conf_display },
         ),
         .duplicate_macro => try w.print("the ${{{s}}}= line appears more than once in {s}", .{ macro_name, conf_display }),
@@ -240,6 +246,16 @@ test "problems" {
     try expectProblem(.duplicate_macro, m ++ m ++ "# BEGIN limen kernels\n# END limen kernels\n");
 }
 
+test "an empty macro value is a problem" {
+    try expectProblem(.empty_macro, "${CMDLINE}=\n# BEGIN limen kernels\n# END limen kernels\n");
+    try expectProblem(.empty_macro, "${CMDLINE}=  \t\n# BEGIN limen kernels\n# END limen kernels\n");
+    try expectProblem(.empty_macro, "${CMDLINE}=\r\n# BEGIN limen kernels\n# END limen kernels\n");
+    try expectProblem(.empty_macro, "${CMDLINE}=");
+    try expectProblem(.empty_macro, "timeout: 3\n${CMDLINE}=\n/Windows\n");
+    const spaced = parse("${CMDLINE}=  root=x  \n# BEGIN limen kernels\n# END limen kernels\n", "CMDLINE").ok;
+    try testing.expectEqualStrings("  root=x", spaced.macro_value);
+}
+
 test "describe" {
     const path = "/boot/EFI/limine/limine.conf";
     try expectDescribed("the '# END limen kernels' line is missing from /boot/EFI/limine/limine.conf", .{ .missing_line = kernels_end }, path);
@@ -248,6 +264,7 @@ test "describe" {
     try expectDescribed("the limen kernels and limen snapshots blocks overlap in /boot/EFI/limine/limine.conf", .blocks_overlap, path);
     try expectDescribed("the ${CMDLINE}= line is missing from /boot/EFI/limine/limine.conf; limine expands an undefined macro to nothing, so the entries would boot without root=", .missing_macro, path);
     try expectDescribed("/boot/EFI/limine/limine.conf has no limen kernels block", .no_kernels_block, path);
+    try expectDescribed("the ${CMDLINE}= line in /boot/EFI/limine/limine.conf is empty; limine expands it to nothing, so the entries would boot without root=", .empty_macro, path);
     try expectDescribed("the ${CMDLINE}= line appears more than once in /boot/EFI/limine/limine.conf", .duplicate_macro, path);
 }
 

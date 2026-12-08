@@ -113,7 +113,7 @@ To do it by hand instead, limine.conf needs:
 
 - the line `# BEGIN limen kernels` and the line `# END limen kernels`, each exactly once, which delimit the
   block limen owns;
-- the line that defines the command line macro, `${CMDLINE}=...`, exactly once. The macro name can be changed
+- the line that defines the command line macro, `${CMDLINE}=...`, exactly once and with a value. The macro name can be changed
   with `cmdline_macro` in `/etc/limen.conf`.
 
 For example:

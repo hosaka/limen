@@ -1,0 +1,13 @@
+--- tree
+boot/vmlinuz-6.18.67_1
+boot/initramfs-6.18.67_1.img
+usr/lib/modules/6.18.67_1/modules.builtin
+run/
+var/log/
+--- limine.conf
+timeout: 3
+${CMDLINE}=
+# BEGIN limen kernels
+# END limen kernels
+--- error
+limen: the ${CMDLINE}= line in /boot/EFI/limine/limine.conf is empty; limine expands it to nothing, so the entries would boot without root=, nothing was changed

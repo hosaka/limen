@@ -182,6 +182,14 @@ test "half-set-up files are problems" {
     try testing.expectEqualDeep(limine_conf.Problem{ .missing_line = limine_conf.snapshots_end }, (try prepare(arena, "${CMDLINE}=x\n# BEGIN limen snapshots\n/Windows\n", "CMDLINE", "v")).problem);
 }
 
+test "an empty macro is a problem with or without the block" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualDeep(limine_conf.Problem.empty_macro, (try prepare(arena, "${CMDLINE}=\n# BEGIN limen kernels\n# END limen kernels\n", "CMDLINE", "v")).problem);
+    try testing.expectEqualDeep(limine_conf.Problem.empty_macro, (try prepare(arena, "timeout: 3\n${CMDLINE}= \n/Windows\n", "CMDLINE", "v")).problem);
+}
+
 test "setupLines" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

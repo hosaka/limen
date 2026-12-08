@@ -46,7 +46,7 @@ for firmware in OVMF_CODE.4m.fd OVMF_VARS.4m.fd; do
 done
 # The mounts of a private mount namespace go away with the build however it ends, SIGKILL included, so the binds
 # of the host's /dev, /proc and /sys never stay behind under out/ for an rm -rf to recurse into.
-[ -n "${LIMEN_BUILD_NS:-}" ] || LIMEN_BUILD_NS=1 exec unshare --mount --propagation private -- "$recipe/build.sh" "$@"
+[ -n "${LIMEN_BUILD_NS:-}" ] || LIMEN_BUILD_NS=1 exec unshare --mount --propagation private -- "$BASH" "$recipe/build.sh" "$@"
 if mountpoint -q "$mnt"; then
   die "$mnt is still mounted by an earlier build, unmount it first"
 fi
@@ -262,15 +262,17 @@ cp "$mnt/boot/initramfs-$kernel.img" "$work/initramfs.img"
 detach
 cp "$ovmf/OVMF_VARS.4m.fd" "$work/ovmf-vars.fd"
 qemu_status=0
-# --foreground leaves QEMU in the terminal's process group, so that Ctrl-C stops it. rd.emergency=poweroff and
-# panic=10, with -no-reboot, end a boot that cannot mount its root within seconds instead of at the timeout.
+# --foreground leaves QEMU in the terminal's process group, so that Ctrl-C stops it. dracut honors rd.emergency only
+# with rd.shell=0, otherwise it opens a shell on ttyS0 that gets no input from -serial file:. rd.retry=30 cuts the
+# default 180 s wait for a root that never appears, and panic=10 with -no-reboot ends a kernel panic. Together a failed
+# boot powers off within about a minute instead of at the timeout.
 timeout --foreground 900 qemu-system-x86_64 \
   -machine q35 -accel kvm -cpu host -smp 2 -m 2048 \
   -drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE.4m.fd" \
   -drive "if=pflash,format=raw,file=$work/ovmf-vars.fd" \
   -drive "if=virtio,format=raw,file=$work/disk.raw" \
   -kernel "$work/vmlinuz" -initrd "$work/initramfs.img" \
-  -append "root=UUID=$root_uuid rootflags=subvol=@ rw console=ttyS0,115200 rd.emergency=poweroff panic=10" \
+  -append "root=UUID=$root_uuid rootflags=subvol=@ rw console=ttyS0,115200 rd.shell=0 rd.emergency=poweroff rd.retry=30 panic=10" \
   -nic none -display none -no-reboot -pidfile "$work/qemu.pid" \
   -serial "file:$work/firstboot.log" || qemu_status=$?
 [ "$qemu_status" -ne 124 ] || die "the first boot did not power off within 900 seconds, see $work/firstboot.log"

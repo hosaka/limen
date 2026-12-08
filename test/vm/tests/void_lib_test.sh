@@ -62,4 +62,7 @@ t_same_bytes "fill_block fills the block where it is and keeps the final newline
   "timeout: 3"$'\n\n'"$setup"$'\n'"$entry"$'\n' void_fill_block 6.18.67_1
 t_same_bytes "fill_block fills a block below the entry and keeps a missing final newline" \
   "$entry"$'\n'"$block" "$entry"$'\n# BEGIN limen kernels\n# END limen kernels' void_fill_block 6.18.67_1
+t_same_bytes "fill_block replaces a filled block and keeps what follows" \
+  "timeout: 3"$'\n\n'"$(void_expected_block 6.18.67_1)"$'\n\n'"$entry"$'\n' \
+  "timeout: 3"$'\n\n'"$(void_expected_block 6.18.67_1 6.12.121_1)"$'\n\n'"$entry"$'\n' void_fill_block 6.18.67_1
 t_done

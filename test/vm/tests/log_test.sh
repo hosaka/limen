@@ -68,11 +68,13 @@ t_eq "[bash] a" "$out" "an unset tag works under set -u"
 
 CI=true run 'tag=t; error x'
 t_ok "no escape codes when stderr is not a terminal" test "${out//$'\e'/}" = "$out"
-if command -v script >/dev/null; then
+if command -v script >/dev/null && [ -n "$(TERM=xterm tput setaf 1 2>/dev/null)" ]; then
   colored=$(CI=true TERM=xterm script -qec "bash -c \". '$log'; tag=t; info x; warning y\"" /dev/null || true)
   t_match "escape codes on a terminal" "$colored" "$esc"
   # run.sh sources log.sh on the terminal and later redirects stderr to a file
   CI=true TERM=xterm script -qec "bash -c \". '$log'; tag=t; fail x 2>'$tmp/redirected'\" || true" /dev/null >/dev/null
   t_eq "[t] x" "$(cat "$tmp/redirected")" "no escape codes in a file stderr is redirected to after sourcing"
+else
+  echo "SKIP log_test terminal checks: no script or tput with an xterm entry"
 fi
 t_done

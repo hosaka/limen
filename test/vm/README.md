@@ -135,7 +135,7 @@ Every script prints through `test/vm/log.sh`, which the justfile uses too: `info
 checked by `just lint`. The self-test does not start a VM: `run.sh` runs against stand-ins for QEMU and ssh. It
 needs `curl`, `ssh-keygen` and `setsid`, and `setpriv` when run as root: the tests that need a normal user drop
 to `nobody`. `python3` is optional; without it, `fetch_test.sh` skips the tests that need a stand-in package
-registry.
+registry. The colour checks in `log_test.sh` need `tput` (ncurses) and are skipped without it.
 
 ## Environment variables
 

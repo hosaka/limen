@@ -1,0 +1,554 @@
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
+const build_options = @import("build_options");
+const cmdline = @import("cmdline.zig");
+const limine_conf = @import("limine_conf.zig");
+const record = @import("record.zig");
+const snapper = @import("snapper.zig");
+const store = @import("store.zig");
+const time = @import("time.zig");
+
+pub const Snapshot = struct {
+    num: u32,
+    info: ?snapper.Info,
+    versions_with_modules: []const []const u8,
+};
+
+pub const NewFile = struct { digest: record.Digest, size: u64 };
+pub const Capture = struct { num: u32, record: record.Record, new_files: []const NewFile };
+
+pub const Input = struct {
+    snapshots: []const Snapshot,
+    records: []const store.Stored,
+    store: []const store.StoreFile,
+    captures: []const Capture,
+    max_entries: u32,
+    reserve: u64,
+    free: u64,
+    title: []const u8,
+    macro_value: []const u8,
+    subvol_prefix: []const u8,
+    overlay: []const []const u8,
+    append: []const u8,
+    tz: ?*const std.tz.Tz,
+};
+
+pub const DropReason = enum { snapshot_deleted, store_file_missing, max_entries, reserve };
+pub const Drop = struct { num: u32, reason: DropReason };
+
+pub const Planned = struct {
+    kept: []const store.Stored,
+    drops: []const Drop,
+    delete_store: []const []const u8,
+    new_bytes: u64,
+    freed_bytes: u64,
+    unrendered: []const u32,
+    entries: []const u8,
+};
+
+pub const Outcome = union(enum) {
+    ok: Planned,
+    capture_refused: struct { num: u32, reason: DropReason, missing: u64 },
+};
+
+const name_len = 32;
+const description_limit = 60;
+
+const Candidate = struct { stored: store.Stored, is_capture: bool };
+
+fn byNumber(_: void, a: Candidate, b: Candidate) bool {
+    return a.stored.num < b.stored.num;
+}
+
+fn nameOf(digest: *const record.Digest) []const u8 {
+    return digest[0..name_len];
+}
+
+fn findSnapshot(input: Input, num: u32) ?Snapshot {
+    for (input.snapshots) |snapshot| {
+        if (snapshot.num == num) return snapshot;
+    }
+    return null;
+}
+
+fn inStore(input: Input, capture: ?Capture, digest: *const record.Digest) bool {
+    for (input.store) |f| {
+        if (std.mem.eql(u8, f.name, nameOf(digest))) return true;
+    }
+    const c = capture orelse return false;
+    for (c.new_files) |*f| {
+        if (std.mem.eql(u8, nameOf(&f.digest), nameOf(digest))) return true;
+    }
+    return false;
+}
+
+fn findCapture(input: Input, num: u32) ?Capture {
+    for (input.captures) |c| {
+        if (c.num == num) return c;
+    }
+    return null;
+}
+
+fn isReferenced(kept: []const Candidate, name: []const u8) bool {
+    for (kept) |*c| {
+        if (std.mem.eql(u8, nameOf(&c.stored.record.vmlinuz), name)) return true;
+        if (std.mem.eql(u8, nameOf(&c.stored.record.initramfs), name)) return true;
+    }
+    return false;
+}
+
+fn newBytes(arena: Allocator, kept: []const Candidate, input: Input) Allocator.Error!u64 {
+    var seen: std.ArrayList([]const u8) = .empty;
+    var total: u64 = 0;
+    for (kept) |*c| {
+        if (!c.is_capture) continue;
+        for (findCapture(input, c.stored.num).?.new_files) |*f| {
+            const name = nameOf(&f.digest);
+            for (seen.items) |other| {
+                if (std.mem.eql(u8, other, name)) break;
+            } else {
+                try seen.append(arena, name);
+                total += f.size;
+            }
+        }
+    }
+    return total;
+}
+
+fn unreferencedBytes(kept: []const Candidate, input: Input) u64 {
+    var total: u64 = 0;
+    for (input.store) |f| {
+        if (!isReferenced(kept, f.name)) total += f.size;
+    }
+    return total;
+}
+
+pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
+    var candidates: std.ArrayList(Candidate) = .empty;
+    for (input.records) |stored| {
+        if (findCapture(input, stored.num) == null) try candidates.append(arena, .{ .stored = stored, .is_capture = false });
+    }
+    for (input.captures) |c| {
+        try candidates.append(arena, .{ .stored = .{ .num = c.num, .record = c.record }, .is_capture = true });
+    }
+    std.mem.sort(Candidate, candidates.items, {}, byNumber);
+
+    var drops: std.ArrayList(Drop) = .empty;
+    var kept: std.ArrayList(Candidate) = .empty;
+
+    for (candidates.items) |c| {
+        if (c.is_capture or findSnapshot(input, c.stored.num) != null) {
+            try kept.append(arena, c);
+        } else {
+            try drops.append(arena, .{ .num = c.stored.num, .reason = .snapshot_deleted });
+        }
+    }
+
+    const present = kept;
+    kept = .empty;
+    for (present.items) |*c| {
+        const capture = if (c.is_capture) findCapture(input, c.stored.num) else null;
+        if (inStore(input, capture, &c.stored.record.vmlinuz) and inStore(input, capture, &c.stored.record.initramfs)) {
+            try kept.append(arena, c.*);
+        } else if (c.is_capture) {
+            return .{ .capture_refused = .{ .num = c.stored.num, .reason = .store_file_missing, .missing = 0 } };
+        } else {
+            try drops.append(arena, .{ .num = c.stored.num, .reason = .store_file_missing });
+        }
+    }
+
+    while (input.max_entries != 0 and kept.items.len > input.max_entries) {
+        const oldest = kept.orderedRemove(0);
+        if (oldest.is_capture) return .{ .capture_refused = .{ .num = oldest.stored.num, .reason = .max_entries, .missing = 0 } };
+        try drops.append(arena, .{ .num = oldest.stored.num, .reason = .max_entries });
+    }
+
+    while (kept.items.len > 0) {
+        const available = @as(i128, input.free) + unreferencedBytes(kept.items, input) - try newBytes(arena, kept.items, input);
+        if (available >= input.reserve) break;
+        const oldest = kept.orderedRemove(0);
+        if (oldest.is_capture) {
+            const missing: u64 = @intCast(@as(i128, input.reserve) - available);
+            return .{ .capture_refused = .{ .num = oldest.stored.num, .reason = .reserve, .missing = missing } };
+        }
+        try drops.append(arena, .{ .num = oldest.stored.num, .reason = .reserve });
+    }
+
+    var delete_store: std.ArrayList([]const u8) = .empty;
+    for (input.store) |f| {
+        if (!isReferenced(kept.items, f.name)) try delete_store.append(arena, f.name);
+    }
+
+    const kept_records = try arena.alloc(store.Stored, kept.items.len);
+    for (kept.items, kept_records) |c, *out| out.* = c.stored;
+
+    var unrendered: std.ArrayList(u32) = .empty;
+    for (kept_records) |stored| {
+        const snapshot = findSnapshot(input, stored.num);
+        if (snapshot == null or snapshot.?.info == null) try unrendered.append(arena, stored.num);
+    }
+
+    return .{ .ok = .{
+        .kept = kept_records,
+        .drops = drops.items,
+        .delete_store = delete_store.items,
+        .new_bytes = try newBytes(arena, kept.items, input),
+        .freed_bytes = unreferencedBytes(kept.items, input),
+        .unrendered = unrendered.items,
+        .entries = try renderEntries(arena, input, kept_records),
+    } };
+}
+
+fn renderEntries(arena: Allocator, input: Input, kept: []const store.Stored) Allocator.Error![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    var directory_written = false;
+    var i = kept.len;
+    while (i > 0) {
+        i -= 1;
+        const stored = kept[i];
+        const info = (findSnapshot(input, stored.num) orelse continue).info orelse continue;
+        if (!directory_written) {
+            const title = try limine_conf.sanitizeLine(arena, input.title);
+            out.writer.print("/{s} snapshots\n    comment: read-only root with a RAM overlay, changes are lost at reboot\n", .{title}) catch return error.OutOfMemory;
+            directory_written = true;
+        }
+        try renderEntry(arena, &out.writer, input, stored, info);
+    }
+    return out.written();
+}
+
+fn renderEntry(arena: Allocator, w: *std.Io.Writer, input: Input, stored: store.Stored, info: snapper.Info) Allocator.Error!void {
+    const subvol = try std.fmt.allocPrint(arena, "{s}/{d}/snapshot", .{ input.subvol_prefix, stored.num });
+    const command_line = try cmdline.snapshotCmdline(arena, input.macro_value, subvol, input.overlay, input.append);
+    const label = try describe(arena, info);
+    const r = stored.record;
+    w.print("//{d}  ", .{stored.num}) catch return error.OutOfMemory;
+    time.formatLocal(w, info.date, input.tz) catch return error.OutOfMemory;
+    w.print("  {s}\n    comment: snapper snapshot {d} ({s}), kernel {s}\n    protocol: linux\n", .{
+        label, stored.num, @tagName(info.kind), r.kernel,
+    }) catch return error.OutOfMemory;
+    w.print("    path: boot():/{s}/{s}#{s}\n", .{ store.store_dir, nameOf(&r.vmlinuz), &r.vmlinuz }) catch return error.OutOfMemory;
+    w.print("    module_path: boot():/{s}/{s}#{s}\n", .{ store.store_dir, nameOf(&r.initramfs), &r.initramfs }) catch return error.OutOfMemory;
+    w.print("    cmdline: {s}\n", .{command_line}) catch return error.OutOfMemory;
+}
+
+fn describe(arena: Allocator, info: snapper.Info) Allocator.Error![]const u8 {
+    const clean = try limine_conf.sanitizeLine(arena, info.description orelse "");
+    const cut = std.mem.trimEnd(u8, clean[0..cutAtCodePoints(clean, description_limit)], " ");
+    return if (cut.len == 0) @tagName(info.kind) else cut;
+}
+
+// Invalid UTF-8 counts byte by byte, so the cut never splits a valid sequence.
+fn cutAtCodePoints(text: []const u8, limit: usize) usize {
+    var end: usize = 0;
+    var count: usize = 0;
+    while (end < text.len and count < limit) : (count += 1) {
+        const length = std.unicode.utf8ByteSequenceLength(text[end]) catch 1;
+        end = @min(end + length, text.len);
+    }
+    return end;
+}
+
+const mib = 1024 * 1024;
+const base_cmdline = "root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rootflags=subvol=/@ rw loglevel=4";
+
+fn rep(comptime c: u8, comptime n: usize) [n]u8 {
+    return @splat(c);
+}
+
+fn digestOf(c: u8) record.Digest {
+    return @splat(c);
+}
+
+const store_names: [26][32]u8 = blk: {
+    var names: [26][32]u8 = undefined;
+    for (&names, 0..) |*name, i| name.* = rep('a' + i, 32);
+    break :blk names;
+};
+
+fn storeName(c: u8) []const u8 {
+    return &store_names[c - 'a'];
+}
+
+fn storedRecord(num: u32, vmlinuz: u8, initramfs: u8) store.Stored {
+    return .{ .num = num, .record = .{ .kernel = "6.18.67_1", .vmlinuz = digestOf(vmlinuz), .initramfs = digestOf(initramfs) } };
+}
+
+fn snap(num: u32, description: ?[]const u8) Snapshot {
+    return .{
+        .num = num,
+        .info = .{ .num = num, .kind = .single, .date = 1796697420, .description = description, .pre_num = null },
+        .versions_with_modules = &.{"6.18.67_1"},
+    };
+}
+
+fn file(c: u8, size: u64) store.StoreFile {
+    return .{ .name = storeName(c), .size = size };
+}
+
+fn baseInput(snaps: []const Snapshot, records: []const store.Stored, files: []const store.StoreFile) Input {
+    return .{
+        .snapshots = snaps,
+        .records = records,
+        .store = files,
+        .captures = &.{},
+        .max_entries = 10,
+        .reserve = 0,
+        .free = 1024 * mib,
+        .title = "Example Linux",
+        .macro_value = base_cmdline,
+        .subvol_prefix = "/@snapshots",
+        .overlay = &.{"rd.overlay=1"},
+        .append = "",
+        .tz = null,
+    };
+}
+
+fn dropNums(drops: []const Drop) ![]u32 {
+    const nums = try testing.allocator.alloc(u32, drops.len);
+    for (drops, nums) |drop, *num| num.* = drop.num;
+    return nums;
+}
+
+fn expectDrops(expected: []const u32, expected_reason: DropReason, planned: Planned) !void {
+    const nums = try dropNums(planned.drops);
+    defer testing.allocator.free(nums);
+    try testing.expectEqualSlices(u32, expected, nums);
+    for (planned.drops) |drop| try testing.expectEqual(expected_reason, drop.reason);
+}
+
+fn planOk(arena: Allocator, in: Input) !Planned {
+    return (try plan(arena, in)).ok;
+}
+
+test "the spec's block" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var zone = try time.loadTestZone(testing.allocator, build_options.testdata_dir ++ "/tz/Asia-Tokyo");
+    defer zone.deinit();
+    const snaps = [_]Snapshot{snap(4, "before nvidia update")};
+    const records = [_]store.Stored{storedRecord(4, 'a', 'b')};
+    const files = [_]store.StoreFile{ file('a', 10), file('b', 10) };
+    var in = baseInput(&snaps, &records, &files);
+    in.tz = &zone;
+    const planned = try planOk(arena_state.allocator(), in);
+    const expected =
+        "/Example Linux snapshots\n" ++
+        "    comment: read-only root with a RAM overlay, changes are lost at reboot\n" ++
+        "//4  2026-12-08 11:37  before nvidia update\n" ++
+        "    comment: snapper snapshot 4 (single), kernel 6.18.67_1\n" ++
+        "    protocol: linux\n" ++
+        "    path: boot():/limen/store/" ++ rep('a', 32) ++ "#" ++ rep('a', 128) ++ "\n" ++
+        "    module_path: boot():/limen/store/" ++ rep('b', 32) ++ "#" ++ rep('b', 128) ++ "\n" ++
+        "    cmdline: root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rootflags=subvol=/@snapshots/4/snapshot rw loglevel=4 rd.overlay=1\n";
+    try testing.expectEqualStrings(expected, planned.entries);
+}
+
+test "newest entries come first" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{ snap(1, null), snap(2, null) };
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'a', 'b') };
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1) };
+    const planned = try planOk(arena_state.allocator(), baseInput(&snaps, &records, &files));
+    const two = std.mem.find(u8, planned.entries, "//2  ").?;
+    const one = std.mem.find(u8, planned.entries, "//1  ").?;
+    try testing.expect(two < one);
+}
+
+test "no records render nothing" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const planned = try planOk(arena_state.allocator(), baseInput(&.{}, &.{}, &.{}));
+    try testing.expectEqualStrings("", planned.entries);
+    try testing.expectEqual(0, planned.kept.len);
+}
+
+test "deleted snapshots are dropped and their files collected" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{snap(2, null)};
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'a', 'c') };
+    const files = [_]store.StoreFile{ file('a', 5), file('b', 7), file('c', 11) };
+    const planned = try planOk(arena_state.allocator(), baseInput(&snaps, &records, &files));
+    try expectDrops(&.{1}, .snapshot_deleted, planned);
+    try testing.expectEqual(1, planned.delete_store.len);
+    try testing.expectEqualStrings(storeName('b'), planned.delete_store[0]);
+    try testing.expectEqual(7, planned.freed_bytes);
+    try testing.expectEqual(1, planned.kept.len);
+}
+
+test "a missing store file drops its record" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{ snap(1, null), snap(2, null) };
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'a', 'c') };
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1) };
+    const planned = try planOk(arena_state.allocator(), baseInput(&snaps, &records, &files));
+    try expectDrops(&.{2}, .store_file_missing, planned);
+}
+
+test "max_entries drops the oldest" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{ snap(1, null), snap(2, null), snap(3, null) };
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'a', 'b'), storedRecord(3, 'a', 'b') };
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1) };
+    var in = baseInput(&snaps, &records, &files);
+    in.max_entries = 2;
+    try expectDrops(&.{1}, .max_entries, try planOk(arena_state.allocator(), in));
+    in.max_entries = 0;
+    const unlimited = try planOk(arena_state.allocator(), in);
+    try testing.expectEqual(0, unlimited.drops.len);
+    try testing.expectEqual(3, unlimited.kept.len);
+}
+
+fn reserveFixture(snaps: *[4]Snapshot, records: *[4]store.Stored, files: *[8]store.StoreFile) void {
+    for (0..4) |i| {
+        const n: u32 = @intCast(i + 1);
+        snaps[i] = snap(n, null);
+        records[i] = storedRecord(n, @intCast('a' + i * 2), @intCast('b' + i * 2));
+        files[i * 2] = file(@intCast('a' + i * 2), 50 * mib);
+        files[i * 2 + 1] = file(@intCast('b' + i * 2), 50 * mib);
+    }
+}
+
+test "the reserve drops the oldest until it holds" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var snaps: [4]Snapshot = undefined;
+    var records: [4]store.Stored = undefined;
+    var files: [8]store.StoreFile = undefined;
+    reserveFixture(&snaps, &records, &files);
+    var in = baseInput(&snaps, &records, &files);
+    in.free = 100 * mib;
+    in.reserve = 262 * mib;
+    const planned = try planOk(arena_state.allocator(), in);
+    try expectDrops(&.{ 1, 2 }, .reserve, planned);
+    try testing.expectEqual(4, planned.delete_store.len);
+    try testing.expectEqual(200 * mib, planned.freed_bytes);
+}
+
+test "a capture the reserve would drop is refused" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{ snap(1, null), snap(2, null) };
+    const records = [_]store.Stored{storedRecord(1, 'a', 'b')};
+    const files = [_]store.StoreFile{ file('a', 50 * mib), file('b', 50 * mib) };
+    const new_files = [_]NewFile{ .{ .digest = digestOf('c'), .size = 60 * mib }, .{ .digest = digestOf('d'), .size = 60 * mib } };
+    const captures = [_]Capture{.{ .num = 2, .record = storedRecord(2, 'c', 'd').record, .new_files = &new_files }};
+    var in = baseInput(&snaps, &records, &files);
+    in.captures = &captures;
+    in.free = 100 * mib;
+    in.reserve = 200 * mib;
+    const outcome = try plan(arena_state.allocator(), in);
+    try testing.expectEqual(2, outcome.capture_refused.num);
+    try testing.expectEqual(DropReason.reserve, outcome.capture_refused.reason);
+    // 100 + 100 (old record's files) - 120 (new files) = 80 of 200 MiB
+    try testing.expectEqual(120 * mib, outcome.capture_refused.missing);
+}
+
+test "a capture that fits is planned with its new bytes" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{snap(2, null)};
+    const new_files = [_]NewFile{ .{ .digest = digestOf('c'), .size = 10 * mib }, .{ .digest = digestOf('d'), .size = 20 * mib } };
+    const captures = [_]Capture{.{ .num = 2, .record = storedRecord(2, 'c', 'd').record, .new_files = &new_files }};
+    var in = baseInput(&snaps, &.{}, &.{});
+    in.captures = &captures;
+    const planned = try planOk(arena_state.allocator(), in);
+    try testing.expectEqual(30 * mib, planned.new_bytes);
+    try testing.expectEqual(1, planned.kept.len);
+    try testing.expect(std.mem.find(u8, planned.entries, "//2  ") != null);
+}
+
+test "a capture older than max_entries is refused" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{ snap(1, null), snap(2, null), snap(3, null) };
+    const records = [_]store.Stored{ storedRecord(2, 'a', 'b'), storedRecord(3, 'a', 'b') };
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1) };
+    const captures = [_]Capture{.{ .num = 1, .record = storedRecord(1, 'a', 'b').record, .new_files = &.{} }};
+    var in = baseInput(&snaps, &records, &files);
+    in.captures = &captures;
+    in.max_entries = 2;
+    const outcome = try plan(arena_state.allocator(), in);
+    try testing.expectEqual(1, outcome.capture_refused.num);
+    try testing.expectEqual(DropReason.max_entries, outcome.capture_refused.reason);
+}
+
+test "invalid metadata keeps the record without an entry" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{.{ .num = 5, .info = null, .versions_with_modules = &.{} }};
+    const records = [_]store.Stored{storedRecord(5, 'a', 'b')};
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1) };
+    const planned = try planOk(arena_state.allocator(), baseInput(&snaps, &records, &files));
+    try testing.expectEqualSlices(u32, &.{5}, planned.unrendered);
+    try testing.expectEqual(0, planned.drops.len);
+    try testing.expectEqual(1, planned.kept.len);
+    try testing.expectEqualStrings("", planned.entries);
+}
+
+fn descriptionEntry(arena: Allocator, description: []const u8) ![]const u8 {
+    const snaps = [_]Snapshot{snap(1, description)};
+    const records = [_]store.Stored{storedRecord(1, 'a', 'b')};
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1) };
+    const planned = try planOk(arena, baseInput(&snaps, &records, &files));
+    const start = std.mem.find(u8, planned.entries, "//1  ").?;
+    const line = planned.entries[start..];
+    return line[0..std.mem.findScalar(u8, line, '\n').?];
+}
+
+test "descriptions are cut at a code point" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const cut = try descriptionEntry(a, rep('a', 59) ++ "é" ++ "more text");
+    try testing.expectStringEndsWith(cut, rep('a', 59) ++ "é");
+    const split = try descriptionEntry(a, rep('a', 60) ++ "é");
+    try testing.expectStringEndsWith(split, &rep('a', 60));
+    const spaced = try descriptionEntry(a, "one\ntwo\tthree");
+    try testing.expectStringEndsWith(spaced, "one two three");
+}
+
+test "no description shows the type" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{snap(1, null)};
+    const records = [_]store.Stored{storedRecord(1, 'a', 'b')};
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1) };
+    const planned = try planOk(arena_state.allocator(), baseInput(&snaps, &records, &files));
+    try testing.expect(std.mem.find(u8, planned.entries, "02:37 UTC  single\n") != null);
+}
+
+test "planning twice is stable" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var snaps: [4]Snapshot = undefined;
+    var records: [4]store.Stored = undefined;
+    var files: [8]store.StoreFile = undefined;
+    reserveFixture(&snaps, &records, &files);
+    var in = baseInput(snaps[1..], &records, &files);
+    in.free = 100 * mib;
+    in.reserve = 262 * mib;
+    in.max_entries = 3;
+    const first = try planOk(a, in);
+    try testing.expect(first.drops.len > 0);
+    var remaining: std.ArrayList(store.StoreFile) = .empty;
+    for (files) |f| {
+        const deleted = for (first.delete_store) |name| {
+            if (std.mem.eql(u8, name, f.name)) break true;
+        } else false;
+        if (!deleted) try remaining.append(a, f);
+    }
+    in.records = first.kept;
+    in.store = remaining.items;
+    in.free += first.freed_bytes;
+    const second = try planOk(a, in);
+    try testing.expectEqual(0, second.drops.len);
+    try testing.expectEqual(0, second.delete_store.len);
+    try testing.expectEqualStrings(first.entries, second.entries);
+}

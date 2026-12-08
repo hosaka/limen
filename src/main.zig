@@ -103,6 +103,7 @@ test {
     _ = @import("version.zig");
     _ = @import("layout.zig");
     _ = @import("limine_conf.zig");
+    _ = @import("init.zig");
     _ = @import("os_release.zig");
     _ = @import("kernels.zig");
     _ = @import("plan.zig");

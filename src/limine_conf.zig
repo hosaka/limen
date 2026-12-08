@@ -16,6 +16,7 @@ pub const Problem = union(enum) {
     duplicate_line: []const u8,
     end_before_begin: []const u8,
     blocks_overlap,
+    no_kernels_block,
     missing_macro,
     duplicate_macro,
 };
@@ -28,13 +29,13 @@ const Marker = struct {
     end: usize = 0,
 };
 
-const Line = struct { start: usize, end: usize, content: []const u8 };
+pub const Line = struct { start: usize, end: usize, content: []const u8 };
 
-const LineIterator = struct {
+pub const LineIterator = struct {
     text: []const u8,
     pos: usize = 0,
 
-    fn next(self: *LineIterator) ?Line {
+    pub fn next(self: *LineIterator) ?Line {
         if (self.pos >= self.text.len) return null;
         const start = self.pos;
         const newline = std.mem.findScalarPos(u8, self.text, start, '\n');
@@ -44,7 +45,7 @@ const LineIterator = struct {
     }
 };
 
-fn isMarkerLine(line: Line, marker: []const u8) bool {
+pub fn isMarkerLine(line: Line, marker: []const u8) bool {
     return std.mem.eql(u8, std.mem.trimEnd(u8, line.content, line_trailer), marker);
 }
 
@@ -90,6 +91,7 @@ pub fn parse(text: []const u8, macro_name: []const u8) ParseResult {
         }
     }
 
+    if (k_begin.count == 0 and k_end.count == 0) return .{ .problem = .no_kernels_block };
     if (firstMarkerProblem(k_begin, k_end)) |problem| return .{ .problem = problem };
 
     const kernels = spanOf(k_begin, k_end);
@@ -115,6 +117,15 @@ pub fn parse(text: []const u8, macro_name: []const u8) ParseResult {
     } };
 }
 
+pub fn countMacroLines(text: []const u8, macro_name: []const u8) usize {
+    var count: usize = 0;
+    var lines: LineIterator = .{ .text = text };
+    while (lines.next()) |line| {
+        if (macroValue(line, macro_name) != null) count += 1;
+    }
+    return count;
+}
+
 fn insideBlock(offset: usize, span: Span) bool {
     return offset >= span.start and offset < span.end;
 }
@@ -125,6 +136,7 @@ pub fn describe(w: *std.Io.Writer, problem: Problem, macro_name: []const u8, con
         .duplicate_line => |marker| try w.print("the '{s}' line appears more than once in {s}", .{ marker, conf_display }),
         .end_before_begin => |marker| try w.print("the '{s}' line comes before its BEGIN line in {s}", .{ marker, conf_display }),
         .blocks_overlap => try w.print("the limen kernels and limen snapshots blocks overlap in {s}", .{conf_display}),
+        .no_kernels_block => try w.print("{s} has no limen kernels block", .{conf_display}),
         .missing_macro => try w.print(
             "the ${{{s}}}= line is missing from {s}; limine expands an undefined macro to nothing, so the entries would boot without root=",
             .{ macro_name, conf_display },
@@ -214,6 +226,8 @@ test "problems" {
     try expectProblem(.{ .end_before_begin = kernels_end }, m ++ "# END limen kernels\n# BEGIN limen kernels\n");
     try expectProblem(.blocks_overlap, m ++ "# BEGIN limen kernels\n# BEGIN limen snapshots\n# END limen kernels\n# END limen snapshots\n");
     try expectProblem(.{ .missing_line = snapshots_end }, m ++ "# BEGIN limen kernels\n# END limen kernels\n# BEGIN limen snapshots\n");
+    try expectProblem(.no_kernels_block, "timeout: 3\n${CMDLINE}=x\n/Windows\n");
+    try expectProblem(.no_kernels_block, "timeout: 3\n/Windows\n");
     try expectProblem(.missing_macro, "# BEGIN limen kernels\n${CMDLINE}=x\n# END limen kernels\n");
     try expectProblem(.duplicate_macro, m ++ m ++ "# BEGIN limen kernels\n# END limen kernels\n");
 }
@@ -225,7 +239,13 @@ test "describe" {
     try expectDescribed("the '# END limen kernels' line comes before its BEGIN line in /boot/EFI/limine/limine.conf", .{ .end_before_begin = kernels_end }, path);
     try expectDescribed("the limen kernels and limen snapshots blocks overlap in /boot/EFI/limine/limine.conf", .blocks_overlap, path);
     try expectDescribed("the ${CMDLINE}= line is missing from /boot/EFI/limine/limine.conf; limine expands an undefined macro to nothing, so the entries would boot without root=", .missing_macro, path);
+    try expectDescribed("/boot/EFI/limine/limine.conf has no limen kernels block", .no_kernels_block, path);
     try expectDescribed("the ${CMDLINE}= line appears more than once in /boot/EFI/limine/limine.conf", .duplicate_macro, path);
+}
+
+test "countMacroLines" {
+    try testing.expectEqual(2, countMacroLines("${CMDLINE}=a\n  ${CMDLINE}=b\n${OTHER}=c\n", "CMDLINE"));
+    try testing.expectEqual(0, countMacroLines("cmdline: ${CMDLINE}\n", "CMDLINE"));
 }
 
 test "sanitizeLine" {

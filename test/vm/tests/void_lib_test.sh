@@ -29,4 +29,37 @@ conf=$'timeout: 3\n\n# BEGIN limen kernels\n/X\n# END limen kernels\n\n/Void Lin
 t_eq $'timeout: 3\n\n\n/Void Linux (hand-written)\n    protocol: linux' "$(void_strip_block <<<"$conf")" "strip_block keeps everything outside the block"
 plain=$'timeout: 3\n\n/Void Linux (hand-written)\n    protocol: linux'
 t_eq $'timeout: 3\n\n${CMDLINE}=root=x rw\n# BEGIN limen kernels\n# END limen kernels\n\n/Void Linux (hand-written)\n    protocol: linux' "$(void_after_init 'root=x rw' <<<"$plain")" "after_init inserts above the first entry"
+t_eq "$(
+  cat <<'EOF'
+# BEGIN limen kernels
+/Void Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+EOF
+)" "$(void_expected_block 6.18.67_1)" "expected block with one kernel"
+
+# Through files, not $(…) or <<<, which would hide a lost or added final newline.
+t_same_bytes() {
+  local name=$1 expected=$2 input=$3
+  shift 3
+  printf '%s' "$expected" >"$tmp/expected"
+  printf '%s' "$input" | "$@" >"$tmp/actual" || true
+  t_ok "$name" cmp -s "$tmp/expected" "$tmp/actual"
+}
+entry=$'/Void Linux (hand-written)\n    protocol: linux'
+setup=$'${CMDLINE}=root=x rw\n# BEGIN limen kernels\n# END limen kernels\n'
+block=$(void_expected_block 6.18.67_1)
+t_same_bytes "after_init keeps a trailing blank line" \
+  "timeout: 3"$'\n\n'"$setup"$'\n'"$entry"$'\n\n' "timeout: 3"$'\n\n'"$entry"$'\n\n' void_after_init 'root=x rw'
+t_same_bytes "after_init keeps a missing final newline" \
+  "timeout: 3"$'\n\n'"$setup"$'\n'"$entry" "timeout: 3"$'\n\n'"$entry" void_after_init 'root=x rw'
+t_same_bytes "fill_block fills the block where it is and keeps the final newline" \
+  "timeout: 3"$'\n\n${CMDLINE}=root=x rw\n'"$block"$'\n\n'"$entry"$'\n' \
+  "timeout: 3"$'\n\n'"$setup"$'\n'"$entry"$'\n' void_fill_block 6.18.67_1
+t_same_bytes "fill_block fills a block below the entry and keeps a missing final newline" \
+  "$entry"$'\n'"$block" "$entry"$'\n# BEGIN limen kernels\n# END limen kernels' void_fill_block 6.18.67_1
 t_done

@@ -29,6 +29,16 @@ assert_files_eq() {
   diff -u "$1" "$2" >&2 || fail "$3: $2 differs from $1"
 }
 
+# read_all <variable> [<file>]: the file or stdin with all its trailing newlines, which $(…) would drop.
+read_all() {
+  local read_all_text
+  read_all_text=$(
+    cat "${@:2}" || exit
+    printf .
+  ) || return
+  printf -v "$1" '%s' "${read_all_text%.}"
+}
+
 vm_image_dir() {
   local hash
   hash=$("$vm_repo/test/vm/hash.sh" "$1") || return
@@ -55,6 +65,16 @@ vm_ssh() {
   port=$(vm_port) || return
   vm_ssh_options
   ssh "${VM_SSH_OPTIONS[@]}" -p "$port" "$1@127.0.0.1" "$2" </dev/null
+}
+
+# vm_probe <command>: for polls and power commands, which race the guest coming up or going away. ConnectTimeout
+# ends only the connect and the key exchange; a connection the guest drops later could hang ssh for good. The
+# status of a power command says nothing either way.
+vm_probe() {
+  local port
+  port=$(vm_port) || return
+  vm_ssh_options
+  timeout --foreground 15 ssh "${VM_SSH_OPTIONS[@]}" -p "$port" root@127.0.0.1 "$1" </dev/null
 }
 
 # A pid can be reused once its QEMU is gone: only a process started with this run's pid file counts.
@@ -100,7 +120,7 @@ vm_start() {
 vm_wait_ssh() {
   local timeout=${1:-180}
   local deadline=$((SECONDS + timeout))
-  until vm_ssh root true >/dev/null 2>&1; do
+  until vm_probe true >/dev/null 2>&1; do
     if [ "$SECONDS" -ge "$deadline" ]; then
       fail "no ssh on port $(vm_port) after $timeout s"
       return
@@ -118,8 +138,10 @@ vm_run() {
   fi
   VM_STATUS=0
   vm_ssh "$user" "$1" >"$RUN_DIR/ssh.out" 2>"$RUN_DIR/ssh.err" || VM_STATUS=$?
-  VM_STDOUT=$(<"$RUN_DIR/ssh.out")
-  VM_STDERR=$(<"$RUN_DIR/ssh.err")
+  read_all VM_STDOUT "$RUN_DIR/ssh.out" || return
+  read_all VM_STDERR "$RUN_DIR/ssh.err" || return
+  VM_STDOUT=${VM_STDOUT%$'\n'}
+  VM_STDERR=${VM_STDERR%$'\n'}
   if [ "$VM_STATUS" -eq 255 ]; then
     fail "could not reach the guest over ssh to run '$1': $VM_STDERR"
   fi
@@ -149,20 +171,11 @@ vm_copy_out() {
   scp -r "${VM_SSH_OPTIONS[@]}" -P "$port" "root@127.0.0.1:$1" "$2"
 }
 
-# The guest can go away before it closes the connection, so ssh may never return on its own; its status says
-# nothing either way.
-vm_power() {
-  local port
-  port=$(vm_port) || return
-  vm_ssh_options
-  timeout --foreground 10 ssh "${VM_SSH_OPTIONS[@]}" -p "$port" root@127.0.0.1 "$1" </dev/null >/dev/null 2>&1 || true
-}
-
 vm_reboot() {
   local old new deadline=$((SECONDS + 180))
   old=$(vm_ok "cat /proc/sys/kernel/random/boot_id") || return
-  vm_power reboot
-  until new=$(vm_ssh root "cat /proc/sys/kernel/random/boot_id" 2>/dev/null) && [ "$new" != "$old" ]; do
+  vm_probe reboot >/dev/null 2>&1 || true
+  until new=$(vm_probe "cat /proc/sys/kernel/random/boot_id" 2>/dev/null) && [ "$new" != "$old" ]; do
     if [ "$SECONDS" -ge "$deadline" ]; then
       fail "the guest did not come back within 180 s of the reboot"
       return
@@ -174,7 +187,7 @@ vm_reboot() {
 vm_stop() {
   local pid
   pid=$(vm_qemu_pid) || return 0
-  vm_power poweroff
+  vm_probe poweroff >/dev/null 2>&1 || true
   for _ in {1..60}; do
     vm_is_qemu "$pid" || return 0
     sleep 1

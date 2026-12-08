@@ -76,13 +76,28 @@ void_strip_block() {
 
 # void_after_init <cmdline>
 void_after_init() {
-  cmdline=$1 awk '
-    !inserted && /^\// {
-      print "${CMDLINE}=" ENVIRON["cmdline"]
-      print "# BEGIN limen kernels"
-      print "# END limen kernels"
-      print ""
-      inserted = 1
-    }
-    { print }'
+  local text before
+  read_all text || return
+  # With a newline in front, the first line too starts after a newline.
+  text=$'\n'$text
+  [[ $text == *$'\n/'* ]] || {
+    fail "no entry to insert the limen lines above"
+    return
+  }
+  before=${text%%$'\n'/*}$'\n'
+  printf '%s%s\n# BEGIN limen kernels\n# END limen kernels\n\n%s' "${before#$'\n'}" "\${CMDLINE}=$1" "${text#"$before"}"
+}
+
+# void_fill_block <version> [<older>...]
+void_fill_block() {
+  local text before
+  read_all text || return
+  # With a newline in front, the first line too starts after a newline.
+  text=$'\n'$text
+  [[ $text == *$'\n# BEGIN limen kernels'*$'\n# END limen kernels'* ]] || {
+    fail "no limen kernels block to fill"
+    return
+  }
+  before=${text%%$'\n# BEGIN limen kernels\n'*}$'\n'
+  printf '%s%s%s' "${before#$'\n'}" "$(void_expected_block "$@")" "${text#*$'\n# END limen kernels'}"
 }

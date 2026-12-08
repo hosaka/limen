@@ -20,4 +20,12 @@ echo 1 >"$RUN_DIR/port"
 start=$SECONDS
 t_fails "wait_ssh times out on a closed port" vm_wait_ssh 3
 t_ok "wait_ssh gives up within twice its timeout" test $((SECONDS - start)) -le 6
+# A stand-in ssh whose output ends in a blank line
+mkdir -p "$tmp/bin"
+printf '#!/bin/sh\nprintf "out\\n\\n"\nprintf "err\\n" >&2\nexit 3\n' >"$tmp/bin/ssh"
+chmod 755 "$tmp/bin/ssh"
+PATH=$tmp/bin:$PATH vm_run "anything"
+t_eq 3 "$VM_STATUS" "vm_run keeps the command's status"
+t_eq $'out\n' "$VM_STDOUT" "vm_run strips only the final newline of stdout"
+t_eq err "$VM_STDERR" "vm_run strips the final newline of stderr"
 t_done

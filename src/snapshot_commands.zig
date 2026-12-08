@@ -66,11 +66,12 @@ const PluginJob = struct {
                 // snapper has just created snapshot N, so a record N belongs to an older snapshot whose number snapper
                 // reused after it was deleted: it is replaced, or removed when the new snapshot gets no entry.
                 const numbers = [_]u32{self.num};
-                if (hasRecord(ready.snapshots.records, self.num) and skipsType(ctx, ready, self.num)) {
+                const stale = hasRecord(ready.snapshots.records, self.num);
+                if (stale and skipsType(ctx, ready, self.num)) {
                     ready.snapshots.eliminated = &numbers;
                     return planAndFinish(ctx, .plugin, target, conf, &ready, .{ .eliminated = &numbers }, outcome);
                 }
-                const job: CaptureJob = .{ .numbers = &numbers, .force = true, .mode = .plugin };
+                const job: CaptureJob = .{ .numbers = &numbers, .force = true, .mode = .plugin, .stale_record = if (stale) self.num else null };
                 return job.captureFrom(ctx, target, conf, &ready, outcome);
             },
             // snapper has deleted the snapshot by now, so its record goes even if some of the snapshot is left.
@@ -249,6 +250,9 @@ const CaptureJob = struct {
     numbers: []const u32,
     force: bool,
     mode: Mode,
+    /// The plugin's record of an older snapshot with the captured number. It goes also when the capture is refused,
+    /// so that the menu never keeps an entry that boots the new snapshot with the old one's kernel.
+    stale_record: ?u32 = null,
 
     pub fn run(self: CaptureJob, ctx: *const Context, target: state.Target, conf: state.Conf, outcome: *Outcome) Exit {
         var ready = switch (prepare(ctx, self.mode, target, conf, true, outcome)) {
@@ -260,46 +264,77 @@ const CaptureJob = struct {
 
     /// Captures from state that `prepare` read with the modules of every snapshot.
     fn captureFrom(self: CaptureJob, ctx: *const Context, target: state.Target, conf: state.Conf, ready: *Ready, outcome: *Outcome) Exit {
-        const numbers = uniqueSorted(ctx.arena, self.numbers) catch return outOfMemory(ctx, outcome);
+        return switch (self.planCapture(ctx, target, conf, ready, outcome)) {
+            .planned => |planned| commands.finish(ctx, target, conf, ready.input, ready.largest, planned.plan, planned.preface, outcome),
+            .refused => |why| if (self.stale_record) |num|
+                removeStaleRecord(ctx, target, conf, ready, num, why, outcome)
+            else
+                outcome.fail(ctx, "{s}, nothing was changed", .{why}),
+            .exit => |exit| exit,
+        };
+    }
+
+    const Planned = struct { plan: plan_mod.Plan, preface: commands.Preface };
+    /// `refused` says why a snapshot cannot be captured; `exit` ends a run that has been reported.
+    const CapturePlan = union(enum) { planned: Planned, refused: []const u8, exit: Exit };
+
+    fn planCapture(self: CaptureJob, ctx: *const Context, target: state.Target, conf: state.Conf, ready: *Ready, outcome: *Outcome) CapturePlan {
+        const numbers = uniqueSorted(ctx.arena, self.numbers) catch return .{ .exit = outOfMemory(ctx, outcome) };
 
         var picked: std.ArrayList(Picked) = .empty;
         var already: std.ArrayList(u32) = .empty;
         for (numbers) |num| {
             switch (self.pick(ctx, ready.*, num, outcome)) {
-                .picked => |chosen| picked.append(ctx.arena, chosen) catch return outOfMemory(ctx, outcome),
-                .already => already.append(ctx.arena, num) catch return outOfMemory(ctx, outcome),
-                .refused => |exit| return exit,
+                .picked => |chosen| picked.append(ctx.arena, chosen) catch return .{ .exit = outOfMemory(ctx, outcome) },
+                .already => already.append(ctx.arena, num) catch return .{ .exit = outOfMemory(ctx, outcome) },
+                .refused => |why| return .{ .refused = why },
+                .exit => |exit| return .{ .exit = exit },
             }
         }
-        if (reportAlready(ctx, already.items, picked.items.len == 0, outcome)) |exit| return exit;
+        if (reportAlready(ctx, already.items, picked.items.len == 0, outcome)) |exit| return .{ .exit = exit };
 
         const hashed = hashSources(ctx, target, ready.snapshots.store, picked.items, outcome) catch |err| switch (err) {
-            error.Reported => return .failure,
-            error.OutOfMemory => return outOfMemory(ctx, outcome),
+            error.Reported => return .{ .exit = .failure },
+            error.OutOfMemory => return .{ .exit = outOfMemory(ctx, outcome) },
         };
         ready.snapshots.captures = hashed.captures;
-        return planAndFinish(ctx, self.mode, target, conf, ready, .{ .captured = hashed.captured }, outcome);
+        ready.input.snapshots = .{ .active = ready.snapshots };
+        const result = plan_mod.planSync(ctx.arena, ready.input) catch return .{ .exit = outOfMemory(ctx, outcome) };
+        const plan = switch (result) {
+            .ok => |plan| plan,
+            .problem => |problem| switch (problem) {
+                .capture_refused => |refused| return .{
+                    .refused = commands.describeRefusal(ctx, target, ready.input, refused) catch return .{ .exit = outOfMemory(ctx, outcome) },
+                },
+                else => return .{ .exit = commands.failProblem(ctx, target, conf, self.mode, ready.input, problem, outcome) },
+            },
+        };
+        const change: Change = .{ .captured = hashed.captured };
+        const preface = change.preface(ctx.arena, target, plan) catch return .{ .exit = outOfMemory(ctx, outcome) };
+        return .{ .planned = .{ .plan = plan, .preface = preface } };
     }
 
     const Picked = struct { num: u32, kernel: layout.Kernel };
-    const Pick = union(enum) { picked: Picked, already, refused: Exit };
+    const Pick = union(enum) { picked: Picked, already, refused: []const u8, exit: Exit };
 
-    /// Checks that snapshot `num` can be captured and picks its kernel; a refusal has been reported.
+    /// Checks that snapshot `num` can be captured and picks its kernel.
     fn pick(self: CaptureJob, ctx: *const Context, ready: Ready, num: u32, outcome: *Outcome) Pick {
         const snapshot = findSnapshot(ready.snapshots.snapshots, num) orelse
-            return .{ .refused = outcome.fail(ctx, "snapshot {d} does not exist in {s}, nothing was changed", .{ num, snapshotsDisplay(ctx) }) };
+            return refusal(ctx, "snapshot {d} does not exist in {s}", .{ num, snapshotsDisplay(ctx) });
         const info = snapshot.info orelse
-            return .{ .refused = outcome.fail(ctx, "{s}/{d}/info.xml is not valid, nothing was changed", .{ snapshotsDisplay(ctx), num }) };
+            return refusal(ctx, "{s}/{d}/info.xml is not valid", .{ snapshotsDisplay(ctx), num });
         if (!self.force and hasRecord(ready.snapshots.records, num)) return .already;
         if (snapshots.skips(ctx.config.skip_types, info.kind)) {
             const message = "snapshot {d} is a {s} snapshot, which skip_types leaves out, nothing was changed";
-            return .{ .refused = outcome.refuse(ctx, self.mode, message, .{ num, @tagName(info.kind) }) };
+            return .{ .exit = outcome.refuse(ctx, self.mode, message, .{ num, @tagName(info.kind) }) };
         }
-        const kernel = layout.newestCapturable(ready.input.discovery.kernels, snapshot.versions_with_modules) orelse {
-            const message = "snapshot {d} has no modules for a kernel on the ESP that has an initramfs, nothing was changed";
-            return .{ .refused = outcome.fail(ctx, message, .{num}) };
-        };
+        const kernel = layout.newestCapturable(ready.input.discovery.kernels, snapshot.versions_with_modules) orelse
+            return refusal(ctx, "snapshot {d} has no modules for a kernel on the ESP that has an initramfs", .{num});
         return .{ .picked = .{ .num = num, .kernel = kernel } };
+    }
+
+    fn refusal(ctx: *const Context, comptime fmt: []const u8, args: anytype) Pick {
+        return .{ .refused = std.fmt.allocPrint(ctx.arena, fmt, args) catch "out of memory" };
     }
 
     fn snapshotsDisplay(ctx: *const Context) []const u8 {
@@ -381,6 +416,17 @@ fn contains(names: []const []const u8, name: []const u8) bool {
         if (std.mem.eql(u8, other, name)) return true;
     }
     return false;
+}
+
+/// Removes the stale record `num`, then fails with `why`, the reason its snapshot could not be captured.
+fn removeStaleRecord(ctx: *const Context, target: state.Target, conf: state.Conf, ready: *Ready, num: u32, why: []const u8, outcome: *Outcome) Exit {
+    const numbers = [_]u32{num};
+    ready.snapshots.captures = &.{};
+    ready.snapshots.eliminated = &numbers;
+    const exit = planAndFinish(ctx, .plugin, target, conf, ready, .{ .eliminated = &numbers }, outcome);
+    if (exit != .ok) return exit;
+    const removed = if (ctx.dry_run) "would remove" else "removed";
+    return outcome.fail(ctx, "{s}, {s} the old entry of snapshot {d}", .{ why, removed, num });
 }
 
 const EliminateJob = struct {

@@ -25,9 +25,10 @@ const expected_file_prefix = "expected ";
 // or a trailing "/" for a directory), "file <path>" (a file whose content is the whole section), config,
 // limine.conf (input), mountinfo and cmdline (the running system; without both the root is not the running
 // system), space ("<free> <total>" of the ESP in bytes), command (the command line after "limen", default sync),
-// expected (final limine.conf) or error (stderr of a failing run), "expected <path>" (a file's content after the
-// first run), stdout and stderr of the first run, log (the first run's log line without its timestamp; empty when
-// the run logs nothing) and remaining (every file under boot/limen after the first run, sorted).
+// expected (final limine.conf), error (stderr of a failing run, which changes nothing unless expected is given too),
+// "expected <path>" (a file's content after the first run), stdout and stderr of the first run, log (the first run's
+// log line without its timestamp; empty when the run logs nothing) and remaining (every file under boot/limen after
+// the first run, sorted).
 const File = struct { path: []const u8, content: []const u8 };
 
 const Case = struct {
@@ -269,7 +270,6 @@ fn runCase(arena: Allocator, case: Case) !void {
     const input = case.limine_conf orelse return error.MissingLimineConf;
     try writeFile(root, conf_path, input);
 
-    if (case.expected != null and case.@"error" != null) return error.ExpectedAndError;
     if ((case.mountinfo == null) != (case.cmdline == null)) return error.MountinfoWithoutCmdline;
     var setup: Setup = .{
         .config = if (case.config) |text| switch (try config_file.parse(arena, text)) {
@@ -290,10 +290,12 @@ fn runCase(arena: Allocator, case: Case) !void {
     if (case.@"error") |expected_error| {
         try testing.expectEqual(commands.Exit.failure, first.exit);
         try testing.expectEqualStrings(expected_error, first.err);
-        try testing.expectEqualStrings(input, final_conf);
-        try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
         if (case.log) |expected_log| try expectLogLine(arena, root, expected_log);
-        return;
+        if (case.expected == null) {
+            try testing.expectEqualStrings(input, final_conf);
+            try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
+            return;
+        }
     }
 
     if (setup.invocation.command == .list) {
@@ -304,13 +306,16 @@ fn runCase(arena: Allocator, case: Case) !void {
         return;
     }
     const expected = case.expected orelse return error.MissingExpected;
-    try testing.expectEqual(commands.Exit.ok, first.exit);
+    const failed = case.@"error" != null;
+    if (!failed) {
+        try testing.expectEqual(commands.Exit.ok, first.exit);
+        try testing.expectEqualStrings(case.stderr orelse "", first.err);
+    }
     try testing.expectEqualStrings(expected, final_conf);
     if (!std.mem.eql(u8, expected, input)) {
         try testing.expectEqualStrings(input, try readAll(arena, root, conf_path ++ ".old"));
     }
     if (case.stdout) |stdout| try testing.expectEqualStrings(stdout, first.out);
-    try testing.expectEqualStrings(case.stderr orelse "", first.err);
     for (case.expected_files) |file| try testing.expectEqualStrings(file.content, try readAll(arena, root, file.path));
     if (case.log) |expected_log| try expectLogLine(arena, root, expected_log);
     const store_listing = try listTree(arena, root, store_path, false);
@@ -321,11 +326,13 @@ fn runCase(arena: Allocator, case: Case) !void {
     // The ESP's free space follows the store, so the second run sees what the first one removed or added.
     if (setup.space) |*space| space.free = space.free + initial_store_bytes - store_listing.file_bytes;
     // Repeating a capture or an eliminate is not a no-op by design, but the sync they include must leave nothing
-    // for a sync to do. The plugin is repeated as it is, since where it does not apply, such as in a snapshot boot,
-    // a sync would act or fail.
+    // for a sync to do, and so must a failed run that changed something. The plugin is repeated as it is, since
+    // where it does not apply, such as in a snapshot boot, a sync would act or fail.
     switch (setup.invocation.command) {
         .capture, .eliminate => setup.invocation.command = .sync,
-        else => {},
+        else => if (failed) {
+            setup.invocation.command = .sync;
+        },
     }
     const settled_tree = try snapshotTree(arena, root);
     const second = try run(arena, root, setup);

@@ -588,9 +588,9 @@ prints `captured snapshot N (kernel V, B new bytes)` per snapshot, then the line
 it prints what it would capture, copy and write and the new limine.conf; it still hashes the sources, but takes
 no lock and changes nothing.
 
-The plugin's capture differs in one way ([section 9.2](#92-snapper-plugin)): at `create-snapshot-post N`, snapper
-has just created N, so a record N that exists belongs to an older snapshot whose number snapper reused, and the
-plugin captures N as with `--force`.
+The plugin's capture differs ([section 9.2](#92-snapper-plugin)): at `create-snapshot-post N`, snapper has just
+created N, so a record N that exists belongs to an older snapshot whose number snapper reused. The plugin captures
+N as with `--force`, and when the capture is refused, it still removes that record before it fails.
 
 The initramfs comes from the ESP, not from the snapshot, so it must contain the overlay module: limen ships a
 dracut snippet that adds it (`dist/dracut/limen.conf`, see [section 9.4](#94-installation)).
@@ -781,7 +781,7 @@ limen acts only on the three `-post` actions, and only when `subvolume` equals `
 
 | Action | limen does |
 |---|---|
-| `create-snapshot-post / btrfs N` | `capture N`, replacing a record N that already exists; for a type in `skip_types`, remove record N if there is one and capture nothing |
+| `create-snapshot-post / btrfs N` | `capture N`, replacing a record N that already exists; for a type in `skip_types`, or when the capture is refused, remove record N if there is one and capture nothing |
 | `delete-snapshot-post / btrfs N` | drop N's record, if there is one, then `sync` |
 | `modify-snapshot-post / btrfs N` | `sync` (the description may have changed) |
 | anything else, including every `-pre` and middle action | nothing, exit 0 |
@@ -789,8 +789,11 @@ limen acts only on the three `-post` actions, and only when `subvolume` equals `
 At `create-snapshot-post`, `info.xml` holds the description and the snapshot subvolume is already read-only.
 Any record N is stale then: snapper numbers a new snapshot after the highest existing one, so deleting the
 newest snapshot frees its number for the next, and a record of the deleted one survives when its
-`delete-snapshot-post` failed or the plugin was not installed yet. At `delete-snapshot-post` the snapshot is
-already gone, so N's record goes even if an empty `/.snapshots/N` is left; a missing record is no error.
+`delete-snapshot-post` failed or the plugin was not installed yet. Its entry would boot the new snapshot with the
+old one's kernel, so a refused capture (no room above the reserve, no modules for a kernel on the ESP) still removes
+it in the same run and then exits 1, for example with `not enough space on /boot for snapshot 5: 2 MiB short of
+the reserve of 262 MiB, removed the old entry of snapshot 5`. At `delete-snapshot-post` the snapshot is already
+gone, so N's record goes even if an empty `/.snapshots/N` is left; a missing record is no error.
 
 Exit codes:
 

@@ -520,19 +520,25 @@ pub fn failProblem(
             return outcome.fail(ctx, "no kernels with modules in {s}, nothing was changed", .{target.esp_display});
         },
         .capture_refused => |refused| {
-            const reserve_bytes = switch (input.snapshots) {
-                .active => |snapshot_input| snapshot_input.reserve,
-                .copy, .empty => 0,
-            };
-            var text: Io.Writer.Allocating = .init(ctx.arena);
-            describeRefusal(&text.writer, ctx.config, target, refused, reserve_bytes) catch
+            const text = describeRefusal(ctx, target, input, refused) catch
                 return outcome.fail(ctx, "planning failed: out of memory, nothing was changed", .{});
-            return outcome.fail(ctx, "{s}, nothing was changed", .{text.written()});
+            return outcome.fail(ctx, "{s}, nothing was changed", .{text});
         },
     }
 }
 
-fn describeRefusal(w: *Io.Writer, config: Config, target: state.Target, refused: plan_mod.CaptureRefused, reserve_bytes: u64) Io.Writer.Error!void {
+/// Why planning refused a capture, without saying what changed.
+pub fn describeRefusal(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput, refused: plan_mod.CaptureRefused) Allocator.Error![]const u8 {
+    const reserve_bytes = switch (input.snapshots) {
+        .active => |snapshot_input| snapshot_input.reserve,
+        .copy, .empty => 0,
+    };
+    var text: Io.Writer.Allocating = .init(ctx.arena);
+    writeRefusal(&text.writer, ctx.config, target, refused, reserve_bytes) catch return error.OutOfMemory;
+    return text.written();
+}
+
+fn writeRefusal(w: *Io.Writer, config: Config, target: state.Target, refused: plan_mod.CaptureRefused, reserve_bytes: u64) Io.Writer.Error!void {
     switch (refused.reason) {
         .reserve => {
             try w.print("not enough space on {s} for snapshot {d}: ", .{ target.esp_display, refused.num });

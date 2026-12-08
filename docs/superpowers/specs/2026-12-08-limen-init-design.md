@@ -24,7 +24,8 @@ they are missing.
   the markers exist to avoid.
 - Filling the block: `init` leaves it empty and tells the user to run `limen sync --dry-run`, then
   `limen sync`.
-- The snapshots marker pair: M2 extends `init` to add it.
+- Adding the snapshots marker pair to a file that already has the kernels pair, and any other upgrade or
+  migration of an older limine.conf. The README shows the two lines for users who want them later.
 
 ## Anti-goals
 
@@ -55,6 +56,12 @@ they are missing.
   `BOOT_IMAGE=` and `initrd=` parameters (added by other bootloaders) dropped and the rest joined by single
   spaces. When the root is not `/`, `--cmdline` is required, since `/proc/cmdline` belongs to the host. An
   empty result is an error.
+- **Snapshots pair:** when `init` adds the kernels pair and snapshot support is active (SPEC 8.1), it adds
+  `# BEGIN limen snapshots` and `# END limen snapshots` directly below it and reports "the limen kernels and
+  snapshots blocks". With support inactive or off, only the kernels pair is added. A file that already has a
+  snapshots pair keeps it.
+- **Snapshot boot:** exits 1 and changes nothing, like `sync`: the running command line carries the
+  snapshot's `rootflags` and overlay parameters, which `init` would otherwise copy into `${CMDLINE}`.
 - **Already set up:** prints `limen: <conf> is already set up, nothing was changed` and exits 0.
 - **Writing:** as `sync` writes limine.conf: under the lock, the previous version kept as `limine.conf.old`,
   atomic replace, one log line (`init: ...`). The success output names what was added and ends with the next

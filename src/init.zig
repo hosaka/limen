@@ -3,7 +3,7 @@ const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const limine_conf = @import("limine_conf.zig");
 
-pub const Change = struct { new_text: []const u8, added_macro: bool, added_block: bool };
+pub const Change = struct { new_text: []const u8, added_macro: bool, added_block: bool, added_snapshots: bool };
 pub const Prepared = union(enum) {
     ready,
     change: Change,
@@ -11,27 +11,31 @@ pub const Prepared = union(enum) {
     problem: limine_conf.Problem,
 };
 
-pub fn prepare(arena: Allocator, text: []const u8, macro_name: []const u8, cmdline: ?[]const u8) Allocator.Error!Prepared {
+pub fn prepare(arena: Allocator, text: []const u8, macro_name: []const u8, cmdline: ?[]const u8, add_snapshots: bool) Allocator.Error!Prepared {
     switch (limine_conf.parse(text, macro_name)) {
         .ok => return .ready,
         .problem => |problem| switch (problem) {
             .missing_macro => {
                 const value = cmdline orelse return .needs_cmdline;
                 const at = kernelsBeginStart(text).?;
-                const macro_line = try setupLines(arena, macro_name, value, false);
+                const macro_line = try setupLines(arena, macro_name, value, false, false);
                 return .{ .change = .{
                     .new_text = try std.mem.concat(arena, u8, &.{ text[0..at], macro_line, text[at..] }),
                     .added_macro = true,
                     .added_block = false,
+                    .added_snapshots = false,
                 } };
             },
             .no_kernels_block => {
                 const has_macro = limine_conf.countMacroLines(text, macro_name) > 0;
                 const value: ?[]const u8 = if (has_macro) null else cmdline orelse return .needs_cmdline;
+                // An existing snapshots pair is the user's; adding a second one would duplicate it.
+                const with_snapshots = add_snapshots and !hasSnapshotsPair(text);
                 return .{ .change = .{
-                    .new_text = try insertBlock(arena, text, try setupLines(arena, macro_name, value, true)),
+                    .new_text = try insertBlock(arena, text, try setupLines(arena, macro_name, value, true, with_snapshots)),
                     .added_macro = value != null,
                     .added_block = true,
+                    .added_snapshots = with_snapshots,
                 } };
             },
             else => return .{ .problem = problem },
@@ -45,6 +49,14 @@ fn kernelsBeginStart(text: []const u8) ?usize {
         if (limine_conf.isMarkerLine(line, limine_conf.kernels_begin)) return line.start;
     }
     return null;
+}
+
+fn hasSnapshotsPair(text: []const u8) bool {
+    var lines: limine_conf.LineIterator = .{ .text = text };
+    while (lines.next()) |line| {
+        if (limine_conf.isMarkerLine(line, limine_conf.snapshots_begin)) return true;
+    }
+    return false;
 }
 
 fn firstNonBlank(line: limine_conf.Line) ?u8 {
@@ -71,11 +83,12 @@ fn insertBlock(arena: Allocator, text: []const u8, setup: []const u8) Allocator.
     return std.mem.concat(arena, u8, &.{ text, separator, setup });
 }
 
-pub fn setupLines(arena: Allocator, macro_name: []const u8, macro_value: ?[]const u8, add_block: bool) Allocator.Error![]const u8 {
+pub fn setupLines(arena: Allocator, macro_name: []const u8, macro_value: ?[]const u8, add_block: bool, add_snapshots: bool) Allocator.Error![]const u8 {
     var out: std.Io.Writer.Allocating = .init(arena);
     const w = &out.writer;
     if (macro_value) |value| w.print("${{{s}}}={s}\n", .{ macro_name, value }) catch return error.OutOfMemory;
     if (add_block) w.print("{s}\n{s}\n", .{ limine_conf.kernels_begin, limine_conf.kernels_end }) catch return error.OutOfMemory;
+    if (add_snapshots) w.print("{s}\n{s}\n", .{ limine_conf.snapshots_begin, limine_conf.snapshots_end }) catch return error.OutOfMemory;
     return out.written();
 }
 
@@ -122,47 +135,61 @@ fn isSeparator(c: u8) bool {
     return c == ' ' or c == '\t';
 }
 
-fn expectChange(text: []const u8, cmdline: ?[]const u8, expected_text: []const u8, added_macro: bool, added_block: bool) !void {
+fn expectChange(text: []const u8, cmdline: ?[]const u8, expected_text: []const u8, added_macro: bool, added_block: bool, added_snapshots: bool) !void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    const change = (try prepare(arena_state.allocator(), text, "CMDLINE", cmdline)).change;
+    const change = (try prepare(arena_state.allocator(), text, "CMDLINE", cmdline, added_snapshots)).change;
     try testing.expectEqualStrings(expected_text, change.new_text);
     try testing.expectEqual(added_macro, change.added_macro);
     try testing.expectEqual(added_block, change.added_block);
+    try testing.expectEqual(added_snapshots, change.added_snapshots);
 }
 
 fn expectPrepared(tag: std.meta.Tag(Prepared), text: []const u8, cmdline: ?[]const u8) !void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    try testing.expectEqual(tag, std.meta.activeTag(try prepare(arena_state.allocator(), text, "CMDLINE", cmdline)));
+    try testing.expectEqual(tag, std.meta.activeTag(try prepare(arena_state.allocator(), text, "CMDLINE", cmdline, true)));
 }
 
 test "adds the macro and the block before the first entry" {
-    try expectChange("timeout: 3\n\n/Windows\n    protocol: efi\n", "root=UUID=x rw", "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n    protocol: efi\n", true, true);
+    try expectChange("timeout: 3\n\n/Windows\n    protocol: efi\n", "root=UUID=x rw", "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n    protocol: efi\n", true, true, false);
 }
 
 test "comments above the first entry stay with it" {
-    try expectChange("timeout: 3\n\n# my windows\n/Windows\n", "v", "timeout: 3\n\n${CMDLINE}=v\n# BEGIN limen kernels\n# END limen kernels\n\n# my windows\n/Windows\n", true, true);
+    try expectChange("timeout: 3\n\n# my windows\n/Windows\n", "v", "timeout: 3\n\n${CMDLINE}=v\n# BEGIN limen kernels\n# END limen kernels\n\n# my windows\n/Windows\n", true, true, false);
 }
 
 test "an indented entry counts as an entry" {
-    try expectChange("timeout: 3\n  /Windows\n", "v", "timeout: 3\n${CMDLINE}=v\n# BEGIN limen kernels\n# END limen kernels\n\n  /Windows\n", true, true);
+    try expectChange("timeout: 3\n  /Windows\n", "v", "timeout: 3\n${CMDLINE}=v\n# BEGIN limen kernels\n# END limen kernels\n\n  /Windows\n", true, true, false);
 }
 
 test "no entry and no final newline" {
-    try expectChange("timeout: 3", "v", "timeout: 3\n${CMDLINE}=v\n# BEGIN limen kernels\n# END limen kernels\n", true, true);
+    try expectChange("timeout: 3", "v", "timeout: 3\n${CMDLINE}=v\n# BEGIN limen kernels\n# END limen kernels\n", true, true, false);
 }
 
 test "an existing macro is kept and needs no command line" {
-    try expectChange("timeout: 3\n${CMDLINE}=root=x\n\n/Windows\n", null, "timeout: 3\n${CMDLINE}=root=x\n\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n", false, true);
+    try expectChange("timeout: 3\n${CMDLINE}=root=x\n\n/Windows\n", null, "timeout: 3\n${CMDLINE}=root=x\n\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n", false, true, false);
 }
 
 test "macro only goes above the block" {
-    try expectChange("timeout: 3\n# BEGIN limen kernels\n/Linux\n# END limen kernels\n", "v", "timeout: 3\n${CMDLINE}=v\n# BEGIN limen kernels\n/Linux\n# END limen kernels\n", true, false);
+    try expectChange("timeout: 3\n# BEGIN limen kernels\n/Linux\n# END limen kernels\n", "v", "timeout: 3\n${CMDLINE}=v\n# BEGIN limen kernels\n/Linux\n# END limen kernels\n", true, false, false);
 }
 
 test "the block goes above a snapshots block" {
-    try expectChange("timeout: 3\n${CMDLINE}=x\n# BEGIN limen snapshots\n/S\n# END limen snapshots\n", null, "timeout: 3\n${CMDLINE}=x\n# BEGIN limen kernels\n# END limen kernels\n\n# BEGIN limen snapshots\n/S\n# END limen snapshots\n", false, true);
+    try expectChange("timeout: 3\n${CMDLINE}=x\n# BEGIN limen snapshots\n/S\n# END limen snapshots\n", null, "timeout: 3\n${CMDLINE}=x\n# BEGIN limen kernels\n# END limen kernels\n\n# BEGIN limen snapshots\n/S\n# END limen snapshots\n", false, true, false);
+}
+
+test "a fresh setup adds the snapshots pair below the kernels pair" {
+    try expectChange("timeout: 3\n\n/Windows\n", "v", "timeout: 3\n\n${CMDLINE}=v\n# BEGIN limen kernels\n# END limen kernels\n# BEGIN limen snapshots\n# END limen snapshots\n\n/Windows\n", true, true, true);
+}
+
+test "an existing snapshots pair is not duplicated" {
+    try expectChange("${CMDLINE}=x\n# BEGIN limen snapshots\n/S\n# END limen snapshots\n", null, "${CMDLINE}=x\n# BEGIN limen kernels\n# END limen kernels\n\n# BEGIN limen snapshots\n/S\n# END limen snapshots\n", false, true, false);
+}
+
+test "a file with the kernels pair stays as it is" {
+    try expectPrepared(.ready, "${CMDLINE}=x\n# BEGIN limen kernels\n# END limen kernels\n", null);
+    try expectChange("# BEGIN limen kernels\n# END limen kernels\n", "v", "${CMDLINE}=v\n# BEGIN limen kernels\n# END limen kernels\n", true, false, false);
 }
 
 test "set up files are ready" {
@@ -177,26 +204,26 @@ test "half-set-up files are problems" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    try testing.expectEqualDeep(limine_conf.Problem{ .missing_line = limine_conf.kernels_begin }, (try prepare(arena, "${CMDLINE}=x\n# END limen kernels\n", "CMDLINE", "v")).problem);
-    try testing.expectEqualDeep(limine_conf.Problem.duplicate_macro, (try prepare(arena, "${CMDLINE}=a\n${CMDLINE}=b\n/Windows\n", "CMDLINE", "v")).problem);
-    try testing.expectEqualDeep(limine_conf.Problem{ .missing_line = limine_conf.snapshots_end }, (try prepare(arena, "${CMDLINE}=x\n# BEGIN limen snapshots\n/Windows\n", "CMDLINE", "v")).problem);
+    try testing.expectEqualDeep(limine_conf.Problem{ .missing_line = limine_conf.kernels_begin }, (try prepare(arena, "${CMDLINE}=x\n# END limen kernels\n", "CMDLINE", "v", true)).problem);
+    try testing.expectEqualDeep(limine_conf.Problem.duplicate_macro, (try prepare(arena, "${CMDLINE}=a\n${CMDLINE}=b\n/Windows\n", "CMDLINE", "v", true)).problem);
+    try testing.expectEqualDeep(limine_conf.Problem{ .missing_line = limine_conf.snapshots_end }, (try prepare(arena, "${CMDLINE}=x\n# BEGIN limen snapshots\n/Windows\n", "CMDLINE", "v", true)).problem);
 }
 
 test "an empty macro is a problem with or without the block" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    try testing.expectEqualDeep(limine_conf.Problem.empty_macro, (try prepare(arena, "${CMDLINE}=\n# BEGIN limen kernels\n# END limen kernels\n", "CMDLINE", "v")).problem);
-    try testing.expectEqualDeep(limine_conf.Problem.empty_macro, (try prepare(arena, "timeout: 3\n${CMDLINE}= \n/Windows\n", "CMDLINE", "v")).problem);
+    try testing.expectEqualDeep(limine_conf.Problem.empty_macro, (try prepare(arena, "${CMDLINE}=\n# BEGIN limen kernels\n# END limen kernels\n", "CMDLINE", "v", true)).problem);
+    try testing.expectEqualDeep(limine_conf.Problem.empty_macro, (try prepare(arena, "timeout: 3\n${CMDLINE}= \n/Windows\n", "CMDLINE", "v", true)).problem);
 }
 
 test "setupLines" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    try testing.expectEqualStrings("${CMDLINE}=v\n# BEGIN limen kernels\n# END limen kernels\n", try setupLines(arena, "CMDLINE", "v", true));
-    try testing.expectEqualStrings("# BEGIN limen kernels\n# END limen kernels\n", try setupLines(arena, "CMDLINE", null, true));
-    try testing.expectEqualStrings("${X}=v\n", try setupLines(arena, "X", "v", false));
+    try testing.expectEqualStrings("${CMDLINE}=v\n# BEGIN limen kernels\n# END limen kernels\n", try setupLines(arena, "CMDLINE", "v", true, false));
+    try testing.expectEqualStrings("# BEGIN limen kernels\n# END limen kernels\n", try setupLines(arena, "CMDLINE", null, true, false));
+    try testing.expectEqualStrings("${X}=v\n", try setupLines(arena, "X", "v", false, false));
 }
 
 test "globalOption" {

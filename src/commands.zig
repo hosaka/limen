@@ -337,7 +337,14 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, cmdli
     const text = state.readConfText(ctx.io, ctx.arena, conf, &read_failure) catch |err| {
         return failRead(ctx, outcome, err, read_failure);
     };
-    const prepared = init_mod.prepare(ctx.arena, text, macro_name, cmdline_arg orelse ctx.running_cmdline) catch
+    const env = snapshots.environment(ctx.arena, ctx.config, ctx.live) catch
+        return outcome.fail(ctx, "could not read the system state: out of memory, nothing was changed", .{});
+    switch (env.booted) {
+        .normal => {},
+        .snapshot => |num| return refuseSnapshotBoot(ctx, .interactive, outcome, num),
+    }
+    const add_snapshots = env.support == .active;
+    const prepared = init_mod.prepare(ctx.arena, text, macro_name, cmdline_arg orelse ctx.running_cmdline, add_snapshots) catch
         return outcome.fail(ctx, "planning failed: out of memory, nothing was changed", .{});
     const change = switch (prepared) {
         .ready => {
@@ -378,15 +385,16 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, cmdli
 
 fn describeAdded(arena: Allocator, macro_name: []const u8, change: init_mod.Change) Allocator.Error![]const u8 {
     if (!change.added_block) return std.fmt.allocPrint(arena, "the ${{{s}}}= line", .{macro_name});
-    if (!change.added_macro) return "the limen kernels block";
-    return std.fmt.allocPrint(arena, "the ${{{s}}}= line and the limen kernels block", .{macro_name});
+    const blocks: []const u8 = if (change.added_snapshots) "the limen kernels and snapshots blocks" else "the limen kernels block";
+    if (!change.added_macro) return blocks;
+    return std.fmt.allocPrint(arena, "the ${{{s}}}= line and {s}", .{ macro_name, blocks });
 }
 
 fn printInitHint(ctx: *const Context, conf_text: []const u8) void {
     const macro_name = ctx.config.cmdline_macro;
     const has_macro = limine_conf.countMacroLines(conf_text, macro_name) > 0;
     const value: ?[]const u8 = if (has_macro) null else ctx.running_cmdline orelse "<kernel command line>";
-    const lines = init_mod.setupLines(ctx.arena, macro_name, value, true) catch return;
+    const lines = init_mod.setupLines(ctx.arena, macro_name, value, true, false) catch return;
     ctx.err.print("Run 'limen init' to add it, or add these lines before the first entry:\n{s}", .{lines}) catch {};
 }
 
@@ -1058,6 +1066,10 @@ test "a root without run/ fails clearly" {
 }
 
 fn runInit(arena: Allocator, root: Dir, dry_run: bool, cmdline_arg: ?[]const u8, running_cmdline: ?[]const u8) !Captured {
+    return runInitLive(arena, root, dry_run, cmdline_arg, running_cmdline, null);
+}
+
+fn runInitLive(arena: Allocator, root: Dir, dry_run: bool, cmdline_arg: ?[]const u8, running_cmdline: ?[]const u8, live: ?snapshots.Live) !Captured {
     var out: Io.Writer.Allocating = .init(arena);
     var err: Io.Writer.Allocating = .init(arena);
     const ctx: Context = .{
@@ -1072,6 +1084,7 @@ fn runInit(arena: Allocator, root: Dir, dry_run: bool, cmdline_arg: ?[]const u8,
         .err = &err.writer,
         .lock_timeout = .fromSeconds(1),
         .running_cmdline = running_cmdline,
+        .live = live,
     };
     return .{ .exit = init(&ctx, cmdline_arg), .out = out.written(), .err = err.written() };
 }
@@ -1106,6 +1119,65 @@ test "init adds the macro and the block" {
     );
     const logged = try tmp.dir.readFile(testing.io, "var/log/limen.log", &buf);
     try testing.expect(std.mem.endsWith(u8, logged, "init: added the ${CMDLINE}= line and the limen kernels block\n"));
+}
+
+const active_live: snapshots.Live = .{
+    .mountinfo = "28 1 0:26 /@ / rw - btrfs /dev/sda3 rw,subvol=/@\n35 28 0:26 /@snapshots /.snapshots rw - btrfs /dev/sda3 rw,subvol=/@snapshots\n",
+    .cmdline = "root=UUID=x rw\n",
+};
+
+test "init adds the snapshots pair when snapshot support is active" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populateBare(tmp.dir);
+
+    const result = try runInitLive(arena, tmp.dir, false, null, "root=UUID=x rw", active_live);
+    try testing.expectEqual(Exit.ok, result.exit);
+    var buf: [1024]u8 = undefined;
+    try testing.expectEqualStrings(
+        "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n# END limen kernels\n# BEGIN limen snapshots\n# END limen snapshots\n\n/Windows\n    protocol: efi\n",
+        try tmp.dir.readFile(testing.io, conf_path, &buf),
+    );
+    try testing.expectEqualStrings(
+        "limen: added the ${CMDLINE}= line and the limen kernels and snapshots blocks to /boot/EFI/limine/limine.conf, previous version in limine.conf.old\n" ++
+            "limen: next, run 'limen sync --dry-run' to see the entries, then 'limen sync'\n",
+        result.out,
+    );
+}
+
+test "init leaves a file with the kernels pair unchanged when snapshot support is active" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+
+    const result = try runInitLive(arena, tmp.dir, false, null, null, active_live);
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings("limen: /boot/EFI/limine/limine.conf is already set up, nothing was changed\n", result.out);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, conf_path ++ ".old", .{}));
+}
+
+test "init refuses in a snapshot boot" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populateBare(tmp.dir);
+
+    var live = active_live;
+    live.cmdline = "root=UUID=x rw rootflags=subvol=/@snapshots/4/snapshot\n";
+    const result = try runInitLive(arena, tmp.dir, false, null, "root=UUID=x rw", live);
+    try testing.expectEqual(Exit.failure, result.exit);
+    try testing.expectEqualStrings("limen: booted into snapshot 4, the ESP was not changed\n", result.err);
+    var buf: [1024]u8 = undefined;
+    try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, conf_path, &buf));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, conf_path ++ ".old", .{}));
 }
 
 test "--cmdline wins over the running command line" {

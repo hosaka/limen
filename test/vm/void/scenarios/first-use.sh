@@ -38,7 +38,7 @@ vm_run "test -e $conf.old"
 assert_eq 1 "$VM_STATUS" "the status of 'test -e limine.conf.old' after init --dry-run"
 
 vm_ok "limen init"
-assert_eq "limen: added the \${CMDLINE}= line and the limen kernels block to $conf, previous version in limine.conf.old
+assert_eq "limen: added the \${CMDLINE}= line and the limen kernels and snapshots blocks to $conf, previous version in limine.conf.old
 limen: next, run 'limen sync --dry-run' to see the entries, then 'limen sync'" "$VM_STDOUT" "the output of init"
 void_after_init "$C" <"$before" >"$after_init"
 check_conf init "$after_init" "$before"
@@ -56,10 +56,10 @@ vm_ok "limen init"
 assert_eq "limen: $conf is already set up, nothing was changed" "$VM_STDOUT" "the output of init on a set-up limine.conf"
 check_conf second-init "$after_sync" "$after_init"
 
-# The image has btrfs with /.snapshots, but limine.conf has no snapshots markers, so the list has no snapshots section.
+# init added the snapshots pair because the image has btrfs with /.snapshots; the image has no snapper snapshots yet.
 running_kernel=$(vm_ok "uname -r")
 vm_ok "limen list"
 assert_eq "booted   normal (kernel $running_kernel)" "${VM_STDOUT%%$'\n'*}" "the booted line of list"
 assert_contains "$VM_STDOUT" $'\nconfig   '"$conf"$'\n' "the config line of list"
 assert_contains "$VM_STDOUT" $'\nkernels\n  '"$V   default" "the default kernel of list"
-[[ $VM_STDOUT != *$'\nsnapshots\n'* ]] || fail "list shows a snapshots section without the markers"
+assert_eq "snapshots" "${VM_STDOUT##*$'\n'}" "the empty snapshots section closing the list"

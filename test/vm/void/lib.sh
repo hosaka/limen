@@ -64,6 +64,7 @@ void_strip_block() {
   sed '/^# BEGIN limen kernels$/,/^# END limen kernels$/d'
 }
 
+# The image has btrfs with /.snapshots, so init adds the snapshots pair too.
 # void_after_init <cmdline>
 void_after_init() {
   local text before
@@ -75,7 +76,7 @@ void_after_init() {
     return
   }
   before=${text%%$'\n'/*}$'\n'
-  printf '%s%s\n# BEGIN limen kernels\n# END limen kernels\n\n%s' "${before#$'\n'}" "\${CMDLINE}=$1" "${text#"$before"}"
+  printf '%s%s\n# BEGIN limen kernels\n# END limen kernels\n# BEGIN limen snapshots\n# END limen snapshots\n\n%s' "${before#$'\n'}" "\${CMDLINE}=$1" "${text#"$before"}"
 }
 
 # void_fill_block <version> [<older>...]

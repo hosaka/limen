@@ -19,4 +19,4 @@ vm_ok "limen sync"
 assert_eq "limen: $conf unchanged" "${VM_STDOUT##*$'\n'}" "the last line of sync after the hook"
 
 log=$(vm_ok "cat /var/log/limen.log")
-assert_contains "$log"$'\n' "kernel-hook: default $V, 0 older, 0 EFI updated, limine.conf updated"$'\n' "the limen log"
+assert_contains "$log"$'\n' "kernel-hook: default $V, 0 older, 0 EFI updated, limine.conf updated, 0 snapshot entries"$'\n' "the limen log"

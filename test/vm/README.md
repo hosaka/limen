@@ -44,7 +44,10 @@ and the output directories it created to the invoking user, so the next steps ru
 keeps `out/vm/void-<hash>.tmp`, including `firstboot.log` if the first boot was reached. The build mounts the
 image in a mount namespace of its own, so no mount outlives it, however it ends. A second build or fetch of
 the same recipe exits at once while the first runs, because `fetch.sh` takes the same lock; the lock file
-`out/vm/void-<hash>.lock` may stay behind.
+`out/vm/void-<hash>.lock` may stay behind. A finished build removes the images of other recipes, with their
+`.tmp` directories and lock files, so only one image per distribution is kept; `runs/` stays. A recipe that is
+being built or fetched is left alone, and a directory that cannot be removed (one left by an earlier root build,
+for instance) is reported as a warning.
 
 Or download an image that was published for the same recipe:
 
@@ -54,7 +57,12 @@ test/vm/fetch.sh void
 
 `fetch.sh` needs `curl`, and `FORGEJO_URL` and `VM_IMAGE_OWNER` (see below), or `FETCH_BASE_URL` instead. It
 exits with status 3 when no image has been published for the current recipe, and 1 on any other failure. Set
-`VM_IMAGE_TOKEN` if the package is private.
+`VM_IMAGE_TOKEN` if the package is private. Like a build, a fetch, or finding the image already there, removes
+the images of other recipes.
+
+`publish.sh` needs `curl` and `jq`. After the upload it deletes every other version of the image's package
+(`limen-vm-<image>`) from the registry, so only the current recipe's image is kept there. A failed deletion
+fails the script, with the new image already published.
 
 ## Running the scenarios
 
@@ -133,7 +141,7 @@ Every script prints through `test/vm/log.sh`, which the justfile uses too: `info
 
 `test/vm/selftest.sh` runs the tests in `test/vm/tests/` against the harness scripts. The scripts themselves are
 checked by `just lint`. The self-test does not start a VM: `run.sh` runs against stand-ins for QEMU and ssh. It
-needs `curl`, `ssh-keygen` and `setsid`, and `setpriv` when run as root: the tests that need a normal user drop
+needs `curl`, `jq`, `ssh-keygen` and `setsid`, and `setpriv` when run as root: the tests that need a normal user drop
 to `nobody`. `python3` is optional; without it, `fetch_test.sh` skips the tests that need a stand-in package
 registry. The colour checks in `log_test.sh` need `tput` (ncurses) and are skipped without it.
 

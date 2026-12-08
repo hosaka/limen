@@ -58,7 +58,8 @@ theirs later.
   at build time into an OVMF variables file that ships with the image.
 - **Image storage in CI:** Forgejo's generic package registry, versus the actions cache. Chosen (user): the
   registry, versioned by recipe hash, like ~/Code/vast-mklive publishes its ISOs. It is durable and the same
-  image can be downloaded for local runs.
+  image can be downloaded for local runs. Only the current recipe's image is kept: `publish.sh` deletes the
+  package's other versions after uploading, and a build or fetch removes other recipes' images from `out/vm/`.
 - **Starting limine.conf:** without limen's lines, added by `limen init` in every scenario, versus already
   added. Chosen: without. The image is what a new user has, every scenario exercises `init`, and `init` takes
   the macro's value from `/proc/cmdline` of a real Limine boot, which unit tests cannot provide. The

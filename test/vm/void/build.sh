@@ -5,8 +5,8 @@ set -euo pipefail
 revision=1
 
 recipe=$(cd "$(dirname "$0")" && pwd)
-# shellcheck source=test/vm/log.sh
-. "$recipe/../log.sh"
+# shellcheck source=test/vm/lib.sh
+. "$recipe/../lib.sh"
 if [ "$(id -u)" -ne 0 ]; then
   # A tool that runs the script without making it root would otherwise send it round forever.
   [ -z "${LIMEN_BUILD_ELEVATED:-}" ] || error "the privilege tool did not run build.sh as root"
@@ -323,4 +323,5 @@ if [ -n "$owner" ]; then
   step "handing $image to $owner"
   chown -R "$owner_uid:$owner_gid" "$image"
 fi
+vm_prune_images void "$hash"
 success "built $image"

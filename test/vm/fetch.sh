@@ -9,6 +9,7 @@ hash=${dir##*-}
 
 if vm_image_ready "$dir"; then
   info "$dir is already here"
+  vm_prune_images "$image" "$hash"
   exit 0
 fi
 
@@ -55,3 +56,4 @@ done
 chmod 600 "$tmpdir/id_ed25519"
 rm -rf --one-file-system "$dir"
 mv -T "$tmpdir" "$dir"
+vm_prune_images "$image" "$hash"

@@ -116,6 +116,20 @@ t_fails "a locked fetch leaves no image" test -e "$tmp/out/busy-$h6"
 exec {busy}>&-
 t_ok "fetch succeeds once the lock is released" env VM_OUT="$tmp/out" VM_RECIPES="$tmp" test/vm/fetch.sh busy
 
+mkdir -p "$tmp/out/fake-aaaaaaaaaaaa" "$tmp/out/fake-bbbbbbbbbbbb.tmp" "$tmp/out/other-aaaaaaaaaaaa"
+touch "$tmp/out/fake-aaaaaaaaaaaa/manifest" "$tmp/out/fake-aaaaaaaaaaaa.lock"
+VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fetch.sh fake 2>/dev/null
+t_fails "a ready image prunes an older image" test -e "$tmp/out/fake-aaaaaaaaaaaa"
+t_fails "a ready image prunes the lock of an older image" test -e "$tmp/out/fake-aaaaaaaaaaaa.lock"
+t_fails "a ready image prunes the work directory of an older image" test -e "$tmp/out/fake-bbbbbbbbbbbb.tmp"
+t_ok "pruning leaves other images" test -d "$tmp/out/other-aaaaaaaaaaaa"
+rm -rf "$tmp/out/fake-$h"
+mkdir -p "$tmp/out/fake-aaaaaaaaaaaa"
+touch "$tmp/out/fake-aaaaaaaaaaaa/manifest"
+VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fetch.sh fake 2>/dev/null
+t_ok "a fetch keeps the image it fetched" test -f "$tmp/out/fake-$h/manifest"
+t_fails "a fetch prunes an older image" test -e "$tmp/out/fake-aaaaaaaaaaaa"
+
 # A registry that wants a token: it serves files, has nothing to delete and refuses uploads.
 cat >"$tmp/registry.py" <<'EOF'
 import functools, http.server, os, sys
@@ -201,4 +215,117 @@ msg=$(VM_IMAGE_TOKEN=$token FORGEJO_URL=http://127.0.0.1:$dead VM_IMAGE_OWNER=x 
   test/vm/publish.sh secret 2>&1) || status=$?
 t_eq 1 "$status" "publish to an unreachable registry exits 1"
 t_ok "publish to an unreachable registry names the file" grep -qxF "[publish.sh] deleting manifest failed" <<<"$msg"
+
+# A registry that keeps packages: it lists them in pages and deletes their versions.
+cat >"$tmp/packages.py" <<'EOF'
+import http.server, json, os, sys
+from urllib.parse import parse_qs, urlparse
+
+packages = [tuple(line.split()) for line in open(sys.argv[2]).read().splitlines()]
+log = open(sys.argv[3], "a", buffering=1)
+failing = os.environ.get("FAILING_VERSION")
+
+
+class Registry(http.server.BaseHTTPRequestHandler):
+    def authorized(self):
+        ok = self.headers.get("Authorization") == "token " + os.environ["TOKEN"]
+        log.write("%s %s %s\n" % (self.command, self.path, 200 if ok else 401))
+        if not ok:
+            self.reply(401)
+        return ok
+
+    def reply(self, code, body=b""):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if not self.authorized():
+            return
+        query = parse_qs(urlparse(self.path).query)
+        found = [p for p in packages if query["q"][0] in p[0]]
+        limit = int(query["limit"][0])
+        page = int(query["page"][0])
+        chosen = found[(page - 1) * limit : page * limit]
+        body = json.dumps([{"name": n, "version": v, "type": "generic"} for n, v in chosen])
+        self.reply(200, body.encode())
+
+    def do_DELETE(self):
+        if not self.authorized():
+            return
+        parts = self.path.split("/")
+        if parts[1:3] == ["api", "v1"]:
+            key = (parts[6], parts[7])
+            if key[1] == failing:
+                return self.reply(500)
+            if key not in packages:
+                return self.reply(404)
+            packages.remove(key)
+            return self.reply(204)
+        self.reply(404)
+
+    def do_PUT(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if not self.authorized():
+            return
+        parts = self.path.split("/")
+        key = (parts[5], parts[6])
+        if key not in packages:
+            packages.append(key)
+        self.reply(201)
+
+    def log_message(self, *args):
+        pass
+
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Registry).serve_forever()
+EOF
+mkdir -p "$tmp/pub"
+for i in $(seq 1 120); do echo "limen-vm-fake old$i"; done >"$tmp/pub/seed"
+{
+  echo "limen-vm-fake-extra old1"
+  echo "limen-vm-other old1"
+  echo "limen-vm-fake $h"
+} >>"$tmp/pub/seed"
+mkdir -p "$tmp/out/fake-$h"
+for f in disk.qcow2 ovmf-vars.fd id_ed25519 id_ed25519.pub known_hosts manifest; do
+  echo "$f" >"$tmp/out/fake-$h/$f"
+done
+pport=$(free_port)
+TOKEN=$token python3 "$tmp/packages.py" "$pport" "$tmp/pub/seed" "$tmp/pub/log" >/dev/null 2>&1 &
+servers+=($!)
+wait_port "$pport"
+list() {
+  curl --silent --config <(printf 'header = "Authorization: token %s"\n' "$token") \
+    "http://127.0.0.1:$1/api/v1/packages/x?type=generic&q=limen-vm&page=1&limit=500" |
+    python3 -c 'import json, sys; [print(p["name"], p["version"]) for p in json.load(sys.stdin)]'
+}
+status=0
+msg=$(VM_IMAGE_TOKEN=$token FORGEJO_URL=http://127.0.0.1:$pport VM_IMAGE_OWNER=x VM_OUT=$tmp/out VM_RECIPES=$tmp \
+  test/vm/publish.sh fake 2>&1) || status=$?
+t_eq 0 "$status" "publish succeeds against a registry with older versions"
+t_eq "limen-vm-fake $h
+limen-vm-fake-extra old1
+limen-vm-other old1" "$(list "$pport" | sort)" "publish keeps the new version and the other packages only"
+t_ok "publish names each version it deletes" grep -qxF "[publish.sh] deleting version old120" <<<"$msg"
+t_eq 120 "$(grep -c "deleting version" <<<"$msg")" "publish deletes every older version across pages"
+t_fails "the token is sent on every request" grep -q ' 401$' "$tmp/pub/log"
+t_ok "the listing goes through several pages" grep -q 'page=3' "$tmp/pub/log"
+t_ok "versions are deleted through the package API" grep -qF 'DELETE /api/v1/packages/x/generic/limen-vm-fake/old1 ' "$tmp/pub/log"
+status=0
+msg=$(VM_IMAGE_TOKEN=wrong FORGEJO_URL=http://127.0.0.1:$pport VM_IMAGE_OWNER=x VM_OUT=$tmp/out VM_RECIPES=$tmp \
+  test/vm/publish.sh fake 2>&1) || status=$?
+t_eq 1 "$status" "publish with a wrong token exits 1"
+
+echo "limen-vm-fake stuck" >"$tmp/pub/seed2"
+pport2=$(free_port)
+TOKEN=$token FAILING_VERSION=stuck python3 "$tmp/packages.py" "$pport2" "$tmp/pub/seed2" "$tmp/pub/log2" >/dev/null 2>&1 &
+servers+=($!)
+wait_port "$pport2"
+status=0
+msg=$(VM_IMAGE_TOKEN=$token FORGEJO_URL=http://127.0.0.1:$pport2 VM_IMAGE_OWNER=x VM_OUT=$tmp/out VM_RECIPES=$tmp \
+  test/vm/publish.sh fake 2>&1) || status=$?
+t_eq 1 "$status" "publish whose version delete fails exits 1"
+t_ok "publish names the version it could not delete" grep -qxF "[publish.sh] deleting version stuck failed with HTTP status 500" <<<"$msg"
 t_done

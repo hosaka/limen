@@ -28,4 +28,38 @@ PATH=$tmp/bin:$PATH vm_run "anything"
 t_eq 3 "$VM_STATUS" "vm_run keeps the command's status"
 t_eq $'out\n' "$VM_STDOUT" "vm_run strips only the final newline of stdout"
 t_eq err "$VM_STDERR" "vm_run strips the final newline of stderr"
+
+out=$tmp/prune
+mkdir -p "$out/runs/void-x" "$out/void-aaaaaaaaaaaa" "$out/void-bbbbbbbbbbbb" "$out/void-cccccccccccc.tmp" \
+  "$out/void-dddddddddddd" "$out/void-eeeeeeeeeeee" "$out/other-aaaaaaaaaaaa" "$out/void-extra-aaaaaaaaaaaa"
+touch "$out/void-aaaaaaaaaaaa.lock" "$out/void-bbbbbbbbbbbb.lock" "$out/void-dddddddddddd.lock" \
+  "$out/other-aaaaaaaaaaaa.lock" "$out/void-aaaaaaaaaaaa/manifest"
+exec {held}<"$out/void-dddddddddddd.lock"
+flock -n "$held"
+msg=$(VM_OUT=$out CI=true vm_prune_images void aaaaaaaaaaaa 2>&1)
+t_ok "prune keeps the current image" test -f "$out/void-aaaaaaaaaaaa/manifest"
+t_ok "prune keeps the current lock" test -f "$out/void-aaaaaaaaaaaa.lock"
+t_fails "prune removes another hash's image" test -e "$out/void-bbbbbbbbbbbb"
+t_fails "prune removes another hash's lock" test -e "$out/void-bbbbbbbbbbbb.lock"
+t_fails "prune removes another hash's work directory" test -e "$out/void-cccccccccccc.tmp"
+t_fails "prune removes an image without a lock file" test -e "$out/void-eeeeeeeeeeee"
+t_ok "prune keeps an image whose lock is held" test -d "$out/void-dddddddddddd"
+t_ok "prune keeps the lock that is held" test -f "$out/void-dddddddddddd.lock"
+t_ok "prune keeps other images" test -d "$out/other-aaaaaaaaaaaa"
+t_ok "prune keeps the lock of other images" test -f "$out/other-aaaaaaaaaaaa.lock"
+t_ok "prune keeps an image whose name extends the given one" test -d "$out/void-extra-aaaaaaaaaaaa"
+t_ok "prune keeps the run directories" test -d "$out/runs/void-x"
+t_ok "prune names what it removed" grep -qF "removed $out/void-bbbbbbbbbbbb" <<<"$msg"
+t_ok "prune names what it skipped" grep -qF "void-dddddddddddd is in use" <<<"$msg"
+exec {held}>&-
+t_ok "prune with nothing to remove succeeds" env VM_OUT="$tmp/nothing" bash -c '. test/vm/lib.sh; vm_prune_images void aaaaaaaaaaaa'
+# Only the owner of a directory can empty it, so a root-owned leftover is the user's to delete
+mkdir -p "$out/void-ffffffffffff"
+touch "$out/void-ffffffffffff/disk.qcow2"
+chmod 555 "$out/void-ffffffffffff"
+if [ "$(id -u)" -ne 0 ]; then
+  msg=$(VM_OUT=$out vm_prune_images void aaaaaaaaaaaa 2>&1)
+  t_ok "prune warns about a directory it cannot remove" grep -qF "could not remove $out/void-ffffffffffff" <<<"$msg"
+  chmod 755 "$out/void-ffffffffffff"
+fi
 t_done

@@ -9,11 +9,13 @@ if [ -z "${FORGEJO_URL:-}" ] || [ -z "${VM_IMAGE_OWNER:-}" ]; then
   error "set FORGEJO_URL and VM_IMAGE_OWNER (the forge and owner that publish the images)"
 fi
 [ -n "${VM_IMAGE_TOKEN:-}" ] || error "VM_IMAGE_TOKEN is not set"
+command -v jq >/dev/null || error "jq is required"
 
 dir=$(vm_image_dir "$image")
 vm_image_ready "$dir" || error "$dir is not a built image; run just vm build first"
 hash=${dir##*-}
-base=$FORGEJO_URL/api/packages/$VM_IMAGE_OWNER/generic/limen-vm-$image/$hash
+package=limen-vm-$image
+base=$FORGEJO_URL/api/packages/$VM_IMAGE_OWNER/generic/$package/$hash
 
 # The token goes through a config file descriptor so it never shows in the process list.
 request() {
@@ -44,3 +46,33 @@ for file in disk.qcow2 ovmf-vars.fd id_ed25519 id_ed25519.pub known_hosts manife
   delete "$file"
   upload "$file"
 done
+
+# Every recipe hash is a version of the package, so the older ones are removed to keep a single image. They are
+# all listed before the first is deleted, because deleting shifts the pages. The new image is complete by now, and
+# a failure here fails the step so that a registry that keeps growing gets noticed.
+older_versions() {
+  local page=1 listing
+  while :; do
+    listing=$(request --fail --get --data-urlencode type=generic --data-urlencode "q=$package" \
+      --data-urlencode "page=$page" --data-urlencode limit=50 \
+      "$FORGEJO_URL/api/v1/packages/$VM_IMAGE_OWNER") || error "listing the versions of $package failed"
+    [ "$(jq length <<<"$listing")" -gt 0 ] || return 0
+    # q matches substrings, so limen-vm-void-extra is listed too.
+    jq -r --arg name "$package" --arg hash "$hash" '.[] | select(.name == $name and .version != $hash) | .version' \
+      <<<"$listing"
+    page=$((page + 1))
+  done
+}
+
+versions=$(older_versions)
+while IFS= read -r version; do
+  [ -n "$version" ] || continue
+  info "deleting version $version"
+  code=$(request --request DELETE --output /dev/null --write-out '%{http_code}' \
+    "$FORGEJO_URL/api/v1/packages/$VM_IMAGE_OWNER/generic/$package/$version") ||
+    error "deleting version $version failed"
+  case $code in
+    2?? | 404) ;;
+    *) error "deleting version $version failed with HTTP status $code" ;;
+  esac
+done <<<"$versions"

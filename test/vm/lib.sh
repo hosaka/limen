@@ -46,6 +46,44 @@ vm_image_ready() {
   [ -f "$1/manifest" ]
 }
 
+# vm_prune_images <image> <hash>: keeps one image per distribution by removing the other recipes' images, work
+# directories and locks. A recipe whose lock is held is being built or fetched, so it is left alone.
+vm_prune_images() {
+  local image=$1 current=$2 out=${VM_OUT:-$vm_repo/out/vm} path hash lock_file lock=
+  local -A hashes=()
+  for path in "$out/$image"-*; do
+    hash=${path##*/"$image"-}
+    hash=${hash%%.*}
+    # Other images may start with this image's name, like void-extra, but a hash never has a dash.
+    [[ $hash =~ ^[0-9a-f]+$ ]] && hashes[$hash]=1
+  done
+  for hash in "${!hashes[@]}"; do
+    [ "$hash" != "$current" ] || continue
+    lock=
+    lock_file=$out/$image-$hash.lock
+    if [ -e "$lock_file" ]; then
+      if ! { exec {lock}<"$lock_file"; } 2>/dev/null; then
+        warning "could not open $lock_file, leaving $out/$image-$hash"
+        continue
+      fi
+      if ! flock -n "$lock"; then
+        info "$out/$image-$hash is in use, leaving it"
+        exec {lock}>&-
+        continue
+      fi
+    fi
+    for path in "$out/$image-$hash" "$out/$image-$hash.tmp" "$lock_file"; do
+      [ -e "$path" ] || continue
+      if rm -rf --one-file-system "$path" 2>/dev/null; then
+        info "removed $path"
+      else
+        warning "could not remove $path, delete it by hand"
+      fi
+    done
+    [ -z "$lock" ] || exec {lock}>&-
+  done
+}
+
 vm_port() {
   cat "$RUN_DIR/port"
 }

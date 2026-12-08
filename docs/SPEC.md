@@ -733,6 +733,13 @@ error nor a run without root makes an entry point fail; its log line is written 
 With the nested layout, `/.snapshots` lies inside the `/` mount, which is the overlay in a snapshot boot. Then
 snapshot mode still holds through the overlay, but support reads as inactive and N may be unknown.
 
+"The ESP was not changed" covers limen's own writes only. A kernel package installed, updated or reconfigured
+in a snapshot boot still writes its files to the live ESP, and its initramfs generator rebuilds the initramfs
+there from the snapshot boot's overlay root (on Void, `xbps-reconfigure -f linux6.18` does this). The README
+therefore says not to install, update or reconfigure kernels while booted into a snapshot. If it happened, boot
+the normal entry and reinstall or reconfigure the kernel package, which rebuilds its files and runs the kernel
+hook again.
+
 ### 8.9 Restoring kernels
 
 `restore-kernels N` is the recovery step for a rollback to snapshot N, where `/` will contain N's modules but

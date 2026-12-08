@@ -89,7 +89,7 @@ sudo limen init
 
 - the command line macro, `${CMDLINE}=...`, set to the running kernel's command line (without the `BOOT_IMAGE=` and `initrd=` parameters other bootloaders add), or to the value given with `--cmdline`;
 - the two marker lines, `# BEGIN limen kernels` and `# END limen kernels`, which delimit the kernels block;
-- when `/.snapshots` is on the btrfs file system of `/`, the two marker lines of the snapshots block, `# BEGIN limen snapshots` and `# END limen snapshots` (see [Snapshot entries](#snapshot-entries)).
+- on the running system (not under `--root`), when `/.snapshots` exists on the btrfs file system of `/`, the two marker lines of the snapshots block, `# BEGIN limen snapshots` and `# END limen snapshots` (see [Snapshot entries](#snapshot-entries)).
 
 It adds only what is missing, keeps the previous file as `limine.conf.old`, and does nothing when the file already has the kernels block and the macro. Under `--root`, the running kernel's command line is not the target's, so pass `--cmdline`. Then run `limen sync --dry-run` to see the entries, and `sudo limen sync` to write them.
 
@@ -153,7 +153,7 @@ Snapshot entries are optional. They need:
   # END limen snapshots
   ```
 
-  `limen init` adds them along with the kernels block when `/.snapshots` is on the btrfs file system of `/`. In a limine.conf that already has the kernels block, add the two lines yourself, for example right below `# END limen kernels`. Without them, `sync` and the kernel hook leave snapshots alone, the plugin does nothing, and `limen capture` names the two lines.
+  `limen init` adds them along with the kernels block when `/.snapshots` exists on the btrfs file system of `/`. In a limine.conf that already has the kernels block, add the two lines yourself, for example right below `# END limen kernels`. Without them, `sync` and the kernel hook leave snapshots alone, the plugin does nothing, and `limen capture` names the two lines.
 
 When snapper creates a snapshot, the plugin captures it: limen picks the newest kernel on the ESP that has an initramfs and whose modules are in the snapshot, copies the kernel and the initramfs into `<esp>/limen/store/`, and adds the entry. The store holds one copy of each file, named after its BLAKE2b hash, however many entries use it, so snapshots taken between kernel updates add no files. The entry's paths carry the full hash, and Limine checks it before booting. When snapper deletes a snapshot, the plugin removes its entry, and limen deletes the store files no entry uses any more; when a snapshot's description changes, so does its entry's title. `limen sync` never adds an entry, but it keeps the existing ones up to date and drops those of deleted snapshots.
 
@@ -212,7 +212,11 @@ snapshots
 
 Snapshot 10's entry boots the kernel from before the update, which is no longer in `/boot`. After booting a snapshot entry, the first line reads `booted   snapshot 10 (kernel 6.18.60_1)`. The ESP still belongs to the installed system then, so `sync`, `capture`, `eliminate` and `init` refuse to change it, and the kernel hook and the plugin leave it alone, so that installing a package inside the snapshot does not fail.
 
+Don't install, update or reconfigure kernels while booted into a snapshot. limen's message that the ESP was not changed covers only limen's own writes: the kernel package still writes its files to the ESP, and the initramfs generator rebuilds the initramfs there from the snapshot. If it happened, boot the normal entry, then reinstall or reconfigure the kernel package.
+
 When the plugin fails, for example because the ESP has no room for a snapshot's kernel and initramfs above the reserve, snapper prints `Server-side plugin '/usr/lib/snapper/plugins/50-limen' failed.` and exits 1, but it still creates or deletes the snapshot. snapper does not show the plugin's output: the reason is in `/var/log/limen.log`, or in `/var/log/snapper.log` when limen could not start at all, for example because `/etc/limen.conf` is invalid. After fixing the cause, `sudo limen capture <N>` adds a missing entry, and `sudo limen sync` drops the entry of a snapshot that is gone.
+
+To stop using snapshot entries, remove the two marker lines of the snapshots block along with the entries between them, or set `snapshots = off` in `/etc/limen.conf`, which keeps the marker lines and empties the block. The plugin then only logs that it has nothing to do. Either way, the records and the store in `<esp>/limen/` stay until you remove them: run `sudo limen eliminate <N>` for each snapshot with an entry first, while the block is still in use, or delete `<esp>/limen` afterwards.
 
 ## Development
 

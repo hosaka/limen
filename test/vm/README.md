@@ -38,11 +38,12 @@ test/vm/void/build.sh
 ```
 
 The build installs the base system, Limine and the kernels from the Void repository, boots the result once to
-finish the setup inside the VM, and compresses the disk. It takes several minutes. It hands the finished
-image and the output directories it created to the invoking user, so the next steps run unprivileged. A failed
-build keeps `out/vm/void-<hash>.tmp`, including `firstboot.log` if the first boot was reached. The build mounts the image in a mount namespace of its own, so no mount outlives
-it, however it ends. A second build or fetch of the same recipe exits at once while the first runs, because `fetch.sh` takes the same
-lock; the lock file `out/vm/void-<hash>.lock` may stay behind.
+finish the setup inside the VM, and compresses the disk. It takes several minutes. It hands the finished image
+and the output directories it created to the invoking user, so the next steps run unprivileged. A failed build
+keeps `out/vm/void-<hash>.tmp`, including `firstboot.log` if the first boot was reached. The build mounts the
+image in a mount namespace of its own, so no mount outlives it, however it ends. A second build or fetch of
+the same recipe exits at once while the first runs, because `fetch.sh` takes the same lock; the lock file
+`out/vm/void-<hash>.lock` may stay behind.
 
 Or download an image that was published for the same recipe:
 

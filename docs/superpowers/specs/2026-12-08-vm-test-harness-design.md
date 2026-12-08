@@ -85,17 +85,17 @@ test/vm/void/scenarios/*.sh      one file per behaviour
 out/vm/                          built or downloaded images and run directories (git-ignored)
 ```
 
-The recipe hash of an image covers every file under its `test/vm/<image>/` directory except `scenarios/`, `lib.sh`
-(they change runs, not images), dotfiles and `*~` files (what editors leave behind). A `revision` line in the recipe can be bumped to force a rebuild, for
-example to pick up newer packages.
+The recipe hash of an image covers every file under its `test/vm/<image>/` directory except `scenarios/`,
+`lib.sh` (they change runs, not images), dotfiles and `*~` files (what editors leave behind). A `revision`
+line in the recipe can be bumped to force a rebuild, for example to pick up newer packages.
 
 ## The Void image
 
-Built by `test/vm/void/build.sh`, into `out/vm/void-<hash>/`. It is run as the user and asks for root itself through
-`sudo` or `doas` (`VM_SUDO` names the tool), passing `XBPS_MIRROR_URL`, `VM_OUT` and `OVMF_DIR` through. The build
-runs in a private mount namespace, so no mount outlives it, and holds a lock per recipe that `fetch.sh` takes too,
-so only one build or fetch of a recipe runs at a time. The finished image is handed to the user who asked for it.
-The image has:
+Built by `test/vm/void/build.sh`, into `out/vm/void-<hash>/`. It is run as the user and asks for root itself
+through `sudo` or `doas` (`VM_SUDO` names the tool), passing `XBPS_MIRROR_URL`, `VM_OUT` and `OVMF_DIR`
+through. The build runs in a private mount namespace, so no mount outlives it, and holds a lock per recipe
+that `fetch.sh` takes too, so only one build or fetch of a recipe runs at a time. The finished image is handed
+to the user who asked for it. The image has:
 
 - **Disk:** an 8 GiB sparse raw file with a GPT: partition 1 is the ESP, 1 GiB, FAT32; partition 2 is btrfs
   with the top-level subvolumes `@` (`/`), `@home`, `@snapshots` (`/.snapshots`) and `@varlog` (`/var/log`).
@@ -104,11 +104,11 @@ The image has:
 - **Packages,** installed with `xbps-install -r` from the official Void repository: the base system with
   exactly one kernel series, `linux6.18`, plus dracut, limine, btrfs-progs, efibootmgr, openssh and
   util-linux. The image is kept as small as limen's tests allow: the build's xbps configuration ignores the
-  `linux` meta package (so no second kernel series comes along) and every firmware package the base system
-  and `linux-base` pull in (`linux-firmware-*`, `wifi-firmware`, `sof-firmware`, `alsa-firmware`), plus
-  `wpa_supplicant`; the VM has no hardware that needs them. The repository URL comes from
-  `XBPS_MIRROR_URL`, a URL used as given, and is the official repository when unset or empty; the author's CI sets it through a Forgejo
-  variable. The image needs nothing from the author's own package repository.
+  `linux` meta package (so no second kernel series comes along) and every firmware package the base system and
+  `linux-base` pull in (`linux-firmware-*`, `wifi-firmware`, `sof-firmware`, `alsa-firmware`), plus
+  `wpa_supplicant`; the VM has no hardware that needs them. The repository URL comes from `XBPS_MIRROR_URL`, a
+  URL used as given, and is the official repository when unset or empty; the author's CI sets it through a
+  Forgejo variable. The image needs nothing from the author's own package repository.
 - **Local repository:** `/opt/limen-test/repo` holds `linux6.12` and whatever it pulls in that the image lacks,
   indexed with `xbps-rindex`, unsigned (xbps accepts unsigned local repositories). Scenarios install from it
   with the configured remote repositories ignored, so installs work without network.
@@ -175,10 +175,11 @@ suggestions:
 - `kernel-hook.sh`: after `limen init`, with `60-limen` installed, `xbps-reconfigure -f linux6.18` runs it, limine.conf holds the
   expected block for the installed kernel, a second `limen sync` reports it unchanged, and
   `/var/log/limen.log` has a `kernel-hook` line.
-- `kernel-install-remove.sh`: after `limen init`, with `60-limen` installed, installing `linux6.12` from the local repository adds the older
-  kernels directory with its entry; a reboot comes up on the newest kernel (`uname -r`); `xbps-remove` of
-  `linux6.12` leaves the kernel's files and its entry in place without the initramfs line; `vkpurge` of it takes
-  the directory and the entry away; another reboot still comes up on the newest kernel.
+- `kernel-install-remove.sh`: after `limen init`, with `60-limen` installed, installing `linux6.12` from the
+  local repository adds the older kernels directory with its entry; a reboot comes up on the newest kernel
+  (`uname -r`); `xbps-remove` of `linux6.12` leaves the kernel's files and its entry in place without the
+  initramfs line; `vkpurge` of it takes the directory and the entry away; another reboot still comes up on the
+  newest kernel.
 - `esp-permissions.sh`: with `/boot` remounted `dmask=077,fmask=177`, `limen sync --dry-run` as `tester` fails
   naming the unreadable path, and as root succeeds.
 - `lock.sh`: while another process holds `/run/limen.lock` (`flock`), `xbps-reconfigure -f linux6.18` makes the
@@ -206,9 +207,10 @@ just vm-shell [image]            boot the image's overlay with a display and pri
   with its public key from `.forgejo/keys/`, install `zig0.17`, then `zig build test`,
   `zig fmt --check src build.zig` and the `grep -rn "Void\|VOID\|xbps" src/` check.
 - **vm** on `linux-amd64-privileged`, same container with `--privileged -v /dev:/dev`, after **unit**: install
-  qemu, edk2-ovmf, openssh, curl, btrfs-progs, dosfstools, util-linux, nodejs and `zig0.17` (same repository setup), compute the recipe hash, fetch the
-  image; if the registry has none, build it. Then `test/vm/run.sh void`; an image built in this run is
-  published once its scenarios pass, when the run is a push to `main`. A failure uploads the kept run directories as an artifact.
+  qemu, edk2-ovmf, openssh, curl, btrfs-progs, dosfstools, util-linux, nodejs and `zig0.17` (same repository
+  setup), compute the recipe hash, fetch the image; if the registry has none, build it. Then
+  `test/vm/run.sh void`; an image built in this run is published once its scenarios pass, when the run is a push
+  to `main`. A failure uploads the kept run directories as an artifact.
 - Secret `VM_IMAGE_TOKEN` (`read:package` and `write:package`) for fetching and publishing. Registry package
   `limen-vm-void`, version = recipe hash, under the forge and owner of the repository the workflow runs in
   (`forgejo.server_url`, `forgejo.repository_owner`).
@@ -217,9 +219,9 @@ just vm-shell [image]            boot the image's overlay with a display and pri
 
 ## Local use
 
-Build an image with `just vm-image` (it asks for root itself, for loop devices and mounts; it never touches the host's ESP) or
-download one with `just vm-fetch` (with `VM_IMAGE_TOKEN` set if the package is private). Then `just vm-test`
-runs as the normal user, given access to `/dev/kvm`.
+Build an image with `just vm-image` (it asks for root itself, for loop devices and mounts; it never touches
+the host's ESP) or download one with `just vm-fetch` (with `VM_IMAGE_TOKEN` set if the package is private).
+Then `just vm-test` runs as the normal user, given access to `/dev/kvm`.
 
 ## Left to the builder
 

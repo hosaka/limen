@@ -393,9 +393,10 @@ required. The snapshots block is required when snapshot support is active and op
 outside the blocks is copied through byte for byte, so the user keeps full control of global options, other
 entries (Windows) and their order.
 
-The macro line must exist exactly once, with a non-empty value (limine expands an undefined or empty macro to an empty string, which would
-boot without `root=`). Its value is the base command line for kernel entries (used by reference, `${CMDLINE}`)
-and for snapshot entries (expanded and rewritten, see [section 8.6](#86-snapshot-command-line)).
+The macro line must exist exactly once, with a non-empty value (limine expands an undefined or empty macro to
+an empty string, which would boot without `root=`). Its value is the base command line for kernel entries
+(used by reference, `${CMDLINE}`) and for snapshot entries (expanded and rewritten, see [section
+8.6](#86-snapshot-command-line)).
 
 When neither kernels marker is present, `sync` and `kernel-hook` fail with a message that names `limen init`
 and shows the lines it would add. `limen init [--cmdline VALUE]` adds the macro line (if missing) and the
@@ -883,8 +884,8 @@ enough to accept for now.
 - **Golden tests** in `testdata/`: an input limine.conf plus a state description produce an expected
   limine.conf. Cases: a stale kernels block next to hand-written entries; one and several kernels; no
   snapshots; several snapshots; pruning by `max_entries`; pruning by reserve; missing markers; duplicate
-  markers; missing macro; empty macro; content outside the blocks containing things that look like markers or entries.
-  Golden files make rendering changes visible in review.
+  markers; missing macro; empty macro; content outside the blocks containing things that look like markers or
+  entries. Golden files make rendering changes visible in review.
 - **Integration tests** against a temporary directory used as `--root`, with a fake ESP tree. They cover the
   executor (atomic writes, `.old` backup, store copies, gc, temporary file cleanup, idempotence) without root.
   Snapshot support is off under `--root`, so test the snapshot executor through an internal entry point that

@@ -156,6 +156,7 @@ if [ -n "$owner" ]; then
 fi
 mkdir -p "$out"
 exec {lock}>"$image.lock"
+[ -z "$owner" ] || chown "$owner_uid:$owner_gid" "$image.lock"
 flock -n "$lock" || die "another build or fetch of void-$hash is running"
 step "building $image (recipe revision $revision)"
 rm -rf --one-file-system "$work"

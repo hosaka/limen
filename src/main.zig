@@ -83,4 +83,5 @@ test {
     _ = @import("reason.zig");
     _ = @import("version.zig");
     _ = @import("layout.zig");
+    _ = @import("limine_conf.zig");
 }

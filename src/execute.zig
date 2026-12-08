@@ -25,7 +25,10 @@ pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf,
         return fail(failure, arena, &.{conf.display}, err);
     esp.writeAtomic(io, conf.dir, backup_name, p.current_conf) catch |err|
         return fail(failure, arena, &.{ conf.display, ".old" }, err);
-    esp.writeAtomic(io, conf.dir, conf.name, new_conf) catch |err|
+    esp.writeAndRename(io, conf.dir, conf.name, new_conf) catch |err|
+        return fail(failure, arena, &.{conf.display}, err);
+    failure.conf_replaced = true;
+    esp.syncDir(io, conf.dir) catch |err|
         return fail(failure, arena, &.{conf.display}, err);
 }
 

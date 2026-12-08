@@ -68,13 +68,17 @@ pub fn syncDir(io: Io, dir: Dir) !void {
     try file.sync(io);
 }
 
-pub fn writeAtomic(io: Io, dir: Dir, name: []const u8, bytes: []const u8) !void {
+pub fn writeAndRename(io: Io, dir: Dir, name: []const u8, bytes: []const u8) !void {
     var af = try dir.createFileAtomic(io, name, .{ .replace = true });
     defer af.deinit(io);
     try af.file.writeStreamingAll(io, bytes);
     // File.Atomic.replace does not fsync: the data must be durable before the rename publishes it.
     try af.file.sync(io);
     try af.replace(io);
+}
+
+pub fn writeAtomic(io: Io, dir: Dir, name: []const u8, bytes: []const u8) !void {
+    try writeAndRename(io, dir, name, bytes);
     // The rename itself is only durable once the directory entry is synced.
     try syncDir(io, dir);
 }

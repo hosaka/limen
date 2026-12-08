@@ -156,6 +156,9 @@ can be derived (UUIDs, subvolume names, paths) so the tool also works on other s
   post-install hooks: `10-dkms`, `20-initramfs` (dracut), `50-bootsize` (linux-base, warns when free space on
   `/boot` is at most 2 × the largest vmlinuz + initramfs), `50-efibootmgr` (inactive), `60-limine`.
   Post-remove: `20-initramfs` (deletes the initramfs), `50-efibootmgr`, `60-limine`.
+  Kernel packages are `preserve`: `xbps-remove` leaves `/boot/vmlinuz-<ver>`, `/boot/config-<ver>` and
+  `/usr/lib/modules/<ver>/` on disk, and only dracut's hook deletes the initramfs. `vkpurge rm <ver>` (from
+  `base-files`) removes those files and then runs the post-remove hooks.
 - **initramfs:** dracut 112, host-only. The initramfs is ~116 MiB, the vmlinuz ~15 MiB. dracut bakes the
   root mount into `etc/cmdline.d/20-root-dev.conf` inside the image:
   `root=UUID=… rootfstype=btrfs rootflags=rw,noatime,compress=zstd:3,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/@,subvol=@`.
@@ -912,7 +915,7 @@ variant, `dist/void/kernel.d/`. Acceptance, in the Void test VM (section 13):
   everything outside the block byte for byte;
 - with `60-limen` installed, `xbps-reconfigure -f` of the kernel package leaves a correct limine.conf; a second
   `limen sync` reports no change;
-- installing the second kernel package adds the older kernels directory, removing it takes it away again;
+- installing the second kernel package adds the older kernels directory, `xbps-remove` keeps its entry without the initramfs and `vkpurge rm` takes it away;
 - the VM reboots into the default entry.
 
 Then the target machine switches to limen.

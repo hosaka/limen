@@ -48,7 +48,9 @@ The build does not install anything outside the binary. Deploy these files yours
 
 `dist/void/` holds the kernel hook for Void Linux's xbps. It is a thin shim that runs
 `limen kernel-hook`, and does nothing while limen is not installed. The `post-remove` entry is a symlink to
-the `post-install` script, so keep it a symlink when copying. `dist/limen.conf` lists every setting,
+the `post-install` script, so keep it a symlink when copying. On Void, kernel packages are preserved, so
+`xbps-remove` leaves a kernel's files in place and limen keeps its entry, without the deleted initramfs, until
+`vkpurge rm <version>` removes them. `dist/limen.conf` lists every setting,
 commented out with its default; limen runs without the file.
 
 On other distributions, have the package manager run `limen kernel-hook` after a kernel or its initramfs is

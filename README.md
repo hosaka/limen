@@ -2,7 +2,9 @@
 
 limen keeps the [Limine](https://github.com/Limine-Bootloader/Limine) boot menu of a Linux system in sync with
 its kernels and makes btrfs snapshots taken by [snapper](https://github.com/openSUSE/snapper) bootable.
-It is a single, dependency-free Zig binary that replaces two Java tools and the logic of a shell kernel hook.
+It is a single, dependency-free Zig binary that replaces
+[limine-entry-tool](https://gitlab.com/Zesko/limine-entry-tool) and
+[limine-snapper-sync](https://gitlab.com/Zesko/limine-snapper-sync).
 
 Snapshot support is planned; the current version manages kernel entries only.
 
@@ -14,11 +16,22 @@ EFI binary next to it. The newest kernel becomes the top-level menu entry and ol
 only rewritten when its content changes. limen reads the current state each time, so it never needs to be
 told what changed.
 
+## Requirements
+
+- A UEFI system that boots Limine, with the EFI system partition (ESP) mounted at `/boot`. Set `esp` in
+  `/etc/limen.conf` for another mount point.
+- The kernels on the ESP as `vmlinuz-<version>`, each with an optional `initramfs-<version>.img`, where
+  `<version>` is the kernel's module directory in `/usr/lib/modules`. A kernel gets an entry only while
+  `/usr/lib/modules/<version>/modules.builtin` exists, so files left behind by a removed kernel are skipped.
+- limine.conf on the ESP. limen looks for it in `EFI/limine/`, `EFI/BOOT/`, `limine/` and the root of the ESP,
+  in that order; set `limine_conf` to name it.
+- Zig 0.17.1 to build.
+
 ## Building and installing
 
 ```sh
 zig build -Doptimize=ReleaseSafe
-doas install -m 755 zig-out/bin/limen /usr/local/bin/limen
+sudo install -m 755 zig-out/bin/limen /usr/local/bin/limen
 ```
 
 Build as a regular user and install only the result, so the build cache is not owned by root.
@@ -38,6 +51,10 @@ The build does not install anything outside the binary. Deploy these files yours
 the `post-install` script, so keep it a symlink when copying. `dist/limen.conf` lists every setting,
 commented out with its default; limen runs without the file.
 
+On other distributions, have the package manager run `limen kernel-hook` after a kernel or its initramfs is
+installed or removed. It does what `sync` does, but exits quietly when there is no ESP or no limine.conf
+(unless `limine_conf` names one), so a system that boots another way is left alone.
+
 ## Commands
 
 ```
@@ -48,7 +65,7 @@ limen [options] <command>
 | -------------------------- | -------------------------------------------------------------------- |
 | `sync`                     | Rebuild limine.conf: update the EFI binary and render the kernels block. |
 | `list`                     | Show the ESP, limine.conf and the installed kernels.                 |
-| `kernel-hook [<argument>...]` | Entry point for the kernel hook script; not meant to be typed.    |
+| `kernel-hook [<argument>...]` | Entry point for kernel hook scripts; not meant to be typed.       |
 
 | Option                | Purpose                                                                 |
 | --------------------- | ----------------------------------------------------------------------- |
@@ -62,32 +79,55 @@ limen [options] <command>
 Every mutating run is appended to `/var/log/limen.log`.
 
 Whenever limine.conf changes, limen first writes the previous version next to it as `limine.conf.old`. To
-undo a change, copy it back, for example `doas cp /boot/EFI/limine/limine.conf.old /boot/EFI/limine/limine.conf`
+undo a change, copy it back, for example `sudo cp /boot/EFI/limine/limine.conf.old /boot/EFI/limine/limine.conf`
 (use the directory your limine.conf lives in).
 
-## limine.conf requirements
+## Setting up limine.conf
 
-limen looks at two things in limine.conf and copies the rest through byte for byte:
+limen owns one block of limine.conf and copies the rest through byte for byte. It needs:
 
 - the line `# BEGIN limen kernels` and the line `# END limen kernels`, each exactly once, which delimit the
   block limen owns;
 - the line that defines the command line macro, `${CMDLINE}=...`, exactly once. The macro name can be changed
   with `cmdline_macro` in `/etc/limen.conf`.
 
-## Migrating from the 60-limine hook
+For example:
 
-1. Install the binary as described above.
-2. In limine.conf, rename `# BEGIN 60-limine` and `# END 60-limine` to `# BEGIN limen kernels` and
-   `# END limen kernels`. Rename the macro `VOID_CMDLINE` to `CMDLINE` in the same edit, every occurrence:
-   the definition line and every entry that uses it. Renaming only the definition leaves entries that expand
-   an undefined macro to nothing, so they boot without `root=`. Alternatively, keep the old name and set
-   `cmdline_macro = VOID_CMDLINE` in `/etc/limen.conf`. limen does not migrate markers or the macro itself;
-   when it finds the old markers and none of its own, its error message names the lines to change.
-3. Run `limen sync --dry-run` and compare the result with the current kernels block. Do this before the
-   first real run.
-4. Remove both old `60-limine` files (`/etc/kernel.d/post-install/60-limine` and
-   `/etc/kernel.d/post-remove/60-limine`) and install `60-limen` in their place (see the table above).
-5. Run `doas xbps-reconfigure -f linux6.18` (use your kernel package) and check that the hook ran and
-   limine.conf is right.
+```
+timeout: 3
+
+${CMDLINE}=root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rw loglevel=4
+
+# BEGIN limen kernels
+# END limen kernels
+
+/Windows
+    protocol: efi
+    path: uuid(d0727da1-f3df-460e-9088-1b7c5703aa49):/EFI/Microsoft/Boot/bootmgfw.efi
+```
+
+Run `limen sync --dry-run` to see the result before the first real run. With two kernels installed, the block
+becomes:
+
+```
+# BEGIN limen kernels
+# written by limen, edits are overwritten
+/Void Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+/Void Linux (older kernels)
+//6.12.121_1
+    protocol: linux
+    path: boot():/vmlinuz-6.12.121_1
+    module_path: boot():/initramfs-6.12.121_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+```
+
+The entries are titled with `PRETTY_NAME` from `/etc/os-release`; set `title` in `/etc/limen.conf` to change
+it.
 
 License: GPL-3.0-or-later, see LICENSE.

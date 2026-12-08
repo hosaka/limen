@@ -21,7 +21,7 @@ const store = @import("store.zig");
 const reason = @import("reason.zig").reason;
 
 pub const Exit = enum(u8) { ok = 0, failure = 1, usage = 2 };
-pub const Mode = enum { interactive, hook };
+pub const Mode = enum { interactive, hook, plugin };
 
 pub const Context = struct {
     io: Io,
@@ -37,6 +37,7 @@ pub const Context = struct {
     running_cmdline: ?[]const u8 = null,
     live: ?snapshots.Live = null,
     space_override: ?esp_files.Space = null,
+    privileged: bool = true,
 };
 
 pub const Outcome = struct {
@@ -48,6 +49,14 @@ pub const Outcome = struct {
         ctx.err.print("limen: {s}\n", .{message}) catch {};
         self.text = std.fmt.allocPrint(ctx.arena, "error: {s}", .{message}) catch "error: out of memory";
         return .failure;
+    }
+
+    /// Ends a run that does not apply. Other commands fail; the snapper plugin exits 0 and leaves the reason to the
+    /// log, because snapper shows none of its output and reports a non-zero exit as a failed snapper command.
+    pub fn refuse(self: *Outcome, ctx: *const Context, mode: Mode, comptime fmt: []const u8, args: anytype) Exit {
+        if (mode != .plugin) return self.fail(ctx, fmt, args);
+        self.text = std.fmt.allocPrint(ctx.arena, fmt, args) catch "out of memory";
+        return .ok;
     }
 };
 
@@ -139,18 +148,22 @@ pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, job: anyt
         printOpenFailure(ctx, err, read_failure);
         return .failure;
     } orelse {
-        if (mode == .hook) return .ok;
+        if (mode != .interactive) return .ok;
         printMissingEsp(ctx);
         return .failure;
     };
     defer target.esp.close(io);
     const conf = target.conf orelse {
-        if (mode == .hook and ctx.config.limine_conf == null) return .ok;
+        if (mode != .interactive and ctx.config.limine_conf == null) return .ok;
         printConfLookupFailure(ctx, target);
         return .failure;
     };
     defer conf.dir.close(io);
 
+    if (!ctx.dry_run and !ctx.privileged) {
+        printNeedsRoot(ctx.err, command);
+        return .failure;
+    }
     const lock_file = acquireLock(ctx) catch return .failure;
     defer if (lock_file) |file| file.close(io);
 
@@ -158,6 +171,10 @@ pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, job: anyt
     const exit = job.run(ctx, target, conf, &outcome);
     if (!ctx.dry_run) appendLog(ctx, command, outcome.text);
     return exit;
+}
+
+pub fn printNeedsRoot(w: *Io.Writer, command: []const u8) void {
+    w.print("limen: {s} changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", .{command}) catch {};
 }
 
 fn readFailureMessage(ctx: *const Context, err: anyerror, failure: state.ReadFailure) []const u8 {
@@ -512,7 +529,7 @@ pub fn refuseSnapshotBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, nu
         outcome.text = message;
         return .ok;
     }
-    return outcome.fail(ctx, "{s}", .{message});
+    return outcome.refuse(ctx, mode, "{s}", .{message});
 }
 
 fn printKernelWarnings(ctx: *const Context, target: state.Target, discovery: layout.Discovery) void {
@@ -785,6 +802,41 @@ test "kernel-hook exits 0 silently without an ESP or limine.conf" {
         "limen: no limine.conf found in /boot (looked for EFI/limine/limine.conf, EFI/BOOT/limine.conf, limine/limine.conf, limine.conf)\n",
         no_conf.err,
     );
+}
+
+test "kernel-hook needs root only where it applies" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "run");
+    try tmp.dir.createDirPath(testing.io, "var/log");
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+        .privileged = false,
+    };
+    try testing.expectEqual(Exit.ok, sync(&ctx, .hook));
+    try tmp.dir.createDirPath(testing.io, "boot");
+    try testing.expectEqual(Exit.ok, sync(&ctx, .hook));
+    try testing.expectEqualStrings("", out.written());
+    try testing.expectEqualStrings("", err.written());
+
+    try populate(tmp.dir, true, true);
+    try testing.expectEqual(Exit.failure, sync(&ctx, .hook));
+    try testing.expectEqualStrings("limen: kernel-hook changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", err.written());
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, lock.path, .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, log.path, .{}));
 }
 
 test "kernel-hook with a missing explicit limine_conf fails like sync" {

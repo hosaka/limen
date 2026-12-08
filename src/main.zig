@@ -74,9 +74,13 @@ pub fn main(init: std.process.Init) !void {
                 .capture => "capture",
                 .eliminate => "eliminate",
                 .kernel_hook => "kernel-hook",
+                .snapper_plugin => "snapper-plugin",
             };
-            if (command != .list and !options.dry_run and std.os.linux.geteuid() != 0) {
-                try stderr.print("limen: {s} changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", .{command_name});
+            const privileged = std.os.linux.geteuid() == 0;
+            // The integration entry points first find out whether they apply, then check for root themselves.
+            const entry_point = command == .kernel_hook or command == .snapper_plugin;
+            if (command != .list and !entry_point and !options.dry_run and !privileged) {
+                commands.printNeedsRoot(stderr, command_name);
                 break :blk 1;
             }
             const ctx: commands.Context = .{
@@ -91,6 +95,7 @@ pub fn main(init: std.process.Init) !void {
                 .err = stderr,
                 .running_cmdline = if (root_display.len == 0) readRunningCmdline(io, arena) else null,
                 .live = if (root_display.len == 0) readLive(io, arena) else null,
+                .privileged = privileged,
             };
             break :blk @backingInt(switch (command) {
                 .list => commands.list(&ctx),
@@ -99,6 +104,7 @@ pub fn main(init: std.process.Init) !void {
                 .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),
                 .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
                 .kernel_hook => commands.sync(&ctx, .hook),
+                .snapper_plugin => snapshot_commands.snapperPlugin(&ctx, options.plugin_args),
             });
         },
     };

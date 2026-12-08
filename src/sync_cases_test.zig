@@ -26,8 +26,8 @@ const expected_file_prefix = "expected ";
 // limine.conf (input), mountinfo and cmdline (the running system; without both the root is not the running
 // system), space ("<free> <total>" of the ESP in bytes), command (the command line after "limen", default sync),
 // expected (final limine.conf) or error (stderr of a failing run), "expected <path>" (a file's content after the
-// first run), stdout and stderr of the first run, log (the first run's log line without its timestamp) and
-// remaining (every file under boot/limen after the first run, sorted).
+// first run), stdout and stderr of the first run, log (the first run's log line without its timestamp; empty when
+// the run logs nothing) and remaining (every file under boot/limen after the first run, sorted).
 const File = struct { path: []const u8, content: []const u8 };
 
 const Case = struct {
@@ -235,9 +235,22 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .kernel_hook => commands.sync(&ctx, .hook),
         .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),
         .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
+        .snapper_plugin => snapshot_commands.snapperPlugin(&ctx, options.plugin_args),
         else => return error.UnsupportedCaseCommand,
     };
     return .{ .exit = exit, .out = out.written(), .err = err.written() };
+}
+
+fn expectLogLine(arena: Allocator, root: Dir, expected_log: []const u8) !void {
+    const log_text = readAll(arena, root, log.path) catch |err| switch (err) {
+        error.FileNotFound => "",
+        else => return err,
+    };
+    const expected_line = std.mem.trimEnd(u8, expected_log, "\n");
+    if (expected_line.len == 0) return testing.expectEqualStrings("", log_text);
+    const first_line = log_text[0 .. std.mem.findScalar(u8, log_text, '\n') orelse log_text.len];
+    const after_timestamp = std.mem.findScalar(u8, first_line, ' ') orelse return error.MalformedLogLine;
+    try testing.expectEqualStrings(expected_line, first_line[after_timestamp + 1 ..]);
 }
 
 fn lastLine(text: []const u8) []const u8 {
@@ -277,6 +290,7 @@ fn runCase(arena: Allocator, case: Case) !void {
         try testing.expectEqualStrings(expected_error, first.err);
         try testing.expectEqualStrings(input, final_conf);
         try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
+        if (case.log) |expected_log| try expectLogLine(arena, root, expected_log);
         return;
     }
 
@@ -289,12 +303,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     if (case.stdout) |stdout| try testing.expectEqualStrings(stdout, first.out);
     try testing.expectEqualStrings(case.stderr orelse "", first.err);
     for (case.expected_files) |file| try testing.expectEqualStrings(file.content, try readAll(arena, root, file.path));
-    if (case.log) |expected_log| {
-        const log_text = try readAll(arena, root, log.path);
-        const first_line = log_text[0 .. std.mem.findScalar(u8, log_text, '\n') orelse log_text.len];
-        const after_timestamp = std.mem.findScalar(u8, first_line, ' ') orelse return error.MalformedLogLine;
-        try testing.expectEqualStrings(std.mem.trimEnd(u8, expected_log, "\n"), first_line[after_timestamp + 1 ..]);
-    }
+    if (case.log) |expected_log| try expectLogLine(arena, root, expected_log);
     const store_listing = try listTree(arena, root, store_path, false);
     if (case.remaining) |remaining| {
         try testing.expectEqualStrings(remaining, (try listTree(arena, root, limen_path, false)).text);
@@ -303,7 +312,8 @@ fn runCase(arena: Allocator, case: Case) !void {
     // The ESP's free space follows the store, so the second run sees what the first one removed or added.
     if (setup.space) |*space| space.free = space.free + initial_store_bytes - store_listing.file_bytes;
     // Repeating a capture or an eliminate is not a no-op by design, but the sync they include must leave nothing
-    // for a sync to do.
+    // for a sync to do. The plugin is repeated as it is, since where it does not apply, such as in a snapshot boot,
+    // a sync would act or fail.
     switch (setup.invocation.command) {
         .capture, .eliminate => setup.invocation.command = .sync,
         else => {},
@@ -323,7 +333,9 @@ fn runCase(arena: Allocator, case: Case) !void {
             error.FileNotFound => "",
             else => return err,
         };
-        try testing.expectEqual(@as(usize, if (dry_run) 0 else 2), std.mem.count(u8, log_text, "\n"));
+        const silent = if (case.log) |expected_log| std.mem.trimEnd(u8, expected_log, "\n").len == 0 else false;
+        const lines_per_run: usize = if (dry_run or silent) 0 else 1;
+        try testing.expectEqual(2 * lines_per_run, std.mem.count(u8, log_text, "\n"));
     }
 }
 

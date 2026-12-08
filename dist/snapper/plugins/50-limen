@@ -1,0 +1,6 @@
+#!/bin/sh
+# Keeps limine's snapshot entries in sync with snapper.
+for limen in /usr/local/bin/limen /usr/bin/limen; do
+  [ -x "$limen" ] && exec "$limen" snapper-plugin "$@"
+done
+exit 0

@@ -1,0 +1,51 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+usr/lib/modules/6.18.67_1/modules.builtin
+run/
+var/log/
+.snapshots/5/info.xml <<< <?xml version="1.0"?><snapshot><type>single</type><num>5</num><date>2026-12-02 10:30:00</date><description>after update</description><cleanup>number</cleanup></snapshot>
+.snapshots/5/snapshot/usr/lib/modules/6.18.67_1/modules.builtin
+--- mountinfo
+28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@
+33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
+35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=259,subvol=/@snapshots
+--- cmdline
+root=UUID=abc rootflags=subvol=/@ rw quiet
+--- command
+snapper-plugin create-snapshot-post / btrfs 5
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- expected
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- stdout
+--- stderr
+--- log
+snapper-plugin: /boot/EFI/limine/limine.conf has no snapshots block: add the lines '# BEGIN limen snapshots' and '# END limen snapshots', nothing was changed
+--- remaining

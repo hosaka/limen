@@ -14,15 +14,72 @@ const layout = @import("layout.zig");
 const record = @import("record.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
+const cli = @import("cli.zig");
+const Mode = commands.Mode;
 
 pub fn capture(ctx: *const Context, numbers: []const u32, force: bool) Exit {
-    const job: CaptureJob = .{ .numbers = numbers, .force = force };
+    const job: CaptureJob = .{ .numbers = numbers, .force = force, .mode = .interactive };
     return commands.runLocked(ctx, .interactive, "capture", job);
 }
 
 pub fn eliminate(ctx: *const Context, numbers: []const u32) Exit {
     const job: EliminateJob = .{ .numbers = numbers };
     return commands.runLocked(ctx, .interactive, "eliminate", job);
+}
+
+/// Called by snapper with `<action> <subvolume> <fstype> <number>`, three times per snapshot it creates, modifies or
+/// deletes; limen acts on the last of the three.
+pub fn snapperPlugin(ctx: *const Context, args: []const []const u8) Exit {
+    const job = pluginJob(ctx.config.snapper_subvolume, args) orelse return .ok;
+    // snapper runs its plugins as root, also for the snapshots of other users, so a run without root is not snapper's.
+    if (!ctx.dry_run and !ctx.privileged) return .ok;
+    return commands.runLocked(ctx, .plugin, "snapper-plugin", job);
+}
+
+const Action = enum { create, delete, modify };
+
+const actions: std.StaticStringMap(Action) = .initComptime(.{
+    .{ "create-snapshot-post", .create },
+    .{ "delete-snapshot-post", .delete },
+    .{ "modify-snapshot-post", .modify },
+});
+
+/// Null when the call does not apply: another action, subvolume or file system, or not one snapshot number.
+fn pluginJob(snapper_subvolume: []const u8, args: []const []const u8) ?PluginJob {
+    if (args.len != 4) return null;
+    const action = actions.get(args[0]) orelse return null;
+    if (!std.mem.eql(u8, args[1], snapper_subvolume) or !std.mem.eql(u8, args[2], "btrfs")) return null;
+    return .{ .action = action, .num = cli.snapshotNumber(args[3]) orelse return null };
+}
+
+const PluginJob = struct {
+    action: Action,
+    num: u32,
+
+    pub fn run(self: PluginJob, ctx: *const Context, target: state.Target, conf: state.Conf, outcome: *Outcome) Exit {
+        if (self.action == .create) {
+            const numbers = [_]u32{self.num};
+            const job: CaptureJob = .{ .numbers = &numbers, .force = false, .mode = .plugin };
+            return job.run(ctx, target, conf, outcome);
+        }
+        var ready = switch (prepare(ctx, .plugin, target, conf, ctx.verbose, outcome)) {
+            .ready => |ready| ready,
+            .exit => |exit| return exit,
+        };
+        // snapper has deleted the snapshot by now, so its record goes even if some of the snapshot is left.
+        if (self.action == .delete) {
+            ready.snapshots.snapshots = without(ctx.arena, ready.snapshots.snapshots, self.num) catch return outOfMemory(ctx, outcome);
+        }
+        return planAndFinish(ctx, .plugin, target, conf, &ready, null, outcome);
+    }
+};
+
+fn without(arena: Allocator, found: []const snapshots.Snapshot, num: u32) Allocator.Error![]const snapshots.Snapshot {
+    var kept: std.ArrayList(snapshots.Snapshot) = .empty;
+    for (found) |snapshot| {
+        if (snapshot.num != num) try kept.append(arena, snapshot);
+    }
+    return kept.items;
 }
 
 fn outOfMemory(ctx: *const Context, outcome: *Outcome) Exit {
@@ -40,18 +97,18 @@ const Prepared = union(enum) { ready: Ready, exit: Exit };
 const no_block = "{s} has no snapshots block: add the lines '" ++ limine_conf.snapshots_begin ++ "' and '" ++
     limine_conf.snapshots_end ++ "', nothing was changed";
 
-/// Refuses what neither capture nor eliminate can do, then reads what they plan from.
-fn prepare(ctx: *const Context, target: state.Target, conf: state.Conf, with_modules: bool, outcome: *Outcome) Prepared {
+/// Refuses what no snapshot command can do, then reads what they plan from.
+fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Conf, with_modules: bool, outcome: *Outcome) Prepared {
     const env = snapshots.environment(ctx.arena, ctx.config, ctx.live) catch
         return .{ .exit = outcome.fail(ctx, "could not read the system state: out of memory, nothing was changed", .{}) };
     switch (env.booted) {
         .normal => {},
-        .snapshot => |num| return .{ .exit = commands.refuseSnapshotBoot(ctx, .interactive, outcome, num) },
+        .snapshot => |num| return .{ .exit = commands.refuseSnapshotBoot(ctx, mode, outcome, num) },
     }
     switch (env.support) {
         .active => {},
-        .off => return .{ .exit = outcome.fail(ctx, "snapshot support is not active (snapshots = off), nothing was changed", .{}) },
-        .inactive => |why| return .{ .exit = outcome.fail(ctx, "snapshot support is not active ({s}), nothing was changed", .{inactiveReason(ctx, why)}) },
+        .off => return .{ .exit = outcome.refuse(ctx, mode, "snapshot support is not active (snapshots = off), nothing was changed", .{}) },
+        .inactive => |why| return .{ .exit = outcome.refuse(ctx, mode, "snapshot support is not active ({s}), nothing was changed", .{inactiveReason(ctx, why)}) },
     }
 
     var read_failure: state.ReadFailure = undefined;
@@ -60,7 +117,7 @@ fn prepare(ctx: *const Context, target: state.Target, conf: state.Conf, with_mod
     input.booted = env.booted;
     switch (limine_conf.parse(input.conf_text, input.macro_name)) {
         .ok => {},
-        .problem => |problem| return .{ .exit = commands.failProblem(ctx, target, conf, .interactive, input, .{ .conf = problem }, outcome) },
+        .problem => |problem| return .{ .exit = commands.failProblem(ctx, target, conf, mode, input, .{ .conf = problem }, outcome) },
     }
     const snapshot_read = commands.readSnapshotInput(ctx, target, input, env, with_modules, &read_failure) catch |err|
         return .{ .exit = commands.failRead(ctx, outcome, err, read_failure) };
@@ -68,7 +125,7 @@ fn prepare(ctx: *const Context, target: state.Target, conf: state.Conf, with_mod
     // With a normal boot, support active and limine.conf valid, only a missing pair leaves the block unplanned.
     const snapshot_input = switch (snapshot_read.snapshots) {
         .active => |active| active,
-        .copy, .empty => return .{ .exit = outcome.fail(ctx, no_block, .{conf.display}) },
+        .copy, .empty => return .{ .exit = outcome.refuse(ctx, mode, no_block, .{conf.display}) },
     };
     return .{ .ready = .{ .input = input, .snapshots = snapshot_input, .largest = snapshot_read.largest } };
 }
@@ -109,14 +166,14 @@ fn hasRecord(records: []const store.Stored, num: u32) bool {
 }
 
 /// Plans the sync that carries the change in `ready.snapshots`, then reports or executes it.
-fn planAndFinish(ctx: *const Context, target: state.Target, conf: state.Conf, ready: *Ready, change: Change, outcome: *Outcome) Exit {
+fn planAndFinish(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Conf, ready: *Ready, change: ?Change, outcome: *Outcome) Exit {
     ready.input.snapshots = .{ .active = ready.snapshots };
     const result = plan_mod.planSync(ctx.arena, ready.input) catch return outOfMemory(ctx, outcome);
     const plan = switch (result) {
         .ok => |plan| plan,
-        .problem => |problem| return commands.failProblem(ctx, target, conf, .interactive, ready.input, problem, outcome),
+        .problem => |problem| return commands.failProblem(ctx, target, conf, mode, ready.input, problem, outcome),
     };
-    const preface = change.preface(ctx.arena, target, plan) catch return outOfMemory(ctx, outcome);
+    const preface: commands.Preface = if (change) |c| c.preface(ctx.arena, target, plan) catch return outOfMemory(ctx, outcome) else .{};
     return commands.finish(ctx, target, conf, ready.input, ready.largest, plan, preface, outcome);
 }
 
@@ -167,9 +224,10 @@ const Change = union(enum) {
 const CaptureJob = struct {
     numbers: []const u32,
     force: bool,
+    mode: Mode,
 
     pub fn run(self: CaptureJob, ctx: *const Context, target: state.Target, conf: state.Conf, outcome: *Outcome) Exit {
-        var ready = switch (prepare(ctx, target, conf, true, outcome)) {
+        var ready = switch (prepare(ctx, self.mode, target, conf, true, outcome)) {
             .ready => |ready| ready,
             .exit => |exit| return exit,
         };
@@ -178,47 +236,41 @@ const CaptureJob = struct {
         var picked: std.ArrayList(Picked) = .empty;
         var already: std.ArrayList(u32) = .empty;
         for (numbers) |num| {
-            const chosen = self.pick(ctx, ready, num, outcome) catch |err| switch (err) {
-                error.Refused => return .failure,
-                error.Already => {
-                    already.append(ctx.arena, num) catch return outOfMemory(ctx, outcome);
-                    continue;
-                },
-            };
-            picked.append(ctx.arena, chosen) catch return outOfMemory(ctx, outcome);
+            switch (self.pick(ctx, ready, num, outcome)) {
+                .picked => |chosen| picked.append(ctx.arena, chosen) catch return outOfMemory(ctx, outcome),
+                .already => already.append(ctx.arena, num) catch return outOfMemory(ctx, outcome),
+                .refused => |exit| return exit,
+            }
         }
-        if (reportAlready(ctx, already.items, picked.items.len == 0, outcome)) |exit| return exit;
+        if (self.reportAlready(ctx, already.items, picked.items.len == 0, outcome)) |exit| return exit;
 
         const hashed = hashSources(ctx, target, ready.snapshots.store, picked.items, outcome) catch |err| switch (err) {
             error.Reported => return .failure,
             error.OutOfMemory => return outOfMemory(ctx, outcome),
         };
         ready.snapshots.captures = hashed.captures;
-        return planAndFinish(ctx, target, conf, &ready, .{ .captured = hashed.captured }, outcome);
+        return planAndFinish(ctx, self.mode, target, conf, &ready, .{ .captured = hashed.captured }, outcome);
     }
 
     const Picked = struct { num: u32, kernel: layout.Kernel };
+    const Pick = union(enum) { picked: Picked, already, refused: Exit };
 
-    /// Checks that snapshot `num` can be captured and picks its kernel; error.Refused has been reported.
-    fn pick(self: CaptureJob, ctx: *const Context, ready: Ready, num: u32, outcome: *Outcome) error{ Refused, Already }!Picked {
-        const snapshot = findSnapshot(ready.snapshots.snapshots, num) orelse {
-            _ = outcome.fail(ctx, "snapshot {d} does not exist in {s}, nothing was changed", .{ num, snapshotsDisplay(ctx) });
-            return error.Refused;
-        };
-        const info = snapshot.info orelse {
-            _ = outcome.fail(ctx, "{s}/{d}/info.xml is not valid, nothing was changed", .{ snapshotsDisplay(ctx), num });
-            return error.Refused;
-        };
-        if (!self.force and hasRecord(ready.snapshots.records, num)) return error.Already;
+    /// Checks that snapshot `num` can be captured and picks its kernel; a refusal has been reported.
+    fn pick(self: CaptureJob, ctx: *const Context, ready: Ready, num: u32, outcome: *Outcome) Pick {
+        const snapshot = findSnapshot(ready.snapshots.snapshots, num) orelse
+            return .{ .refused = outcome.fail(ctx, "snapshot {d} does not exist in {s}, nothing was changed", .{ num, snapshotsDisplay(ctx) }) };
+        const info = snapshot.info orelse
+            return .{ .refused = outcome.fail(ctx, "{s}/{d}/info.xml is not valid, nothing was changed", .{ snapshotsDisplay(ctx), num }) };
+        if (!self.force and hasRecord(ready.snapshots.records, num)) return .already;
         if (snapshots.skips(ctx.config.skip_types, info.kind)) {
-            _ = outcome.fail(ctx, "snapshot {d} is a {s} snapshot, which skip_types leaves out, nothing was changed", .{ num, @tagName(info.kind) });
-            return error.Refused;
+            const message = "snapshot {d} is a {s} snapshot, which skip_types leaves out, nothing was changed";
+            return .{ .refused = outcome.refuse(ctx, self.mode, message, .{ num, @tagName(info.kind) }) };
         }
         const kernel = layout.newestCapturable(ready.input.discovery.kernels, snapshot.versions_with_modules) orelse {
-            _ = outcome.fail(ctx, "snapshot {d} has no modules for a kernel on the ESP that has an initramfs, nothing was changed", .{num});
-            return error.Refused;
+            const message = "snapshot {d} has no modules for a kernel on the ESP that has an initramfs, nothing was changed";
+            return .{ .refused = outcome.fail(ctx, message, .{num}) };
         };
-        return .{ .num = num, .kernel = kernel };
+        return .{ .picked = .{ .num = num, .kernel = kernel } };
     }
 
     fn snapshotsDisplay(ctx: *const Context) []const u8 {
@@ -227,12 +279,12 @@ const CaptureJob = struct {
     }
 
     /// Reports the snapshots that already have an entry; returns the exit when that is all there is to do.
-    fn reportAlready(ctx: *const Context, already: []const u32, nothing_else: bool, outcome: *Outcome) ?Exit {
+    fn reportAlready(self: CaptureJob, ctx: *const Context, already: []const u32, nothing_else: bool, outcome: *Outcome) ?Exit {
         const suffix = if (nothing_else) ", nothing was changed" else "";
         var log: Io.Writer.Allocating = .init(ctx.arena);
         for (already, 0..) |num, i| {
             const message = "snapshot {d} already has an entry (--force captures it again){s}";
-            ctx.out.print("limen: " ++ message ++ "\n", .{ num, suffix }) catch {};
+            if (self.mode != .plugin) ctx.out.print("limen: " ++ message ++ "\n", .{ num, suffix }) catch {};
             log.writer.print("{s}" ++ message, .{ if (i == 0) "" else "; ", num, suffix }) catch {};
         }
         if (!nothing_else) return null;
@@ -306,7 +358,7 @@ const EliminateJob = struct {
     numbers: []const u32,
 
     pub fn run(self: EliminateJob, ctx: *const Context, target: state.Target, conf: state.Conf, outcome: *Outcome) Exit {
-        var ready = switch (prepare(ctx, target, conf, ctx.verbose, outcome)) {
+        var ready = switch (prepare(ctx, .interactive, target, conf, ctx.verbose, outcome)) {
             .ready => |ready| ready,
             .exit => |exit| return exit,
         };
@@ -315,7 +367,7 @@ const EliminateJob = struct {
             if (!hasRecord(ready.snapshots.records, num)) return outcome.fail(ctx, "snapshot {d} has no entry, nothing was changed", .{num});
         }
         ready.snapshots.eliminated = numbers;
-        return planAndFinish(ctx, target, conf, &ready, .{ .eliminated = numbers }, outcome);
+        return planAndFinish(ctx, .interactive, target, conf, &ready, .{ .eliminated = numbers }, outcome);
     }
 };
 
@@ -360,4 +412,67 @@ test "repeated numbers count once, in order" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     try testing.expectEqualSlices(u32, &.{ 2, 4, 9 }, try uniqueSorted(arena_state.allocator(), &.{ 9, 4, 2, 4, 9 }));
+}
+
+test "the plugin acts on the post actions of its subvolume" {
+    const acted = [_]struct { subvolume: []const u8, args: []const []const u8, job: PluginJob }{
+        .{ .subvolume = "/", .args = &.{ "create-snapshot-post", "/", "btrfs", "5" }, .job = .{ .action = .create, .num = 5 } },
+        .{ .subvolume = "/", .args = &.{ "delete-snapshot-post", "/", "btrfs", "5" }, .job = .{ .action = .delete, .num = 5 } },
+        .{ .subvolume = "/", .args = &.{ "modify-snapshot-post", "/", "btrfs", "4294967295" }, .job = .{ .action = .modify, .num = 4294967295 } },
+        .{ .subvolume = "/home", .args = &.{ "create-snapshot-post", "/home", "btrfs", "5" }, .job = .{ .action = .create, .num = 5 } },
+    };
+    for (acted) |c| try testing.expectEqual(c.job, pluginJob(c.subvolume, c.args).?);
+}
+
+test "the plugin ignores what does not apply" {
+    const ignored = [_][]const []const u8{
+        &.{ "create-snapshot-pre", "/", "btrfs", "5" },
+        &.{ "create-snapshot", "/", "btrfs", "5" },
+        &.{ "delete-snapshot-pre", "/", "btrfs", "5" },
+        &.{ "delete-snapshot", "/", "btrfs", "5" },
+        &.{ "modify-snapshot-pre", "/", "btrfs", "5" },
+        &.{ "modify-snapshot", "/", "btrfs", "5" },
+        &.{ "set-default-snapshot", "/", "btrfs", "5" },
+        &.{ "create-snapshot-post", "/home", "btrfs", "5" },
+        &.{ "create-snapshot-post", "/", "ext4", "5" },
+        &.{ "create-snapshot-post", "/", "btrfs", "x" },
+        &.{ "create-snapshot-post", "/", "btrfs", "5", "6" },
+        &.{ "create-snapshot-post", "/", "btrfs", "-5" },
+        &.{ "create-snapshot-post", "/", "btrfs", "4294967296" },
+        &.{ "create-snapshot-post", "/", "btrfs" },
+        &.{"create-snapshot-post"},
+        &.{},
+    };
+    for (ignored) |args| try testing.expectEqual(null, pluginJob("/", args));
+}
+
+test "the plugin does nothing without root" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const conf_text = "${CMDLINE}=root=x\n# BEGIN limen kernels\n# END limen kernels\n# BEGIN limen snapshots\n# END limen snapshots\n";
+    try writeFile(tmp.dir, "boot/EFI/limine/limine.conf", conf_text);
+    try tmp.dir.createDirPath(testing.io, "run");
+    try tmp.dir.createDirPath(testing.io, "var/log");
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+        .privileged = false,
+    };
+    try testing.expectEqual(Exit.ok, snapperPlugin(&ctx, &.{ "create-snapshot-post", "/", "btrfs", "4" }));
+    try testing.expectEqualStrings("", out.written());
+    try testing.expectEqualStrings("", err.written());
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "run/limen.lock", .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "var/log/limen.log", .{}));
 }

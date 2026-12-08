@@ -36,9 +36,11 @@ The build does not install anything outside the binary. Deploy these files yours
 | ------------------------------------------------- | ---------------------------------------------- |
 | `dist/void/kernel.d/post-install/60-limen`        | `/etc/kernel.d/post-install/60-limen`          |
 | `dist/void/kernel.d/post-remove/60-limen`         | `/etc/kernel.d/post-remove/60-limen`           |
+| `dist/snapper/plugins/50-limen`                   | `/usr/lib/snapper/plugins/50-limen`            |
+| `dist/dracut/limen.conf`                          | `/etc/dracut.conf.d/limen.conf`                |
 | `dist/limen.conf`                                 | `/etc/limen.conf`                              |
 
-`dist/void/` holds the kernel hook for Void Linux's xbps. It is a thin shim that runs `limen kernel-hook` from `/usr/local/bin`, or from `/usr/bin` when there is none there, and does nothing while limen is not installed. The `post-remove` entry is a symlink to the `post-install` script, so keep it a symlink when copying. On Void, kernel packages are preserved, so `xbps-remove` leaves a kernel's files in place and limen keeps its entry, without the deleted initramfs, until `vkpurge rm <version>` removes them. `dist/limen.conf` lists every setting, commented out with its default; limen runs without the file.
+`dist/void/` holds the kernel hook for Void Linux's xbps. It is a thin shim that runs `limen kernel-hook` from `/usr/local/bin`, or from `/usr/bin` when there is none there, and does nothing while limen is not installed. The `post-remove` entry is a symlink to the `post-install` script, so keep it a symlink when copying. On Void, kernel packages are preserved, so `xbps-remove` leaves a kernel's files in place and limen keeps its entry, without the deleted initramfs, until `vkpurge rm <version>` removes them. `dist/snapper/plugins/50-limen` is a snapper plugin, a shim of the same kind that runs `limen snapper-plugin`: it gives a new snapshot its entry and removes the entry of a deleted one. `dist/dracut/limen.conf` adds dracut's `overlayfs` module to the initramfs, which snapshot entries need. `dist/limen.conf` lists every setting, commented out with its default; limen runs without the file.
 
 On other distributions, have the package manager run `limen kernel-hook` after a kernel or its initramfs is installed or removed. It does what `sync` does, but exits quietly when there is no ESP or no limine.conf (unless `limine_conf` names one), so a system that boots another way is left alone.
 

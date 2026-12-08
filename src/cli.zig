@@ -1,7 +1,7 @@
 const std = @import("std");
 const testing = std.testing;
 
-pub const Command = enum { sync, list, init, capture, eliminate, kernel_hook };
+pub const Command = enum { sync, list, init, capture, eliminate, kernel_hook, snapper_plugin };
 
 pub const Options = struct {
     dry_run: bool = false,
@@ -11,6 +11,7 @@ pub const Options = struct {
     cmdline: ?[]const u8 = null,
     force: bool = false,
     numbers: []const u32 = &.{},
+    plugin_args: []const []const u8 = &.{},
 };
 
 pub const Invocation = struct { command: Command, options: Options };
@@ -40,8 +41,9 @@ pub const help_text =
     \\  eliminate <N>...     Remove the entry of snapshot N; the snapshot itself is
     \\                       kept.
     \\
-    \\Integration entry points (called by hook scripts, not meant to be typed):
+    \\Integration entry points (run by hooks and plugins, not meant to be typed):
     \\  kernel-hook [<argument>...]
+    \\  snapper-plugin <action> <subvolume> <fstype> <number>
     \\
     \\Options:
     \\  -n, --dry-run        Print the planned file actions and the new limine.conf;
@@ -67,7 +69,7 @@ fn takesNumbers(command: Command) bool {
     return command == .capture or command == .eliminate;
 }
 
-fn snapshotNumber(arg: []const u8) ?u32 {
+pub fn snapshotNumber(arg: []const u8) ?u32 {
     for (arg) |c| if (!std.ascii.isDigit(c)) return null;
     return std.fmt.parseInt(u32, arg, 10) catch null;
 }
@@ -137,9 +139,15 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
             .eliminate
         else if (std.mem.eql(u8, arg, "kernel-hook"))
             .kernel_hook
+        else if (std.mem.eql(u8, arg, "snapper-plugin"))
+            .snapper_plugin
         else
             return usageError(arena, "unknown command '{s}'", .{arg});
         if (command == .kernel_hook) break;
+        if (command == .snapper_plugin) {
+            options.plugin_args = args[i + 1 ..];
+            break;
+        }
     }
 
     const chosen = command orelse return .{ .usage_error = "missing command" };
@@ -244,4 +252,17 @@ test "capture and eliminate take snapshot numbers" {
     const eliminated = try parse(arena, &.{ "eliminate", "7" });
     try testing.expectEqual(Command.eliminate, eliminated.run.command);
     try testing.expectEqualSlices(u32, &.{7}, eliminated.run.options.numbers);
+}
+
+test "snapper-plugin passes everything after it through" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const p = try parse(arena, &.{ "-n", "snapper-plugin", "create-snapshot-post", "/", "btrfs", "5", "--root", "x" });
+    try testing.expectEqual(Command.snapper_plugin, p.run.command);
+    try testing.expect(p.run.options.dry_run);
+    try testing.expectEqualStrings("/", p.run.options.root);
+    const expected = [_][]const u8{ "create-snapshot-post", "/", "btrfs", "5", "--root", "x" };
+    try testing.expectEqual(expected.len, p.run.options.plugin_args.len);
+    for (expected, p.run.options.plugin_args) |want, got| try testing.expectEqualStrings(want, got);
 }

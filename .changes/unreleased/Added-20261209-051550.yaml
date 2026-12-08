@@ -1,0 +1,3 @@
+kind: Added
+body: A snapper plugin (dist/snapper/plugins/50-limen) adds and removes snapshot entries as snapper creates, changes and deletes snapshots
+time: 2026-12-09T05:15:50.19469351+09:00

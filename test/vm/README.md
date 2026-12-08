@@ -19,7 +19,7 @@ The commands below run from the repository root.
 - write access to `/dev/kvm`
 - Zig, to build limen before each run
 
-Building an image needs more, and root: `sfdisk`, `losetup`, `mkfs.vfat`, `mkfs.btrfs`, `xbps-install`,
+Building an image needs more, and root, which `build.sh` asks for through `sudo` or `doas`: `sfdisk`, `losetup`, `mkfs.vfat`, `mkfs.btrfs`, `xbps-install`,
 `xbps-rindex`, `ssh-keygen`, `chroot` and the other tools `build.sh` checks for at the start. It builds on a Void
 host or in a Void container.
 
@@ -29,16 +29,17 @@ An image is named after a hash of its recipe (everything under `test/vm/void/` e
 dotfiles and `*~` backups), so editing a scenario does not rebuild it and editing the recipe does. It lives in
 `out/vm/void-<hash>`.
 
-Build it as root, because it uses loop devices and a chroot:
+Building needs root, because it uses loop devices and a chroot. Run `build.sh` as yourself: when it is not root, it
+runs itself again through `sudo`, or through `doas` if there is no `sudo` and `/etc/doas.conf` exists, and it
+fails if it finds neither. `VM_SUDO` names another command.
 
 ```
-sudo test/vm/void/build.sh
+test/vm/void/build.sh
 ```
 
 The build installs the base system, Limine and the kernels from the Void repository, boots the result once to
-finish the setup inside the VM, and compresses the disk. It takes several minutes. When started
-through `sudo` or `doas`, it hands the finished image and the output directories it created to the invoking user,
-so the next steps run unprivileged. A failed build keeps `out/vm/void-<hash>.tmp`, including `firstboot.log`
+finish the setup inside the VM, and compresses the disk. It takes several minutes. It hands the finished
+image and the output directories it created to the invoking user, so the next steps run unprivileged. A failed build keeps `out/vm/void-<hash>.tmp`, including `firstboot.log`
 if the first boot was reached. The build mounts the image in a mount namespace of its own, so no mount outlives
 it, however it ends. A second build of the same recipe exits at once while the first runs; the lock file
 `out/vm/void-<hash>.lock` may stay behind.
@@ -103,7 +104,7 @@ A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/void/lib.s
 | Recipe | Runs |
 | --- | --- |
 | `just test` | `zig build test` and `test/vm/selftest.sh` |
-| `just vm-image [image]` | `test/vm/<image>/build.sh` through `doas`, passing `XBPS_MIRROR_URL`, `VM_OUT` and `OVMF_DIR` along (use `sudo` with the script directly if you have no `doas`) |
+| `just vm-image [image]` | `test/vm/<image>/build.sh`, which asks for root itself |
 | `just vm-fetch [image]` | `test/vm/fetch.sh` |
 | `just vm-test [image] [scenario...]` | `test/vm/run.sh` |
 | `just vm-shell [image]` | `test/vm/shell.sh` |
@@ -125,6 +126,7 @@ when run as root: the tests that need a normal user drop to `nobody`. `python3` 
 | `OVMF_DIR` | `run.sh`, `shell.sh`, `build.sh` | `/usr/share/edk2/x64` |
 | `ZIG` | `run.sh`, `just test`, `just build` | `zig` |
 | `XBPS_MIRROR_URL` | `build.sh` | `https://repo-default.voidlinux.org`; a URL, or `host/path` without a scheme for `https://host/path`. The repository is `<mirror>/current` |
+| `VM_SUDO` | `build.sh` | `sudo` if installed, else `doas`; the command that gives `build.sh` root |
 | `QEMU_DISPLAY` | `shell.sh` | `gtk` |
 | `VM_IMAGE_TOKEN` | `fetch.sh`, `publish.sh` | none; sent as an API token, required to publish |
 | `FORGEJO_URL`, `VM_IMAGE_OWNER` | `fetch.sh`, `publish.sh` | none; the Forgejo server and the owner of its generic package registry that holds the images. Required by `publish.sh` and by `fetch.sh` unless `FETCH_BASE_URL` is set; both exit 1 with a message when they are missing |

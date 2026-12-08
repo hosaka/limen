@@ -9,9 +9,21 @@ die() {
   exit 1
 }
 
-[ "$(id -u)" -eq 0 ] || die "must run as root"
-
 recipe=$(cd "$(dirname "$0")" && pwd)
+if [ "$(id -u)" -ne 0 ]; then
+  if [ -n "${VM_SUDO:-}" ]; then
+    elevate=$VM_SUDO
+  elif command -v sudo >/dev/null; then
+    elevate=sudo
+  elif command -v doas >/dev/null && [ -f /etc/doas.conf ]; then
+    elevate=doas
+  else
+    die "must run as root, and neither sudo nor doas is available"
+  fi
+  # doas drops the environment and sudo may, so the settings travel as arguments; empty means unset.
+  exec "$elevate" env XBPS_MIRROR_URL="${XBPS_MIRROR_URL:-}" VM_OUT="${VM_OUT:-}" OVMF_DIR="${OVMF_DIR:-}" \
+    "$BASH" "$recipe/build.sh" "$@"
+fi
 repo=$(cd "$recipe/../../.." && pwd)
 given_out=${VM_OUT:-$repo/out/vm}
 # xbps takes relative -C and -c paths as relative to the image root

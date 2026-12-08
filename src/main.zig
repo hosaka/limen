@@ -87,4 +87,6 @@ test {
     _ = @import("os_release.zig");
     _ = @import("kernels.zig");
     _ = @import("plan.zig");
+    _ = @import("esp.zig");
+    _ = @import("state.zig");
 }

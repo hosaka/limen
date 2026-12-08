@@ -1,0 +1,104 @@
+const std = @import("std");
+const Io = std.Io;
+const Dir = Io.Dir;
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
+const layout = @import("layout.zig");
+
+pub const conf_search = [_][]const u8{ "EFI/limine/limine.conf", "EFI/BOOT/limine.conf", "limine/limine.conf", "limine.conf" };
+
+fn exists(io: Io, dir: Dir, path: []const u8) !bool {
+    dir.access(io, path, .{}) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    return true;
+}
+
+pub fn findLimineConf(io: Io, esp: Dir, override: ?[]const u8) !?[]const u8 {
+    if (override) |path| return if (try exists(io, esp, path)) path else null;
+    for (conf_search) |path| {
+        if (try exists(io, esp, path)) return path;
+    }
+    return null;
+}
+
+pub fn listFiles(io: Io, arena: Allocator, dir: Dir) ![]layout.EspFile {
+    var files: std.ArrayList(layout.EspFile) = .empty;
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        const stat = try dir.statFile(io, entry.name, .{});
+        try files.append(arena, .{ .name = try arena.dupe(u8, entry.name), .size = stat.size });
+    }
+    return files.items;
+}
+
+pub const Space = struct { free: u64, total: u64 };
+
+// std exposes no statfs layout, so the x86_64 one is declared here.
+const Statfs = extern struct {
+    f_type: i64,
+    f_bsize: i64,
+    f_blocks: u64,
+    f_bfree: u64,
+    f_bavail: u64,
+    f_files: u64,
+    f_ffree: u64,
+    f_fsid: [2]i32,
+    f_namelen: i64,
+    f_frsize: i64,
+    f_flags: i64,
+    f_spare: [4]i64,
+};
+
+pub fn space(dir: Dir) !Space {
+    var buf: Statfs = undefined;
+    const rc = std.os.linux.syscall2(.fstatfs, @bitCast(@as(isize, dir.handle)), @intFromPtr(&buf));
+    switch (std.os.linux.errno(rc)) {
+        .SUCCESS => {},
+        else => return error.StatfsFailed,
+    }
+    const block_size: u64 = @intCast(buf.f_bsize);
+    return .{ .free = buf.f_bavail * block_size, .total = buf.f_blocks * block_size };
+}
+
+fn put(dir: Dir, path: []const u8, data: []const u8) !void {
+    if (std.fs.path.dirname(path)) |parent| try dir.createDirPath(testing.io, parent);
+    try dir.writeFile(testing.io, .{ .sub_path = path, .data = data });
+}
+
+test "limine.conf search order and override" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    try testing.expectEqual(@as(?[]const u8, null), try findLimineConf(io, tmp.dir, null));
+    try put(tmp.dir, "limine.conf", "");
+    try put(tmp.dir, "EFI/BOOT/limine.conf", "");
+    try testing.expectEqualStrings("EFI/BOOT/limine.conf", (try findLimineConf(io, tmp.dir, null)).?);
+    try put(tmp.dir, "EFI/limine/limine.conf", "");
+    try testing.expectEqualStrings("EFI/limine/limine.conf", (try findLimineConf(io, tmp.dir, null)).?);
+    try testing.expectEqualStrings("limine.conf", (try findLimineConf(io, tmp.dir, "limine.conf")).?);
+    try testing.expectEqual(@as(?[]const u8, null), try findLimineConf(io, tmp.dir, "nope.conf"));
+}
+
+test "listFiles returns regular files with sizes" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try put(tmp.dir, "a", "abc");
+    try tmp.dir.createDirPath(testing.io, "vmlinuz-x");
+    const files = try listFiles(testing.io, arena_state.allocator(), tmp.dir);
+    try testing.expectEqual(@as(usize, 1), files.len);
+    try testing.expectEqualStrings("a", files[0].name);
+    try testing.expectEqual(@as(u64, 3), files[0].size);
+}
+
+test "space reports free and total bytes" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const s = try space(tmp.dir);
+    try testing.expect(s.total > 0);
+    try testing.expect(s.free <= s.total);
+}

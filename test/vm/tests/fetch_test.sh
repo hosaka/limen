@@ -84,7 +84,21 @@ FETCH_BASE_URL=http://127.0.0.1:$dead VM_OUT=$tmp/out VM_RECIPES=$tmp test/vm/fe
 t_eq 1 "$status" "an unreachable registry exits 1"
 t_fails "an unreachable registry leaves no image" test -e "$tmp/out/partial-$h3"
 
-# A registry that wants a token
+cp -R "$tmp/fake" "$tmp/stale"
+echo e >"$tmp/stale/x"
+h4=$(VM_RECIPES=$tmp test/vm/hash.sh stale)
+mkdir -p "$tmp/srv/limen-vm-stale/$h4" "$tmp/out/stale-$h4"
+for f in disk.qcow2 ovmf-vars.fd id_ed25519 id_ed25519.pub known_hosts manifest; do
+  echo "$f" >"$tmp/srv/limen-vm-stale/$h4/$f"
+done
+echo junk >"$tmp/out/stale-$h4/disk.qcow2"
+t_ok "fetch over a directory without manifest succeeds" env VM_OUT="$tmp/out" VM_RECIPES="$tmp" test/vm/fetch.sh stale
+t_ok "fetch replaces a directory without manifest" test -f "$tmp/out/stale-$h4/manifest"
+t_eq disk.qcow2 "$(cat "$tmp/out/stale-$h4/disk.qcow2")" "the stale directory's files are replaced"
+t_eq 6 "$(find "$tmp/out/stale-$h4" -type f | wc -l)" "the replaced image has six files"
+t_fails "no tmp dir is nested in the replaced directory" test -e "$tmp/out/stale-$h4/stale-$h4.tmp"
+
+# A registry that wants a token: it serves files, has nothing to delete and refuses uploads.
 cat >"$tmp/registry.py" <<'EOF'
 import functools, http.server, os, sys
 
@@ -99,6 +113,15 @@ class Registry(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.authorized():
             super().do_GET()
+
+    def do_DELETE(self):
+        if self.authorized():
+            self.send_error(404)
+
+    def do_PUT(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.authorized():
+            self.send_error(507)
 
     def log_message(self, *args):
         pass
@@ -144,4 +167,20 @@ t_eq 0 "$status" "fetch with the registry's token succeeds"
 t_ok "fetch with the registry's token yields an image" test -f "$tmp/out/secret-$h5/manifest"
 t_ok "fetch ran curl through the stand-in" test -s "$tmp/curl-args"
 t_fails "the token is not on curl's command line" grep -qF "$token" "$tmp/curl-args"
+
+status=0
+msg=$(VM_IMAGE_TOKEN=wrong FORGEJO_URL=$registry VM_IMAGE_OWNER=x VM_OUT=$tmp/out VM_RECIPES=$tmp \
+  test/vm/publish.sh secret 2>&1) || status=$?
+t_eq 1 "$status" "publish with a refused delete exits 1"
+t_ok "publish names the file it could not delete" grep -qx "publish.sh: deleting manifest failed with HTTP status 401" <<<"$msg"
+status=0
+msg=$(VM_IMAGE_TOKEN=$token FORGEJO_URL=$registry VM_IMAGE_OWNER=x VM_OUT=$tmp/out VM_RECIPES=$tmp \
+  test/vm/publish.sh secret 2>&1) || status=$?
+t_eq 1 "$status" "publish with a refused upload exits 1"
+t_ok "publish names the file it could not upload" grep -qx "publish.sh: uploading disk.qcow2 failed" <<<"$msg"
+status=0
+msg=$(VM_IMAGE_TOKEN=$token FORGEJO_URL=http://127.0.0.1:$dead VM_IMAGE_OWNER=x VM_OUT=$tmp/out VM_RECIPES=$tmp \
+  test/vm/publish.sh secret 2>&1) || status=$?
+t_eq 1 "$status" "publish to an unreachable registry exits 1"
+t_ok "publish to an unreachable registry names the file" grep -qx "publish.sh: deleting manifest failed" <<<"$msg"
 t_done

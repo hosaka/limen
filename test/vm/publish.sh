@@ -16,15 +16,31 @@ hash=${dir##*-}
 base=$FORGEJO_URL/api/packages/$VM_IMAGE_OWNER/generic/limen-vm-$image/$hash
 
 # The token goes through a config file descriptor so it never shows in the process list.
-upload() {
+request() {
   curl --silent --show-error --config <(printf 'header = "Authorization: token %s"\n' "$VM_IMAGE_TOKEN") "$@"
 }
 
-# The registry refuses to overwrite, so each file is deleted first (absent is fine). The manifest goes
-# first and last: without it a half-published version is not taken for an image.
-upload --request DELETE --output /dev/null "$base/manifest"
+# The registry answers 404 for a file it does not have, which is fine here.
+delete() {
+  local code
+  code=$(request --request DELETE --output /dev/null --write-out '%{http_code}' "$base/$1") ||
+    fail "deleting $1 failed" || exit 1
+  case $code in
+    2?? | 404) ;;
+    *) fail "deleting $1 failed with HTTP status $code" || exit 1 ;;
+  esac
+}
+
+upload() {
+  echo "publish.sh: uploading $1"
+  request --fail --request PUT --upload-file "$dir/$1" --output /dev/null "$base/$1" ||
+    fail "uploading $1 failed" || exit 1
+}
+
+# The registry refuses to overwrite, so each file is deleted first. The manifest goes first and last: without
+# it a half-published version is not taken for an image.
+delete manifest
 for file in disk.qcow2 ovmf-vars.fd id_ed25519 id_ed25519.pub known_hosts manifest; do
-  upload --request DELETE --output /dev/null "$base/$file"
-  echo "publish.sh: uploading $file"
-  upload --fail --request PUT --upload-file "$dir/$file" --output /dev/null "$base/$file"
+  delete "$file"
+  upload "$file"
 done

@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const fuzz_support = @import("fuzz_support.zig");
 
 pub const Mount = struct {
     dev: []const u8,
@@ -163,4 +164,44 @@ test "a snapshot boot's overlay root" {
         \\
     );
     try testing.expectEqualStrings("overlay", containing(mounts, "/").?.fstype);
+}
+
+test "fuzz: mountinfo gives whole mounts and the mount a path lies under" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzMountinfo, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzMountinfo(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var text_buf: [4096]u8 = undefined;
+    const text = fuzz_support.lines(smith, &text_buf, &.{
+        "28 1 0:26 /@ / rw,noatime - btrfs /dev/x rw,subvol=/@",
+        "35 28 0:26 /@snapshots /.snapshots rw - btrfs /dev/x rw",
+        "33 28 259:6 / /boot rw - vfat /dev/y rw",
+        "40 28 0:26 /with\\040space /mnt/a\\134b rw - btrfs /dev/x rw",
+        "41 28 0:26 /x /y rw shared:1 - btrfs /dev/x rw",
+        "1 2 3 4 5 6",
+        "1 2 3 4 5 6 -",
+        "\\\\\\ \\0 \\08 \\777",
+    });
+
+    const known_paths = [_][]const u8{ "/", "/.snapshots", "/.snapshots/4/snapshot", "/boot", "/with space", "/mnt/a\\b", "/y/z" };
+    var random_path: [64]u8 = undefined;
+    const path = if (smith.value(bool))
+        known_paths[smith.index(known_paths.len)]
+    else
+        random_path[0..smith.slice(&random_path)];
+
+    const mounts = try parse(arena, text);
+    for (mounts) |mount| {
+        try testing.expect(mount.dev.len > 0 and mount.root.len > 0);
+        try testing.expect(mount.mount_point.len > 0 and mount.fstype.len > 0);
+    }
+    const mount = containing(mounts, path) orelse return;
+    try testing.expect(std.mem.startsWith(u8, path, std.mem.trimEnd(u8, mount.mount_point, "/")));
+    try testing.expect((try subvolumePath(arena, mount, path)).len > 0);
 }

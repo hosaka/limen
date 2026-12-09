@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const fuzz_support = @import("fuzz_support.zig");
 
 pub fn title(arena: Allocator, text: []const u8) Allocator.Error!?[]const u8 {
     var pretty_name: ?[]const u8 = null;
@@ -67,4 +68,36 @@ test "titles never start with '/' and fall through when empty" {
     try testing.expectEqualStrings("A B", (try normalizeTitle(arena, " A\tB ")).?);
     try testing.expect((try normalizeTitle(arena, "\t / \t")) == null);
     try testing.expect((try title(arena, "PRETTY_NAME=\"/\"\nNAME=\" \"\n")) == null);
+}
+
+test "fuzz: the title from os-release fits a limine.conf entry line" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzTitle, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzTitle(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var text_buf: [4096]u8 = undefined;
+    const text = fuzz_support.lines(smith, &text_buf, &.{
+        "PRETTY_NAME=\"Example Linux\"",
+        "NAME=Example",
+        "PRETTY_NAME='x'",
+        "NAME=\"/\"",
+        "PRETTY_NAME=\"\\\"q\\\"\"",
+        "PRETTY_NAME=\"\x01a\x7f\"",
+        "PRETTY_NAME=\" / x \"",
+        "NAME=",
+        "ID=example",
+        "\"\"",
+    });
+
+    const result = (try title(arena, text)) orelse return;
+    try testing.expect(result.len > 0);
+    for (result) |c| try testing.expect(!std.ascii.isControl(c));
+    try testing.expect(result[0] != '/' and result[0] != ' ');
+    try testing.expect(result[result.len - 1] != ' ');
 }

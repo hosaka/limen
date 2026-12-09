@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const fuzz_support = @import("fuzz_support.zig");
 const time = @import("time.zig");
 
 pub const Kind = enum { single, pre, post };
@@ -225,4 +226,44 @@ test "invalid metadata" {
     for (bodies) |body| {
         try testing.expectEqual(@as(?Info, null), try parseInfo(a, try wrap(a, body)));
     }
+}
+
+test "fuzz: info.xml gives a snapshot with a date snapper can write, or none" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzInfo, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzInfo(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var text_buf: [4096]u8 = undefined;
+    const text = fuzz_support.lines(smith, &text_buf, &.{
+        "<?xml version=\"1.0\"?>",
+        "<snapshot>",
+        "</snapshot>",
+        "<type>single</type>",
+        "<type>pre</type>",
+        "<type>post</type>",
+        "<num>12</num>",
+        "<num>99999999999</num>",
+        "<pre_num>3</pre_num>",
+        "<date>2026-01-01 10:00:00</date>",
+        "<date>0000-01-01 00:00:00</date>",
+        "<date>9999-12-31 23:59:59</date>",
+        "<date>2026-02-30 10:00:00</date>",
+        "<description>a &amp; b &#x41;&#65;&#xFFFFFF;&#55296;&bogus;</description>",
+        "<description>&;&#;&#x;</description>",
+        "<description>",
+        "<!-- c -->",
+        "<!-- ",
+        "&",
+        "<",
+    });
+
+    const info = (try parseInfo(arena, text)) orelse return;
+    try testing.expect(info.date >= time.parseUtc("0000-01-01 00:00:00").?);
+    try testing.expect(info.date <= time.parseUtc("9999-12-31 23:59:59").?);
 }

@@ -25,9 +25,10 @@ const pixels = [16]*const [16]u8{
 
 const rows_per_frame = 8;
 const shine: Rgb = .{ 0xf7, 0xfe, 0xe7 };
-const band_start: f32 = -3;
+// The band only touches green pixels (x + y from 8 to 20) between 5.5 and 22.5, so the sweep starts and ends there.
+const band_start: f32 = 6;
 const band_step: f32 = 1.5;
-const band_end: f32 = 35;
+const band_end: f32 = 22.5;
 const reach: f32 = 2.5;
 
 fn baseColor(letter: u8) ?Rgb {
@@ -224,7 +225,7 @@ test "the first line of the still frame" {
     try std.testing.expect(std.mem.startsWith(u8, out.written(), expected_256));
 }
 
-test "play draws the still icon, 26 frames and the still icon again" {
+test "play draws the still icon, 11 frames and the still icon again" {
     var still: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer still.deinit();
     try writeFrame(&still.writer, .truecolor, null);
@@ -234,7 +235,7 @@ test "play draws the still icon, 26 frames and the still icon again" {
     try play(&out.writer, std.testing.io, .truecolor, .fromMilliseconds(0));
 
     const written = out.written();
-    try std.testing.expectEqual(@as(usize, 27), std.mem.count(u8, written, rewind));
+    try std.testing.expectEqual(@as(usize, 12), std.mem.count(u8, written, rewind));
     try std.testing.expect(std.mem.startsWith(u8, written, still.written()));
     const closing = try std.mem.concat(std.testing.allocator, u8, &.{ still.written(), "\n" });
     defer std.testing.allocator.free(closing);

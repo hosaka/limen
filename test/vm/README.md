@@ -122,6 +122,9 @@ The scenarios are in `test/vm/void/scenarios/`:
   the snapshot's subvolume, which shows that Limine accepts limen's hash suffixes and path lines. There `limen sync`
   refuses, the kernel hook only warns, `limen list` names the booted snapshot, and no file on the ESP changes but the
   initramfs that dracut rebuilds.
+- `store-corruption`: with one byte of a snapshot entry's store kernel changed on the ESP and that entry as
+  `default_entry`, the VM reboots into Limine's hash mismatch panic and does not come back; the scenario reads the
+  console for the message and stops QEMU itself.
 - `snapshot-day`: the snapper setup of the target system through a day: pre/post pairs around updates, one of them
   installing a kernel, the hourly timeline job, and a number cleanup that deletes the older pairs. Then the menu has
   an entry for every snapshot but the `post` ones, and the limen log has no errors.

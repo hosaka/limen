@@ -15,11 +15,14 @@ vm_ok "printf '\\377' | dd of=$store_vmlinuz bs=1 seek=4096 count=1 conv=notrunc
   sync"
 void_set_default_entry "$title"
 
-# The guest stays in Limine's panic, so the scenario reads the console instead of waiting for ssh; the harness kills
-# QEMU when the guest does not power off.
+# The guest stays in Limine's panic, so the scenario reads the console instead of waiting for ssh, and stops QEMU
+# itself because the guest cannot power off.
 vm_probe reboot >/dev/null 2>&1 || true
 deadline=$((SECONDS + 120))
 until grep -qF "$panic" <<<"$(console_tail)"; do
   [ "$SECONDS" -lt "$deadline" ] || fail "Limine did not panic on the hash mismatch within 120 s, the console ends with:"$'\n'"$(console_tail)"
   sleep 2
 done
+pid=$(vm_qemu_pid)
+kill "$pid"
+until ! vm_is_qemu "$pid"; do sleep 1; done

@@ -33,6 +33,13 @@ fresh() {
   rm -rf "$out" "$args"
 }
 
+# Without nullglob, a glob that matches nothing stays one literal word, and a count of 1 would pass on nothing.
+entries_of() {
+  shopt -s nullglob
+  entries=("$1"/*)
+  shopt -u nullglob
+}
+
 fresh
 status=0
 fuzz 5K || status=$?
@@ -47,22 +54,22 @@ fresh
 status=0
 STUB_CRASH=abc STUB_NAME='layout.versioned.test.fuzz: x' fuzz 5K || status=$?
 t_eq 1 "$status" "a crash fails the run"
-kept=("$out"/crashes/layout/versioned/*)
-t_eq 1 "${#kept[@]}" "a crash is kept under crashes/ by file"
-t_eq abc "$(cat "${kept[0]}")" "the kept crash holds the input"
+entries_of "$out/crashes/layout/versioned"
+t_eq 1 "${#entries[@]}" "a crash is kept under crashes/ by file"
+t_eq abc "$(cat "${entries[0]}")" "the kept crash holds the input"
 t_fails "the crash leaves the cache" test -e "$out/cache/f/crash"
 t_ok "the next step names the corpus directory" grep -q 'test/fuzz/corpus/layout/versioned/' "$tmp/stderr"
-logs=("$out"/runs/*)
-t_eq 1 "${#logs[@]}" "each run keeps one log"
-t_ok "the log holds the output of zig" grep -q "^error: test 'layout.versioned.test.fuzz: x'" "${logs[0]}"
+entries_of "$out/runs"
+t_eq 1 "${#entries[@]}" "each run keeps one log"
+t_ok "the log holds the output of zig" grep -q "^error: test 'layout.versioned.test.fuzz: x'" "${entries[0]}"
 
 fresh
 status=0
 STUB_CRASH=abc STUB_NAME='mountinfo.test.fuzz: z' STUB_HOW='terminated with signal ABRT' fuzz 5K || status=$?
 t_eq 1 "$status" "a crash that panicked fails the run"
-kept=("$out"/crashes/mountinfo/*)
-t_eq 1 "${#kept[@]}" "a crash that panicked is kept under its file too"
-t_eq abc "$(cat "${kept[0]}" 2>/dev/null || true)" "a crash that panicked keeps its input"
+entries_of "$out/crashes/mountinfo"
+t_eq 1 "${#entries[@]}" "a crash that panicked is kept under its file too"
+t_eq abc "$(cat "${entries[0]}" 2>/dev/null || true)" "a crash that panicked keeps its input"
 t_ok "a crash that panicked names its test" grep -q "fuzz test 'mountinfo.test.fuzz: z' crashed" "$tmp/stderr"
 
 fresh
@@ -77,8 +84,8 @@ fresh
 status=0
 STUB_CRASH=abc STUB_NAME='record.test.fuzz: y' STUB_EXIT=130 fuzz 5K || status=$?
 t_eq 1 "$status" "a run stopped with Ctrl-C still fails on its crash"
-kept=("$out"/crashes/record/*)
-t_eq 1 "${#kept[@]}" "a run stopped with Ctrl-C keeps its crash"
+entries_of "$out/crashes/record"
+t_eq 1 "${#entries[@]}" "a run stopped with Ctrl-C keeps its crash"
 
 fresh
 status=0

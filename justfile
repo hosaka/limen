@@ -68,3 +68,6 @@ _lint-just: (onpath 'shellcheck') (onpath 'jq') (onpath 'git')
 
 # the VM harness: images and scenarios
 mod vm 'test/vm/vm.just'
+
+# the fuzz tests: Zig's built-in fuzzer and the saved inputs
+mod fuzz 'test/fuzz/fuzz.just'

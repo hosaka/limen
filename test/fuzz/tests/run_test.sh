@@ -1,0 +1,79 @@
+#!/bin/bash
+set -euo pipefail
+# shellcheck source=test/vm/tests/testlib.sh
+source "$(dirname "$0")/../../vm/tests/testlib.sh"
+
+out=$tmp/out
+args=$tmp/zig-args
+
+# A stand-in for zig: it records its arguments and plays out a crash or a failure on request.
+stub=$tmp/stub-zig
+cat >"$stub" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$@" >"${STUB_ARGS}"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --cache-dir ]; then cache=$2; fi
+  shift
+done
+mkdir -p "$cache/f"
+if [ -n "${STUB_CRASH:-}" ]; then printf '%s' "$STUB_CRASH" >"$cache/f/crash"; fi
+if [ -n "${STUB_NAME:-}" ]; then
+  echo "error: test '$STUB_NAME' exited with code 1; input saved to '$cache/f/crash'" >&2
+fi
+exit "${STUB_EXIT:-0}"
+STUB
+chmod 755 "$stub"
+
+fuzz() {
+  STUB_ARGS=$args ZIG=$stub FUZZ_OUT=$out test/fuzz/run.sh "$@" >/dev/null 2>"$tmp/stderr"
+}
+
+fresh() {
+  rm -rf "$out" "$args"
+}
+
+fresh
+status=0
+fuzz 5K || status=$?
+t_eq 0 "$status" "a clean run exits 0"
+t_eq "$(printf '%s\n' build fuzz --fuzz=5K --cache-dir "$out/cache")" "$(cat "$args")" "the limit goes to zig"
+
+fresh
+fuzz || true
+t_eq "--fuzz" "$(sed -n 3p "$args")" "without a limit, zig fuzzes until stopped"
+
+fresh
+status=0
+STUB_CRASH=abc STUB_NAME='layout.versioned.test.fuzz: x' fuzz 5K || status=$?
+t_eq 1 "$status" "a crash fails the run"
+kept=("$out"/crashes/layout/versioned/*)
+t_eq 1 "${#kept[@]}" "a crash is kept under crashes/ by file"
+t_eq abc "$(cat "${kept[0]}")" "the kept crash holds the input"
+t_fails "the crash leaves the cache" test -e "$out/cache/f/crash"
+t_ok "the next step names the corpus directory" grep -q 'test/fuzz/corpus/layout/versioned/' "$tmp/stderr"
+logs=("$out"/runs/*)
+t_eq 1 "${#logs[@]}" "each run keeps one log"
+t_ok "the log holds the output of zig" grep -q "^error: test 'layout.versioned.test.fuzz: x'" "${logs[0]}"
+
+fresh
+mkdir -p "$out/cache/f"
+echo old >"$out/cache/f/crash"
+status=0
+fuzz 5K || status=$?
+t_eq 0 "$status" "a crash from an earlier run is not reported"
+t_fails "no crashes directory after a clean run" test -e "$out/crashes"
+
+fresh
+status=0
+STUB_CRASH=abc STUB_NAME='record.test.fuzz: y' STUB_EXIT=130 fuzz 5K || status=$?
+t_eq 1 "$status" "a run stopped with Ctrl-C still fails on its crash"
+kept=("$out"/crashes/record/*)
+t_eq 1 "${#kept[@]}" "a run stopped with Ctrl-C keeps its crash"
+
+fresh
+status=0
+STUB_EXIT=2 fuzz 5K || status=$?
+t_ok "a failing build fails the run" test "$status" -ne 0
+t_fails "a failing build keeps no crash" test -e "$out/crashes"
+
+t_done

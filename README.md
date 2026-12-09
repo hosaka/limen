@@ -225,7 +225,7 @@ To stop using snapshot entries, remove the two marker lines of the snapshots blo
 
 ## Development
 
-`zig build test` runs the unit and golden tests, and `just test` adds the self-test of the shell harness. The acceptance tests boot a virtual machine under QEMU and run limen in it, they are described in `test/vm/README.md`.
+`zig build test` runs the unit and golden tests, and `just test` adds the self-test of the shell harness. `just fuzz run [limit]` fuzzes the readers of limen with Zig's built-in fuzzer, see `test/fuzz/README.md`. The acceptance tests boot a virtual machine under QEMU and run limen in it, they are described in `test/vm/README.md`.
 
 The linters are pinned in `mise.toml`. Run `just init` once to install them and the git hook, which runs every check on commit, `just lint` runs the same checks on the whole tree. Zig is not managed by mise: use the one on your `PATH` or set `ZIG`.
 

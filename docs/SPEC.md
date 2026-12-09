@@ -337,6 +337,7 @@ src/init_command.zig  the init command: locked run, planning and writing the blo
 src/list_command.zig  the list command on top of list.zig
 src/icon.zig          limen's icon as terminal art for --version: rendering, shimmer and gating
 src/test_support.zig  helpers shared by the tests
+src/fuzz_support.zig  saved fuzz inputs and the text generator of the fuzz tests
 src/state.zig         reading everything the planner needs (I/O)
 src/plan.zig          the sync plan: limine.conf text and the actions on the ESP (pure)
 src/execute.zig       carrying out a plan (I/O)
@@ -367,6 +368,7 @@ assets/               limen's icon and logo (pixel-art SVGs)
 dist/                 hook scripts, snapper plugin, example config, dracut snippet (section 9.4)
 testdata/             fixtures and golden files
 test/vm/              the VM test harness and its scenarios (section 13)
+test/fuzz/            the fuzzer's run script and saved inputs (section 13)
 ```
 
 ### 5.5 Distribution-specific parts
@@ -1112,6 +1114,12 @@ enough to accept for now.
   executor (atomic writes, `.old` backup, store copies, gc, temporary file cleanup, idempotence) without root.
   Snapshot support is inactive under `--root`, so the golden cases test it by passing the running system's
   state (`/proc/self/mountinfo` and `/proc/cmdline`) in directly.
+- **Fuzz tests** at the end of the pure modules (`test "fuzz: ..."`), on Zig's built-in fuzzer. Generated but
+  realistic input goes to the readers of limine.conf, info.xml, mountinfo, os-release, the config file, records,
+  command lines, arguments and time zones. Each fuzz test checks rules that hold for every input. The chief one:
+  nothing outside limen's blocks changes. `zig build test` replays the saved inputs, `just fuzz run [limit]` fuzzes
+  locally, and CI never fuzzes. The setup is described in test/fuzz/README.md and
+  docs/superpowers/specs/2026-12-10-fuzzing-design.md.
 - **Hash compatibility:** a test that hashes a fixture file and compares against the digest from `b2sum`
   (recorded in the test).
 - **VM tests** in QEMU with UEFI (OVMF) and KVM. Each milestone's acceptance runs here, so experiments and
@@ -1159,6 +1167,11 @@ Acceptance, in the test VM:
 - in a snapshot boot, `limen sync` refuses and `limen list` shows the booted snapshot;
 - after a day with the snapper setup from appendix 17.6, the menu holds the expected entries, `post`
   snapshots have none, and `/var/log/limen.log` shows no errors.
+
+**M2.5: fuzzing.** Zig's built-in fuzzer, set up once (`zig build fuzz`, `just fuzz run`, saved inputs in
+`test/fuzz/corpus/`). Fuzz tests for the readers and rewriters of M1 and M2: limine.conf block replacement, the
+snapshot command line, records, the config file, arguments, os-release, info.xml, mountinfo and local time.
+Acceptance: `just fuzz run 1M` finds no crash. From M3 on, new pure code comes with its fuzz test.
 
 **M3: recovery.** `restore-kernels`, the `rootflags` warning (section 7), and the rollback procedure in the
 README, tested end to end in the test VM with a scratch snapshot.

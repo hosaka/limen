@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 
 failed=0
 
-for t in test/vm/tests/*_test.sh; do
+for t in test/vm/tests/*_test.sh test/fuzz/tests/*_test.sh; do
   header "$t"
   bash "$t" || failed=1
 done

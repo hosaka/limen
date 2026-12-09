@@ -89,11 +89,11 @@ const FooterParser = struct {
     fn name(p: *FooterParser) bool {
         const start = p.pos;
         if (p.eat('<')) {
+            const first = p.pos;
             while (p.peek()) |c| : (p.pos += 1) {
-                if (c == '>') break;
-            } else return false;
-            p.pos += 1;
-            return p.pos - start > 2;
+                if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '-') break;
+            }
+            return p.pos - first >= 3 and p.eat('>');
         }
         while (p.peek()) |c| : (p.pos += 1) {
             if (!std.ascii.isAlphabetic(c)) break;
@@ -278,6 +278,18 @@ test "footer rules" {
     try testing.expectEqual(@as(?i64, 7200), footerOffset(zero_based, at("2028-02-28 23:00:00")));
     try testing.expectEqual(@as(?i64, null), footerOffset("garbage", at("2026-07-01 00:00:00")));
     try testing.expectEqual(@as(?i64, null), footerOffset("CET-1CEST,M3.5", at("2026-07-01 00:00:00")));
+}
+
+test "footer zone names" {
+    const t = 1782864000;
+    try testing.expectEqual(@as(?i64, 12600), footerOffset("<+0330>-3:30", t));
+    try testing.expectEqual(@as(?i64, -10800), footerOffset("<-03>3", t));
+    try testing.expectEqual(@as(?i64, 10800), footerOffset("<+03>-3", t));
+    try testing.expectEqual(@as(?i64, null), footerOffset("<ab>1", t));
+    try testing.expectEqual(@as(?i64, null), footerOffset("<a b>1", t));
+    try testing.expectEqual(@as(?i64, null), footerOffset("<+03-3", t));
+    try testing.expectEqual(@as(?i64, null), footerOffset("<>1", t));
+    try testing.expectEqual(@as(?i64, null), footerOffset("AB1", t));
 }
 
 test "before the first transition, time type 0 applies" {

@@ -569,6 +569,21 @@ test "an info.xml that is a directory or too large is ignored with a warning" {
     );
 }
 
+test "an info.xml that cannot be read for another reason fails the read" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, ".snapshots/7");
+    try tmp.dir.symLink(testing.io, "info.xml", ".snapshots/7/info.xml", .{});
+    const target: Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = null };
+    var warn: Io.Writer.Allocating = .init(arena);
+    var failure: ReadFailure = undefined;
+    try testing.expectError(error.SymLinkLoop, readSnapshots(testing.io, arena, target, .{}, false, &warn.writer, &.{}, &failure));
+    try testing.expectEqualStrings("/.snapshots/7/info.xml", failure.path);
+}
+
 test "a warning that cannot be written does not fail the read" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

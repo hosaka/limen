@@ -1,6 +1,7 @@
 const std = @import("std");
 const build_options = @import("build_options");
 const cmdline = @import("cmdline.zig");
+const fuzz_support = @import("fuzz_support.zig");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
@@ -255,4 +256,74 @@ test "dist/limen.conf with every key line uncommented parses to the defaults" {
     while (counts.next()) |entry| try testing.expectEqual(@as(usize, 1), entry.value.*);
 
     try testing.expectEqualDeep(Config{}, (try parse(arena, uncommented.items)).ok);
+}
+
+test "fuzz: the config file is accepted valid or rejected at a setting" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzConfig, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var text_buf: [4096]u8 = undefined;
+    const text = fuzz_support.lines(smith, &text_buf, &.{
+        "esp = /boot",
+        "limine_conf = limine.conf",
+        "title = Example Linux",
+        "cmdline_macro = CMDLINE",
+        "update_efi = no",
+        "snapshots = off",
+        "snapshots_dir = /.snapshots",
+        "snapper_subvolume = /",
+        "skip_types = pre, post",
+        "max_entries = 12",
+        "reserve = auto",
+        "reserve = 64",
+        "snapshot_cmdline_append = quiet",
+        "esp = boot",
+        "esp = ///",
+        "title = /x",
+        "cmdline_macro = a-b",
+        "cmdline_macro =",
+        "update_efi = maybe",
+        "max_entries = 4294967296",
+        "reserve = -1",
+        "skip_types = pre,,x",
+        "snapshot_cmdline_append = quiet \"rootflags=x\"",
+        "key",
+        "= value",
+        "unknown = 1",
+        "# comment",
+        "\"\"",
+    });
+
+    switch (try parse(arena, text)) {
+        .invalid => |invalid| {
+            const line_count = std.mem.count(u8, text, "\n") + 1;
+            try testing.expect(invalid.line >= 1 and invalid.line <= line_count);
+            var it = std.mem.splitScalar(u8, text, '\n');
+            var rejected: []const u8 = "";
+            for (0..invalid.line) |_| rejected = it.next().?;
+            const trimmed = std.mem.trim(u8, rejected, " \t\r");
+            try testing.expect(trimmed.len > 0 and trimmed[0] != '#');
+            try testing.expect(invalid.message.len > 0);
+        },
+        .ok => |config| {
+            for ([_][]const u8{ config.esp, config.snapshots_dir, config.snapper_subvolume }) |path| {
+                try testing.expect(std.mem.startsWith(u8, path, "/"));
+            }
+            try testing.expect(std.mem.eql(u8, config.esp, "/") or !std.mem.endsWith(u8, config.esp, "/"));
+            try testing.expect(config.cmdline_macro.len > 0);
+            for (config.cmdline_macro) |c| try testing.expect(std.ascii.isAlphanumeric(c) or c == '_');
+            for ([_]?[]const u8{ config.title, config.limine_conf }) |optional| {
+                const value = optional orelse continue;
+                try testing.expect(value.len > 0 and value[0] != '/');
+            }
+            try testing.expect(!cmdline.hasRootflags(config.snapshot_cmdline_append));
+        },
+    }
 }

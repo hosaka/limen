@@ -1,5 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
+const fuzz_support = @import("fuzz_support.zig");
 
 pub const Command = enum { sync, list, init, capture, eliminate, kernel_hook, snapper_plugin };
 
@@ -266,4 +267,51 @@ test "snapper-plugin passes everything after it through" {
     const expected = [_][]const u8{ "create-snapshot-post", "/", "btrfs", "5", "--root", "x" };
     try testing.expectEqual(expected.len, p.run.options.plugin_args.len);
     for (expected, p.run.options.plugin_args) |want, got| try testing.expectEqualStrings(want, got);
+}
+
+test "fuzz: any arguments give help, the version, a command or a usage error" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzArguments, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const fixed = [_][]const u8{
+        "-h",             "--help",      "-V",             "--version",        "-n",
+        "-v",             "--force",     "-c",             "--config",         "--config=/x",
+        "-r",             "--root=/mnt", "--cmdline",      "--cmdline=root=x", "--cmdline= ",
+        "--cmdline=a\nb", "sync",        "list",           "init",             "capture",
+        "eliminate",      "kernel-hook", "snapper-plugin", "4",                "007",
+        "4294967296",     "-x",          "",
+    };
+    var random_bufs: [8][32]u8 = undefined;
+    var args: [8][]const u8 = undefined;
+    var count: usize = 0;
+    while (count < args.len and !smith.eos()) : (count += 1) {
+        args[count] = if (smith.value(bool))
+            fixed[smith.index(fixed.len)]
+        else
+            random_bufs[count][0..smith.slice(&random_bufs[count])];
+    }
+
+    switch (try parse(arena, args[0..count])) {
+        .help, .version => {},
+        .usage_error => |message| try testing.expect(message.len > 0),
+        .run => |invocation| {
+            const command = invocation.command;
+            const options = invocation.options;
+            try testing.expectEqual(command == .capture or command == .eliminate, options.numbers.len > 0);
+            if (options.cmdline) |value| {
+                try testing.expectEqual(Command.init, command);
+                try testing.expect(std.mem.findAny(u8, value, "\r\n") == null);
+                try testing.expect(std.mem.trim(u8, value, " \t").len > 0);
+            }
+            if (options.force) try testing.expectEqual(Command.capture, command);
+            if (options.plugin_args.len > 0) try testing.expectEqual(Command.snapper_plugin, command);
+        },
+    }
 }

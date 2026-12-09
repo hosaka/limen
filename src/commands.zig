@@ -95,6 +95,11 @@ fn printListReadFailure(ctx: *const Context, err: anyerror, failure: state.ReadF
     ctx.err.print("limen: could not read {s}: {s}\n", .{ failure.path, reason(failure.err) }) catch {};
 }
 
+// Reading the snapshot data can need more than the ESP and limine.conf, which stay readable without root.
+fn listCanSkipSnapshots(err: anyerror, privileged: bool) bool {
+    return !privileged and (err == error.AccessDenied or err == error.PermissionDenied);
+}
+
 pub fn list(ctx: *const Context) Exit {
     const io = ctx.io;
     var read_failure: state.ReadFailure = undefined;
@@ -120,9 +125,20 @@ pub fn list(ctx: *const Context) Exit {
         ctx.err.writeAll("limen: could not read the system state: out of memory\n") catch {};
         return .failure;
     };
-    const listed = readListedSnapshots(ctx, target, env, discovery.kernels, &read_failure) catch |err| {
-        printListReadFailure(ctx, err, read_failure);
-        return .failure;
+    const listed, const unreadable = if (readListedSnapshots(ctx, target, env, discovery.kernels, &read_failure)) |listed|
+        .{ listed, null }
+    else |err| skip: {
+        if (!listCanSkipSnapshots(err, ctx.privileged)) {
+            printListReadFailure(ctx, err, read_failure);
+            return .failure;
+        }
+        const line = std.fmt.allocPrint(ctx.arena, "could not read {s}: {s}, run 'sudo limen list' to see the snapshot entries", .{ read_failure.path, reason(read_failure.err) }) catch {
+            printListReadFailure(ctx, error.OutOfMemory, read_failure);
+            return .failure;
+        };
+        const store_listing = store.listStore(ctx.io, ctx.arena, target.esp) catch null;
+        const sizes: ListedState = if (store_listing) |l| .{ .store_bytes = storeBytes(l.files), .store_files = l.files.len } else .{};
+        break :skip .{ sizes, line };
     };
     list_mod.render(ctx.out, .{
         .booted = if (ctx.root_display.len == 0) env.booted else null,
@@ -135,6 +151,7 @@ pub fn list(ctx: *const Context) Exit {
         .store_bytes = listed.store_bytes,
         .store_files = listed.store_files,
         .snapshots = listed.snapshots,
+        .snapshots_unreadable = unreadable,
         .tz = listed.tz,
     }) catch return .failure;
     return .ok;
@@ -1583,4 +1600,12 @@ test "a deletion that fails before the copies says limine.conf lacks the new ent
     );
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings("interim\n", try tmp.dir.readFile(testing.io, conf_path, &buf));
+}
+
+test "list skips the snapshots only for permission errors without root" {
+    try testing.expect(listCanSkipSnapshots(error.AccessDenied, false));
+    try testing.expect(listCanSkipSnapshots(error.PermissionDenied, false));
+    try testing.expect(!listCanSkipSnapshots(error.AccessDenied, true));
+    try testing.expect(!listCanSkipSnapshots(error.Malformed, false));
+    try testing.expect(!listCanSkipSnapshots(error.OutOfMemory, false));
 }

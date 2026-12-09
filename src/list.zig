@@ -29,6 +29,8 @@ pub const Input = struct {
     store_files: usize,
     /// Null when snapshot support is not active.
     snapshots: ?[]const ListedSnapshot,
+    /// The whole line under the snapshots header when the snapshot data could not be read.
+    snapshots_unreadable: ?[]const u8 = null,
     tz: ?*const std.tz.Tz,
 };
 
@@ -117,7 +119,9 @@ pub fn render(w: *std.Io.Writer, input: Input) std.Io.Writer.Error!void {
     for (input.discovery.skipped) |kernel| {
         try renderKernel(w, kernel.version, width, "skipped (no modules)");
     }
-    if (input.snapshots) |listed| try renderSnapshots(w, listed, input.tz);
+    if (input.snapshots_unreadable) |line| {
+        try w.print("\nsnapshots\n  {s}\n", .{line});
+    } else if (input.snapshots) |listed| try renderSnapshots(w, listed, input.tz);
 }
 
 // A description is free text from info.xml: a control character would break the row.
@@ -331,4 +335,14 @@ test "render without a booted line for a foreign root" {
     var w: std.Io.Writer = .fixed(&buffer);
     try render(&w, input);
     try testing.expect(std.mem.startsWith(u8, w.buffered(), "esp      /boot:"));
+}
+
+test "an unreadable snapshot directory is one line under snapshots" {
+    var input = full_input;
+    input.snapshots = null;
+    input.snapshots_unreadable = "could not read /boot/limen/records: permission denied, run 'sudo limen list' to see the snapshot entries";
+    var buffer: [2048]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buffer);
+    try render(&w, input);
+    try testing.expect(std.mem.endsWith(u8, w.buffered(), "\nsnapshots\n  could not read /boot/limen/records: permission denied, run 'sudo limen list' to see the snapshot entries\n"));
 }

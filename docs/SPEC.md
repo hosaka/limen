@@ -964,6 +964,12 @@ or `no entry` with the reason limen knows (`invalid info.xml`, `skip_types`,
 `store file missing`). A snapshot that was never captured shows a bare `no entry`. Dates are local time, or
 UTC with a `UTC` suffix when `/etc/localtime` cannot be read. `list` takes no lock and needs no root.
 
+Without root, `list` may be unable to read the snapshot data (a snapshot directory or `info.xml` that only root
+can read). It then prints the rest, and the snapshots section is one line, `  could not read <path>: <reason>,
+run 'sudo limen list' to see the snapshot entries`, with the esp line's store size left out when the store cannot
+be listed either. Only a permission error without root is handled this way: as root, or for any other read
+failure, `list` fails naming the file as before.
+
 Example `sync` output:
 
 ```

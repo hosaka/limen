@@ -210,6 +210,8 @@ snapshots
    3  2026-11-02 09:15  single  fresh install          no entry (no modules for any kernel on the ESP)
 ```
 
+Without root, `list` may not be able to read the snapshots. It then still shows the kernels, and the snapshots section reads `could not read /.snapshots: permission denied, run 'sudo limen list' to see the snapshot entries`.
+
 Snapshot 10's entry boots the kernel from before the update, which is no longer in `/boot`. After booting a snapshot entry, the first line reads `booted   snapshot 10 (kernel 6.18.60_1)`. The ESP still belongs to the installed system then, so `sync`, `capture`, `eliminate` and `init` refuse to change it, and the kernel hook and the plugin leave it alone, so that installing a package inside the snapshot does not fail.
 
 Don't install, update or reconfigure kernels while booted into a snapshot. limen's message that the ESP was not changed covers only limen's own writes: the kernel package still writes its files to the ESP, and the initramfs generator rebuilds the initramfs there from the snapshot. If it happened, boot the normal entry, then reinstall or reconfigure the kernel package.

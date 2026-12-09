@@ -79,6 +79,15 @@ log=$(void_last_log_line)
 assert_eq "snapper-plugin: captured $N1 (kernel $V, $pair_bytes new bytes), default $V, 0 older, 0 EFI updated, limine.conf updated, 1 snapshot entry" \
   "$log" "the log line of the first capture"
 
+# Without read access to the snapshot data, list says so and still shows the kernels.
+vm_ok "chmod 750 /.snapshots"
+unreadable=$(vm_ok --as tester "limen list")
+vm_ok "chmod 755 /.snapshots"
+assert_contains "$unreadable" "kernels" "list without read access still shows the kernels"
+assert_eq "snapshots
+  could not read /.snapshots: permission denied, run 'sudo limen list' to see the snapshot entries" \
+  "${unreadable##*$'\n'$'\n'}" "list without read access to the snapshot data"
+
 # snapperd runs the plugin as root for a user's snapshot too.
 N2=$(vm_ok --as tester "snapper -c root create -p -d second")
 check_conf "after the second snapshot" "$N2" second "$N1" test

@@ -38,18 +38,19 @@ fn offsetAt(tz: *const std.tz.Tz, unix: i64) i64 {
 }
 
 const Rule = struct {
-    kind: enum { julian, zero_based, month_week_day },
-    a: i64,
-    b: i64 = 0,
-    c: i64 = 0,
+    day: union(enum) {
+        julian: i64,
+        zero_based: i64,
+        month_week_day: struct { month: i64, week: i64, weekday: i64 },
+    },
     time: i64 = 2 * 3600,
 
     fn localSeconds(rule: Rule, year: i64) i64 {
         const january_first = daysFromCivil(year, 1, 1);
-        const day = switch (rule.kind) {
-            .julian => january_first + rule.a - 1 + @intFromBool(isLeap(year) and rule.a >= 60),
-            .zero_based => january_first + rule.a,
-            .month_week_day => monthWeekDay(year, rule.a, rule.b, rule.c),
+        const day = switch (rule.day) {
+            .julian => |n| january_first + n - 1 + @intFromBool(isLeap(year) and n >= 60),
+            .zero_based => |n| january_first + n,
+            .month_week_day => |d| monthWeekDay(year, d.month, d.week, d.weekday),
         };
         return day * seconds_per_day + rule.time;
     }
@@ -132,13 +133,13 @@ const FooterParser = struct {
             const week = p.number(5) orelse return null;
             if (week < 1 or !p.eat('.')) return null;
             const weekday = p.number(6) orelse return null;
-            result = .{ .kind = .month_week_day, .a = month, .b = week, .c = weekday };
+            result = .{ .day = .{ .month_week_day = .{ .month = month, .week = week, .weekday = weekday } } };
         } else if (p.eat('J')) {
             const day = p.number(365) orelse return null;
             if (day < 1) return null;
-            result = .{ .kind = .julian, .a = day };
+            result = .{ .day = .{ .julian = day } };
         } else {
-            result = .{ .kind = .zero_based, .a = p.number(365) orelse return null };
+            result = .{ .day = .{ .zero_based = p.number(365) orelse return null } };
         }
         if (p.eat('/')) result.time = p.clock(167) orelse return null;
         return result;

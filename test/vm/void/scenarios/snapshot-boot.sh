@@ -2,18 +2,11 @@
 set -euo pipefail
 
 V=$(void_kernel_version linux6.18)
-conf=/boot/EFI/limine/limine.conf
 
 # Every file on the ESP with its digest, except the initramfs: reconfiguring the kernel package rebuilds it, in a
 # snapshot boot too, and that is dracut's doing, not limen's.
 esp_digests() {
   vm_ok "find /boot -type f -exec b2sum {} + | awk '\$2 != \"/boot/initramfs-$V.img\"' | LC_ALL=C sort -k 2"
-}
-
-# The end of the guest's console as text: the firmware and Limine draw their screens with escape sequences and
-# padding, which bury their messages, such as Limine's panic on a hash mismatch.
-console_tail() {
-  sed 's/\x1b\[[0-9;?=]*[A-Za-z]//g' "$RUN_DIR/serial.log" | LC_ALL=C tr -cd '[:print:]\n' | tr -s ' ' | tail -c 1000
 }
 
 # mount_field <mountinfo> <mount point> <field>: the field of the topmost mount at the mount point, counted from the
@@ -28,8 +21,7 @@ N=$(vm_ok "snapper -c root create -p -d test")
 entry=$(void_snapshot_entry "$N")
 [ -n "$entry" ] || fail "snapshot $N has no entry"
 title=${entry%%$'\n'*}
-# Limine names a sub-entry by the titles of its directory and itself, and global options precede every entry.
-vm_ok "sed -i '1i default_entry: Void Linux snapshots/${title#//}' $conf"
+void_set_default_entry "$title"
 esp_before=$(esp_digests)
 
 vm_reboot || fail "the entry of snapshot $N did not boot, the console ends with:"$'\n'"$(console_tail)"

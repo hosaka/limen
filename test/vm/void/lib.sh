@@ -127,3 +127,18 @@ void_fill_block() {
   before=${text%%$'\n# BEGIN limen kernels\n'*}$'\n'
   printf '%s%s%s' "${before#$'\n'}" "$(void_expected_block "$@")" "${text#*$'\n# END limen kernels'}"
 }
+
+# The end of the guest's console as text: the firmware and Limine draw their screens with escape sequences and
+# padding, which bury their messages, such as Limine's panic on a hash mismatch.
+console_tail() {
+  sed 's/\x1b\[[0-9;?=]*[A-Za-z]//g' "$RUN_DIR/serial.log" | LC_ALL=C tr -cd '[:print:]\n' | tr -s ' ' | tail -c 1000
+}
+
+# void_set_default_entry <title>: makes the snapshot entry with this title the one Limine boots. Limine names a
+# sub-entry by the titles of its directory and itself, and global options precede every entry.
+void_set_default_entry() {
+  local name=${1#//}
+  [[ $name != */* ]] || fail "the title '$1' contains a slash, which Limine's entry path cannot name" || return
+  vm_ok "{ printf 'default_entry: Void Linux snapshots/%s\\n' $(printf %q "$name") && cat /boot/EFI/limine/limine.conf; } >/root/limine.conf.new &&
+    cat /root/limine.conf.new >/boot/EFI/limine/limine.conf"
+}

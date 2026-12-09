@@ -80,9 +80,10 @@ assert_eq "snapper-plugin: captured $N1 (kernel $V, $pair_bytes new bytes), defa
   "$log" "the log line of the first capture"
 
 # Without read access to the snapshot data, list says so and still shows the kernels.
+snapshots_mode=$(vm_ok "stat -c %a /.snapshots")
 vm_ok "chmod 750 /.snapshots"
 unreadable=$(vm_ok --as tester "limen list")
-vm_ok "chmod 755 /.snapshots"
+vm_ok "chmod $snapshots_mode /.snapshots"
 assert_contains "$unreadable" "kernels" "list without read access still shows the kernels"
 assert_eq "snapshots
   could not read /.snapshots: permission denied, re-run as root to see the snapshot entries" \

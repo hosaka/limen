@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+
+void_install_snapshot_support
+N=$(vm_ok "snapper -c root create -p -d test")
+entry=$(void_snapshot_entry "$N")
+[ -n "$entry" ] || fail "snapshot $N has no entry"
+title=${entry%%$'\n'*}
+
+store_path=$(grep -m 1 '^ *path: boot():/limen/store/' <<<"$entry") || fail "the entry of snapshot $N names no store kernel"
+store_vmlinuz=/boot/${store_path#*boot():/}
+store_vmlinuz=${store_vmlinuz%%#*}
+panic="PANIC: Blake2b hash for URI \`boot():/limen/store/${store_vmlinuz##*/}\` does not match!"
+vm_ok "printf '\\377' | dd of=$store_vmlinuz bs=1 seek=4096 count=1 conv=notrunc status=none &&
+  sync"
+void_set_default_entry "$title"
+
+# The guest stays in Limine's panic, so the scenario reads the console instead of waiting for ssh; the harness kills
+# QEMU when the guest does not power off.
+vm_probe reboot >/dev/null 2>&1 || true
+deadline=$((SECONDS + 120))
+until grep -qF "$panic" <<<"$(console_tail)"; do
+  [ "$SECONDS" -lt "$deadline" ] || fail "Limine did not panic on the hash mismatch within 120 s, the console ends with:"$'\n'"$(console_tail)"
+  sleep 2
+done

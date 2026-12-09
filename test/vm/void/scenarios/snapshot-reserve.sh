@@ -69,7 +69,9 @@ initramfs_size=$(file_size "/boot/initramfs-$V.img")
 # The first capture stores both files; the second, after the initramfs changed, only the new initramfs. With half an
 # initramfs to spare after the first capture, the second fits only once the first's initramfs is gone.
 free=$(disk_space avail)
-set_reserve $(((free - vmlinuz_size - initramfs_size - initramfs_size / 2) / mib))
+reserve_mib=$(((free - vmlinuz_size - initramfs_size - initramfs_size / 2) / mib))
+[ "$reserve_mib" -ge 1 ] || fail "/boot has $free bytes free, too little for a reserve with the files of $vmlinuz_size and $initramfs_size bytes"
+set_reserve "$reserve_mib"
 
 watch_free_space
 N1=$(vm_ok "snapper -c root create -p -d first")

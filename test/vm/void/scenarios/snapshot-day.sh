@@ -70,9 +70,9 @@ manual=$(vm_ok "snapper -c root create -p -d 'before the day'")
 hour
 pair1=$(update "xbps-install -y -i -R ${void_local_repo:?} linux6.12" "xbps-install linux6.12")
 hour
-pair2=$(update "echo 2 >/etc/limen-day" "xbps-install -Su")
+pair2=$(update "echo 2 >/etc/limen-day" "limen-day 2")
 hour
-pair3=$(update "echo 3 >/etc/limen-day" "xbps-install -Su")
+pair3=$(update "echo 3 >/etc/limen-day" "limen-day 3")
 hour
 # A cleanup through D-Bus right after a create was once seen to delete nothing, so it runs until it has deleted all it
 # should.

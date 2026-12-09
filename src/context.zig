@@ -25,7 +25,6 @@ pub const Context = struct {
     live: ?snapshots.Live = null,
     space_override: ?esp_files.Space = null,
     privileged: bool = true,
-    quiet_invalid: []const u32 = &.{},
 };
 
 pub const Outcome = struct {

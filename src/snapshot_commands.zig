@@ -60,7 +60,7 @@ const PluginJob = struct {
     num: u32,
 
     pub fn run(self: PluginJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
-        var ready = switch (prepare(ctx, .plugin, target, conf, env, self.action == .create or ctx.verbose, outcome)) {
+        var ready = switch (prepare(ctx, .plugin, target, conf, env, self.action == .create or ctx.verbose, &.{}, outcome)) {
             .ready => |ready| ready,
             .exit => |exit| return exit,
         };
@@ -116,7 +116,7 @@ const no_block = "{s} has no snapshots block: add the lines '" ++ limine_conf.sn
     limine_conf.snapshots_end ++ "', nothing was changed";
 
 /// Refuses what no snapshot command can do, then reads what they plan from.
-fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Conf, env: snapshots.Environment, with_modules: bool, outcome: *Outcome) Prepared {
+fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Conf, env: snapshots.Environment, with_modules: bool, quiet_invalid: []const u32, outcome: *Outcome) Prepared {
     switch (env.support) {
         .active => {},
         .off => return .{ .exit = outcome.refuse(ctx, mode, "snapshot support is not active (snapshots = off), nothing was changed", .{}) },
@@ -136,7 +136,7 @@ fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Co
         .ok => {},
         .problem => |problem| return .{ .exit = report.failProblem(ctx, target, conf, mode, input, .{ .conf = problem }, outcome) },
     }
-    const snapshot_read = commands.readSnapshotInput(ctx, target, input, env, with_modules, &read_failure) catch |err|
+    const snapshot_read = commands.readSnapshotInput(ctx, target, input, env, with_modules, quiet_invalid, &read_failure) catch |err|
         return .{ .exit = report.failRead(ctx, outcome, err, read_failure) };
     input.temporary_files = snapshot_read.temporary_files;
     // With a normal boot, support active and limine.conf valid, only a missing pair leaves the block unplanned.
@@ -256,12 +256,9 @@ const CaptureJob = struct {
     /// so that the menu never keeps an entry that boots the new snapshot with the old one's kernel.
     stale_record: ?u32 = null,
 
-    pub fn run(self: CaptureJob, base: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+    pub fn run(self: CaptureJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
         // The refusal for a captured snapshot's invalid info.xml says it already, so the read stays quiet about it.
-        var quiet = base.*;
-        quiet.quiet_invalid = self.numbers;
-        const ctx = &quiet;
-        var ready = switch (prepare(ctx, self.mode, target, conf, env, true, outcome)) {
+        var ready = switch (prepare(ctx, self.mode, target, conf, env, true, self.numbers, outcome)) {
             .ready => |ready| ready,
             .exit => |exit| return exit,
         };
@@ -446,7 +443,7 @@ const EliminateJob = struct {
     numbers: []const u32,
 
     pub fn run(self: EliminateJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
-        var ready = switch (prepare(ctx, .interactive, target, conf, env, ctx.verbose, outcome)) {
+        var ready = switch (prepare(ctx, .interactive, target, conf, env, ctx.verbose, &.{}, outcome)) {
             .ready => |ready| ready,
             .exit => |exit| return exit,
         };

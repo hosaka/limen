@@ -133,6 +133,7 @@ pub fn readSnapshotInput(
     input: plan_mod.SyncInput,
     env: snapshots.Environment,
     with_modules: bool,
+    quiet_invalid: []const u32,
     failure: *state.ReadFailure,
 ) !SnapshotRead {
     if (env.booted != .normal) return .{};
@@ -147,7 +148,7 @@ pub fn readSnapshotInput(
     };
     if (parsed.snapshots == null) return .{};
 
-    const read = try state.readSnapshotState(ctx.io, ctx.arena, target, ctx.config, with_modules, ctx.err, ctx.quiet_invalid, failure);
+    const read = try state.readSnapshotState(ctx.io, ctx.arena, target, ctx.config, with_modules, ctx.err, quiet_invalid, failure);
     const space = ctx.space_override orelse esp_files.space(target.esp) catch |err| {
         failure.* = .{ .path = target.esp_display, .err = err };
         return err;
@@ -192,7 +193,7 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
     };
     input.booted = env.booted;
     var preface: report.Preface = .{};
-    const snapshot_read = readSnapshotInput(ctx, target, input, env, ctx.verbose, &read_failure) catch |err| fallback: {
+    const snapshot_read = readSnapshotInput(ctx, target, input, env, ctx.verbose, &.{}, &read_failure) catch |err| fallback: {
         // The hook runs inside a package transaction: a kernel change must still reach the menu, so only the
         // snapshots block is given up and left as it is.
         if (mode != .hook or err == error.OutOfMemory) return report.failRead(ctx, outcome, err, read_failure);

@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const fuzz_support = @import("fuzz_support.zig");
 
 const rootflags_name = "rootflags";
 const rootflags_prefix = rootflags_name ++ "=";
@@ -263,4 +264,215 @@ test "subvolume paths a rootflags value can carry" {
 test "a rootflags parameter is found in any form" {
     for ([_][]const u8{ "quiet rootflags=x", "\"rootflags=x\"", "rootflags", "a \"rootflags\"" }) |t| try testing.expect(hasRootflags(t));
     for ([_][]const u8{ "quiet", "myrootflags=x", "rootflagsx=1", "\"quiet\"" }) |t| try testing.expect(!hasRootflags(t));
+}
+
+const Param = struct { name: []const u8, value: ?[]const u8 };
+
+// dracut-getarg's reading, kept apart from Tokens on purpose: the fuzz test checks limen against it.
+fn dracutParams(arena: Allocator, text: []const u8) Allocator.Error![]const Param {
+    var params: std.ArrayList(Param) = .empty;
+    var pos: usize = 0;
+    while (true) {
+        while (pos < text.len and std.ascii.isWhitespace(text[pos])) pos += 1;
+        if (pos == text.len) break;
+        const quoted = text[pos] == '"';
+        if (quoted) pos += 1;
+        const start = pos;
+        var in_quote = quoted;
+        var equals: ?usize = null;
+        while (pos < text.len and (in_quote or !std.ascii.isWhitespace(text[pos]))) : (pos += 1) {
+            if (equals == null and pos > start and text[pos] == '=') equals = pos;
+            if (text[pos] == '"') in_quote = !in_quote;
+        }
+        var end = pos;
+        var param: Param = .{ .name = text[start..end], .value = null };
+        if (equals) |eq| {
+            var value_start = eq + 1;
+            var stripped = false;
+            if (value_start < end and text[value_start] == '"') {
+                value_start += 1;
+                if (end > value_start and text[end - 1] == '"') end -= 1;
+                stripped = true;
+            }
+            if (quoted and !stripped and end > value_start and text[end - 1] == '"') end -= 1;
+            param = .{ .name = text[start..eq], .value = text[value_start..@max(end, value_start)] };
+        } else if (quoted and end > start and text[end - 1] == '"') {
+            param.name = text[start .. end - 1];
+        }
+        try params.append(arena, param);
+    }
+    return params.items;
+}
+
+fn dracutRootflags(params: []const Param) ?[]const u8 {
+    var found: ?[]const u8 = null;
+    for (params) |param| {
+        if (std.mem.eql(u8, param.name, rootflags_name)) found = param.value orelse "";
+    }
+    return found;
+}
+
+test "dracut's reading of a command line" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "rootflags=a rootflags=b", "b" },
+        .{ "rootflags=a rootflags", "" },
+        .{ "rootflags=\"a b\"c x", "a b\"c" },
+        .{ "\"rootflags=a\"b x", "a\"b" },
+        .{ "rootflags=a\"b c\" x", "a\"b c\"" },
+        .{ "rootflags=\"a", "a" },
+        .{ "x \"rootflags=q\" rootflags=z", "z" },
+        .{ "rw -- rootflags=subvol=/after", "subvol=/after" },
+    };
+    for (cases) |case| {
+        const cmdline, const value = case;
+        try testing.expectEqualStrings(value, dracutRootflags(try dracutParams(arena, cmdline)).?);
+    }
+    try testing.expectEqual(@as(?[]const u8, null), dracutRootflags(try dracutParams(arena, "=rootflags=a")));
+}
+
+test "fuzz: a snapshot command line mounts the snapshot and keeps the rest" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzSnapshotCmdline, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzSnapshotCmdline(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var base_buf: [1024]u8 = undefined;
+    const base = try drawCmdline(smith, &base_buf);
+    var append_buf: [1024]u8 = undefined;
+    const append = try drawCmdline(smith, &append_buf);
+    // The config rejects an append that sets rootflags.
+    if (hasRootflags(append)) return;
+
+    var subvol_buf: [32]u8 = undefined;
+    var subvol_writer: std.Io.Writer = .fixed(&subvol_buf);
+    const slash = if (smith.value(bool)) "/" else "";
+    try subvol_writer.print("{s}@snapshots/{d}/snapshot", .{ slash, smith.valueRangeAtMost(u32, 0, 99999) });
+    var subvol: []const u8 = subvol_writer.buffered();
+    // An unfit path ends the run, so it is drawn less often.
+    if (smith.boolWeighted(3, 1)) {
+        const unfit = " ,\"\t\n\x01";
+        const at = smith.index(subvol.len + 1);
+        subvol = try std.mem.concat(arena, u8, &.{ subvol[0..at], &.{unfit[smith.index(unfit.len)]}, subvol[at..] });
+    }
+    if (!fitsRootflags(subvol)) return;
+
+    const overlay_tokens = [_][]const u8{ "rd.overlay=1", "rd.live.overlay.overlayfs=1" };
+    var overlay_buf: [2][]const u8 = undefined;
+    const overlay = overlay_buf[0..smith.valueRangeAtMost(u8, 0, 2)];
+    for (overlay) |*token| token.* = overlay_tokens[smith.index(overlay_tokens.len)];
+
+    const result = try snapshotCmdline(arena, base, subvol, overlay, append);
+    const base_params = try dracutParams(arena, base);
+    const result_params = try dracutParams(arena, result);
+    const result_flags = dracutRootflags(result_params) orelse "";
+
+    const subvol_option = try std.mem.concat(arena, u8, &.{ subvol_prefix, subvol });
+    var subvol_options: usize = 0;
+    var result_options = std.mem.splitScalar(u8, result_flags, ',');
+    while (result_options.next()) |option| {
+        if (!isSubvolOption(option)) continue;
+        subvol_options += 1;
+        try testing.expectEqualStrings(subvol_option, option);
+    }
+    try testing.expectEqual(1, subvol_options);
+
+    var next: usize = 0;
+    for (base_params) |param| {
+        if (std.mem.eql(u8, param.name, rootflags_name)) continue;
+        while (next < result_params.len and !paramEql(result_params[next], param)) next += 1;
+        try testing.expect(next < result_params.len);
+        next += 1;
+    }
+
+    var base_subvol: ?[]const u8 = null;
+    var base_options = std.mem.splitScalar(u8, dracutRootflags(base_params) orelse "", ',');
+    var kept_options = std.mem.splitScalar(u8, result_flags, ',');
+    while (base_options.next()) |option| {
+        if (std.mem.startsWith(u8, option, subvol_prefix)) base_subvol = option[subvol_prefix.len..];
+        if (option.len == 0 or isSubvolOption(option)) continue;
+        const kept = while (kept_options.next()) |present| {
+            if (std.mem.eql(u8, present, option)) break true;
+        } else false;
+        try testing.expect(kept);
+    }
+
+    for (overlay) |token| try expectParamsIn(result_params, try dracutParams(arena, token));
+    try expectParamsIn(result_params, try dracutParams(arena, append));
+
+    try testing.expectEqualDeep(@as(?[]const u8, subvol), rootflagsSubvol(result));
+    try testing.expectEqualDeep(base_subvol, rootflagsSubvol(base));
+}
+
+fn isSubvolOption(option: []const u8) bool {
+    return std.mem.startsWith(u8, option, subvol_prefix) or std.mem.startsWith(u8, option, subvolid_prefix);
+}
+
+fn paramEql(a: Param, b: Param) bool {
+    if (!std.mem.eql(u8, a.name, b.name)) return false;
+    const a_value = a.value orelse return b.value == null;
+    const b_value = b.value orelse return false;
+    return std.mem.eql(u8, a_value, b_value);
+}
+
+fn expectParamsIn(params: []const Param, wanted: []const Param) !void {
+    for (wanted) |param| {
+        const found = for (params) |present| {
+            if (paramEql(present, param)) break true;
+        } else false;
+        try testing.expect(found);
+    }
+}
+
+fn drawCmdline(smith: *testing.Smith, buf: []u8) std.Io.Writer.Error![]const u8 {
+    var writer: std.Io.Writer = .fixed(buf);
+    for (0..smith.valueRangeAtMost(u8, 0, 12)) |i| {
+        if (i > 0) try writer.splatByteAll(' ', smith.valueRangeAtMost(u8, 1, 3));
+        try drawToken(smith, &writer);
+    }
+    return writer.buffered();
+}
+
+fn drawToken(smith: *testing.Smith, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    const Form = enum { bare, param, quoted_value, quoted_param };
+    const form = smith.value(Form);
+    if (form == .bare) {
+        const words = [_][]const u8{ "ro", "rw", "quiet", "single", "--", "rootflags", "\"rootflags\"" };
+        return writer.writeAll(words[smith.index(words.len)]);
+    }
+    const names = [_][]const u8{ "root", "rootflags", "loglevel", "init", "rd.overlay" };
+    var name_buf: [8]u8 = undefined;
+    const name = if (smith.value(bool))
+        names[smith.index(names.len)]
+    else
+        drawChars(smith, &name_buf, 1, "abcdefghijklmnopqrstuvwxyz.");
+    if (form == .quoted_param) try writer.writeByte('"');
+    try writer.writeAll(name);
+    try writer.writeByte('=');
+    if (form == .quoted_value) try writer.writeByte('"');
+    if (std.mem.eql(u8, name, rootflags_name)) {
+        const options = [_][]const u8{ "subvol=@", "subvol=/@", "subvolid=256", "compress=zstd:3", "noatime", "" };
+        for (0..smith.valueRangeAtMost(u8, 0, 4)) |i| {
+            if (i > 0) try writer.writeByte(',');
+            try writer.writeAll(options[smith.index(options.len)]);
+        }
+    } else {
+        const value_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789=,./_-";
+        var value_buf: [12]u8 = undefined;
+        try writer.writeAll(drawChars(smith, &value_buf, 0, if (form == .param) value_chars else value_chars ++ " "));
+    }
+    if (form != .param) try writer.writeByte('"');
+}
+
+fn drawChars(smith: *testing.Smith, buf: []u8, min_len: u8, alphabet: []const u8) []const u8 {
+    const len = smith.valueRangeAtMost(u8, min_len, @intCast(buf.len));
+    for (buf[0..len]) |*c| c.* = alphabet[smith.index(alphabet.len)];
+    return buf[0..len];
 }

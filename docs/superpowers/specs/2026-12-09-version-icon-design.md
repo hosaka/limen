@@ -41,12 +41,16 @@ for a shimmer when the icon is drawn.
     and `limen-logo.svg` (kept for the future);
   - removed: `limen-icon-32.svg`, `limen-logo-16.svg`, `limen-logo-32.svg` and both 256 px PNGs. Nothing uses them,
     and the user agreed to remove the unused variants.
-- **README:** replace `# Limen` with `<div align="center">`, `<h1>Limen</h1>` and the icon `<img>`, 140 px wide,
-  like gez. The badge line stays below the block.
+- **README:** replace `# Limen` with `<div align="center">`, `<h1>Limen</h1>` and the icon `<img>`, like gez. The badge
+  line stays below the block. The image is 150 px wide, exactly 3 screen pixels per icon pixel: at gez's 140 the
+  pixel rows and columns render unevenly (the user chose 150 after the final review).
 - **When the icon shows:**
   - stdout and stderr are both terminals;
   - `NO_COLOR` is unset or empty (no-color.org);
-  - `TERM` is set and not `dumb`.
+  - `TERM` is set and not `dumb`;
+  - stderr's terminal is at least 16 columns wide and 9 rows tall: the icon is 16×8 plus an empty line, and in a
+    smaller terminal each redraw lands in the wrong place. A size that cannot be read counts as too small. (Added
+    after the final review, with the user's agreement.)
 - **Colors:** 24-bit when `COLORTERM` is `truecolor` or `24bit`; otherwise the nearest xterm-256 cube colors.
 - **Palette** (from the SVG):
   - outline `#000000`;
@@ -57,8 +61,9 @@ for a shimmer when the icon is drawn.
 - **Shimmer:**
   - a diagonal band moves along `x + y`;
   - only green pixels brighten, toward `#f7fee7` (lime-50, from the logo's palette);
-  - the band starts at -3 and moves 1.5 per frame while below 35: 26 frames, 40 ms apart, about 1 s, as in the
-    approved preview;
+  - the band starts at 6 and moves 1.5 per frame while below 22.5: 11 frames, 40 ms apart, about 0.45 s. The band
+    reaches the green pixels (x + y from 8 to 20) only between 5.5 and 22.5. So this is the approved preview's
+    sweep without its still frames, which the user chose to trim after the final review;
   - it plays once, then the still icon stays;
   - no sparkles.
 - **Output order:**

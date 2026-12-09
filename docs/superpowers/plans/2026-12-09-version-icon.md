@@ -22,15 +22,16 @@
 - **Show the icon only when all hold:**
   - stdout and stderr are both terminals;
   - `NO_COLOR` is unset or empty;
-  - `TERM` is set and not `dumb`.
+  - `TERM` is set and not `dumb`;
+  - stderr's terminal is at least 16×9; a size that cannot be read counts as too small (added after the final review).
 - **Without the icon:** the output is exactly `limen <version>\n` on stdout and nothing on stderr.
 - **Color depth:** 24-bit when `COLORTERM` is `truecolor` or `24bit`; otherwise xterm-256. Map each channel `v` to `0` if `v < 48`, `1` if `v < 115`, else `(v - 35) / 40`; the index is `16 + 36*r + 6*g + b`.
 - **Shimmer:**
   - green pixels only (`a`, `b`, `c`), with `d = |x + y - band|`;
   - when `d < 2.5`, `t = max(0, 0.85 - 0.35*d)`, and each channel becomes `round(base + (shine - base) * t)`;
-  - bands start at -3 and step by 1.5 while below 35 (26 frames), 40 ms apart;
+  - bands start at 6 and step by 1.5 while below 22.5 (11 frames), 40 ms apart (changed from -3/35/26 after the final review);
   - no sparkles.
-- **Output order:** the still icon, the 26 frames each preceded by `\x1b[8A`, then `\x1b[8A` and the still icon again, then `\n` (an empty line), all on stderr; then `limen <version>` on stdout.
+- **Output order:** the still icon, the 11 frames each preceded by `\x1b[8A`, then `\x1b[8A` and the still icon again, then `\n` (an empty line), all on stderr; then `limen <version>` on stdout.
 - **Conventions:**
   - no distribution names in `src/`; Conventional Commits; minimal comments (AGENTS.md); `just lint` clean; never `--no-verify`;
   - one release note (Task 2): `changie new --kind Added --body "limen --version shows limen's icon, with a shimmer, when run in a terminal"`.

@@ -74,7 +74,7 @@ limen [options] <command>
 | `--force`             | Capture a snapshot again that already has an entry; only for `capture`. |
 | `-v`, `--verbose`     | Explain decisions.                                                      |
 | `-h`, `--help`        | Show the help.                                                          |
-| `-V`, `--version`     | Show the version.                                                       |
+| `-V`, `--version`     | Show the version (with limen's icon when run in a terminal).            |
 
 Every mutating run is appended to `/var/log/limen.log`.
 

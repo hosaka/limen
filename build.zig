@@ -16,6 +16,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     mod.addOptions("build_options", options);
+    mod.addAnonymousImport("limen_icon_16_svg", .{ .root_source_file = b.path("assets/limen-icon-16.svg") });
 
     const exe = b.addExecutable(.{ .name = "limen", .root_module = mod });
     b.installArtifact(exe);

@@ -937,6 +937,10 @@ Options:
   -V, --version
 ```
 
+`--version` also draws limen's icon with a short shimmer on stderr, ahead of the version line on stdout, when stdout
+and stderr are both terminals, `NO_COLOR` is unset or empty and `TERM` is set and not `dumb`. In every other case the
+output is exactly `limen <version>` on stdout and nothing on stderr.
+
 Exit codes: 0 success or nothing to do (`capture` of snapshots that all have an entry already); 1 error (the
 message says what was and wasn't changed); 2 usage or configuration error. `kernel-hook` and `snapper-plugin`
 map "does not apply" cases to 0 as described in section 9.

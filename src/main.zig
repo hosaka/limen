@@ -11,6 +11,7 @@ const config = @import("config.zig");
 const init_mod = @import("init.zig");
 const snapshots = @import("snapshots.zig");
 const state = @import("state.zig");
+const icon = @import("icon.zig");
 const reason = @import("reason.zig").reason;
 
 const config_limit = 64 * 1024;
@@ -33,6 +34,7 @@ pub fn main(init: std.process.Init) !void {
             break :blk 0;
         },
         .version => blk: {
+            showIcon(init, io, stderr);
             try stdout.print("limen {s}\n", .{build_options.version});
             break :blk 0;
         },
@@ -123,6 +125,14 @@ fn readRunningCmdline(io: std.Io, arena: std.mem.Allocator) ?[]const u8 {
     return init_mod.kernelCmdline(arena, text) catch null;
 }
 
+fn showIcon(init: std.process.Init, io: std.Io, stderr: *std.Io.Writer) void {
+    const stdout_tty = std.Io.File.stdout().isTty(io) catch return;
+    const stderr_tty = std.Io.File.stderr().isTty(io) catch return;
+    const env = init.environ_map;
+    if (!icon.shouldShow(stdout_tty, stderr_tty, env.get("NO_COLOR"), env.get("TERM"))) return;
+    icon.play(stderr, io, icon.depth(env.get("COLORTERM")), .fromMilliseconds(40)) catch {};
+}
+
 fn readLive(io: std.Io, arena: std.mem.Allocator) ?snapshots.Live {
     const mounts = state.readProcfs(io, arena, "/proc/self/mountinfo", 4 * 1024 * 1024) orelse return null;
     const cmdline = state.readProcfs(io, arena, "/proc/cmdline", 65536) orelse return null;
@@ -135,6 +145,7 @@ test "build options carry the version" {
 
 test {
     _ = @import("cli.zig");
+    _ = @import("icon.zig");
     _ = @import("config.zig");
     _ = @import("reason.zig");
     _ = @import("version.zig");

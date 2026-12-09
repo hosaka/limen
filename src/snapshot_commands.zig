@@ -17,6 +17,7 @@ const record = @import("record.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
 const cli = @import("cli.zig");
+const test_support = @import("test_support.zig");
 const Mode = context.Mode;
 
 pub fn capture(ctx: *const Context, numbers: []const u32, force: bool) Exit {
@@ -226,13 +227,14 @@ const Change = union(enum) {
                     try done.print("limen: captured " ++ what ++ "\n", .{ c.num, c.kernel, c.new_bytes });
                     try log.print("{s}captured {d} (kernel {s}, {d} new bytes)", .{ if (i == 0) "" else ", ", c.num, c.kernel, c.new_bytes });
                 }
+                const store_path = try state.espDisplayPath(arena, target, store.store_dir);
+                const records_path = try state.espDisplayPath(arena, target, store.records_dir);
                 for (plan.store_copies) |copy| {
                     const source = try state.espDisplayPath(arena, target, copy.source);
-                    const store_path = try state.espDisplayPath(arena, target, store.store_dir);
                     try planned.print("limen: would copy {s} to {s}/{s}\n", .{ source, store_path, copy.digest[0..store.name_len] });
                 }
                 for (plan.record_writes) |stored| {
-                    try planned.print("limen: would write {s}/{d}\n", .{ try state.espDisplayPath(arena, target, store.records_dir), stored.num });
+                    try planned.print("limen: would write {s}/{d}\n", .{ records_path, stored.num });
                 }
             },
             .eliminated => |eliminated| {
@@ -434,11 +436,7 @@ fn removeStaleRecord(ctx: *const Context, target: state.Target, conf: state.Conf
     ready.snapshots.eliminated = &numbers;
     const exit = planAndFinish(ctx, .plugin, target, conf, ready, .{ .eliminated = &numbers }, outcome);
     if (exit != .ok) {
-        const message = std.fmt.allocPrint(ctx.arena, "{s}, the old entry of snapshot {d} could not be removed", .{ why, num }) catch "out of memory";
-        ctx.err.print("limen: {s}\n", .{message}) catch {};
-        const cause = if (std.mem.startsWith(u8, outcome.text, "error: ")) outcome.text["error: ".len..] else outcome.text;
-        outcome.text = std.fmt.allocPrint(ctx.arena, "error: {s}: {s}", .{ message, cause }) catch "error: out of memory";
-        return exit;
+        return outcome.failWithCause(ctx, "{s}, the old entry of snapshot {d} could not be removed", .{ why, num });
     }
     const removed = if (ctx.dry_run) "would remove" else "removed";
     return outcome.fail(ctx, "{s}, {s} the old entry of snapshot {d}", .{ why, removed, num });
@@ -460,8 +458,6 @@ const EliminateJob = struct {
         return planAndFinish(ctx, .interactive, target, conf, &ready, .{ .eliminated = numbers }, outcome);
     }
 };
-
-const test_support = @import("test_support.zig");
 
 fn expectRefusal(config: @import("config.zig").Config, expected_err: []const u8) !void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);

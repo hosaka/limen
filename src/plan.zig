@@ -156,7 +156,7 @@ fn withEntryFlags(arena: Allocator, drops: []const snapshots.Drop, block: []cons
 
 fn blockHasEntry(block: []const u8, num: u32) bool {
     var prefix_buffer: [16]u8 = undefined;
-    const prefix = std.fmt.bufPrint(&prefix_buffer, "//{d}  ", .{num}) catch unreachable;
+    const prefix = std.fmt.bufPrint(&prefix_buffer, snapshots.entry_title_start, .{num}) catch unreachable;
     var lines: limine_conf.LineIterator = .{ .text = block };
     while (lines.next()) |line| {
         if (std.mem.startsWith(u8, line.content, prefix)) return true;

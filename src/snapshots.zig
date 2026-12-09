@@ -29,6 +29,9 @@ pub const Environment = struct { support: Support, booted: Booted };
 
 pub const snapshot_leaf = "snapshot";
 
+/// The planner looks for it to tell whether limine.conf still has a snapshot's entry.
+pub const entry_title_start = "//{d}  ";
+
 fn snapshotNumber(subvol: []const u8, prefix: []const u8) ?u32 {
     const rest = std.mem.trimStart(u8, subvol, "/");
     const wanted = std.mem.trimStart(u8, prefix, "/");
@@ -341,7 +344,7 @@ fn renderEntry(arena: Allocator, w: *std.Io.Writer, input: Input, stored: store.
     const command_line = try cmdline.snapshotCmdline(arena, input.macro_value, subvol, input.overlay, input.append);
     const label = try describe(arena, info);
     const r = stored.record;
-    w.print("//{d}  ", .{stored.num}) catch return error.OutOfMemory;
+    w.print(entry_title_start, .{stored.num}) catch return error.OutOfMemory;
     time.formatLocal(w, info.date, input.tz) catch return error.OutOfMemory;
     w.print("  {s}\n    comment: snapper snapshot {d} ({s}), kernel {s}\n    protocol: linux\n", .{
         label, stored.num, @tagName(info.kind), r.kernel,

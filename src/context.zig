@@ -31,11 +31,22 @@ pub const Context = struct {
 pub const Outcome = struct {
     text: []const u8 = "",
 
+    const error_prefix = "error: ";
+
     // The stderr message and the log outcome share this one formatting so they cannot drift.
     pub fn fail(self: *Outcome, ctx: *const Context, comptime fmt: []const u8, args: anytype) Exit {
         const message = std.fmt.allocPrint(ctx.arena, fmt, args) catch "out of memory";
         ctx.err.print("limen: {s}\n", .{message}) catch {};
-        self.text = std.fmt.allocPrint(ctx.arena, "error: {s}", .{message}) catch "error: out of memory";
+        self.text = std.fmt.allocPrint(ctx.arena, error_prefix ++ "{s}", .{message}) catch error_prefix ++ "out of memory";
+        return .failure;
+    }
+
+    /// Fails with `fmt`, keeping the failure already in `text` as its cause so the log names both.
+    pub fn failWithCause(self: *Outcome, ctx: *const Context, comptime fmt: []const u8, args: anytype) Exit {
+        const message = std.fmt.allocPrint(ctx.arena, fmt, args) catch "out of memory";
+        ctx.err.print("limen: {s}\n", .{message}) catch {};
+        const cause = if (std.mem.startsWith(u8, self.text, error_prefix)) self.text[error_prefix.len..] else self.text;
+        self.text = std.fmt.allocPrint(ctx.arena, error_prefix ++ "{s}: {s}", .{ message, cause }) catch error_prefix ++ "out of memory";
         return .failure;
     }
 
@@ -47,3 +58,34 @@ pub const Outcome = struct {
         return .ok;
     }
 };
+
+test "failWithCause logs the earlier failure as the cause" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = std.testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+
+    var outcome: Outcome = .{};
+    _ = outcome.fail(&ctx, "could not write {s}", .{"/boot/limen/records/4"});
+    try std.testing.expectEqual(Exit.failure, outcome.failWithCause(&ctx, "snapshot {d} was not captured", .{4}));
+    try std.testing.expectEqualStrings("limen: could not write /boot/limen/records/4\nlimen: snapshot 4 was not captured\n", err.written());
+    try std.testing.expectEqualStrings("error: snapshot 4 was not captured: could not write /boot/limen/records/4", outcome.text);
+
+    var refused: Outcome = .{ .text = "snapshot support is not active" };
+    _ = refused.failWithCause(&ctx, "x", .{});
+    try std.testing.expectEqualStrings("error: x: snapshot support is not active", refused.text);
+}

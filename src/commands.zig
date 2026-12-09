@@ -205,7 +205,7 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
     input.temporary_files = snapshot_read.temporary_files;
 
     const result = plan_mod.planSync(ctx.arena, input) catch
-        return outcome.fail(ctx, report.plan_out_of_memory, .{});
+        return withLogSuffix(ctx, outcome, preface, outcome.fail(ctx, report.plan_out_of_memory, .{}));
     const plan = switch (result) {
         .ok => |plan| plan,
         .problem => |problem| return withLogSuffix(ctx, outcome, preface, report.failProblem(ctx, target, conf, mode, input, problem, outcome)),

@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const fuzz_support = @import("fuzz_support.zig");
 
 pub const kernels_begin = "# BEGIN limen kernels";
 pub const kernels_end = "# END limen kernels";
@@ -254,6 +255,35 @@ test "the snapshots block is replaced and the rest kept byte for byte" {
     );
 }
 
+fn expectKernelsRewrite(expected: []const u8, text: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const out = try replaceKernelsBlock(arena, text, parse(text, "CMDLINE").ok, "/Example Linux\n");
+    try testing.expectEqualStrings(expected, out);
+}
+
+test "a CRLF limine.conf keeps its CRLF lines outside the block" {
+    try expectKernelsRewrite(
+        "timeout: 3\r\n${CMDLINE}=root=x\r\n# BEGIN limen kernels\n/Example Linux\n# END limen kernels\n//tail\r\n",
+        "timeout: 3\r\n${CMDLINE}=root=x\r\n# BEGIN limen kernels\r\n# END limen kernels\r\n//tail\r\n",
+    );
+}
+
+test "an END line at the end of the file gets its newline" {
+    try expectKernelsRewrite(
+        "${CMDLINE}=root=x\n# BEGIN limen kernels\n/Example Linux\n# END limen kernels\n",
+        "${CMDLINE}=root=x\n# BEGIN limen kernels\n# END limen kernels",
+    );
+}
+
+test "marker lines with trailing spaces are found and rewritten" {
+    try expectKernelsRewrite(
+        "${CMDLINE}=root=x\n# BEGIN limen kernels\n/Example Linux\n# END limen kernels\n",
+        "${CMDLINE}=root=x\n# BEGIN limen kernels  \nold\n# END limen kernels\t\n",
+    );
+}
+
 test "problems" {
     const m = "${CMDLINE}=x\n";
     try expectProblem(.{ .missing_line = kernels_end }, m ++ "# BEGIN limen kernels\n");
@@ -302,4 +332,144 @@ test "sanitizeLine" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     try testing.expectEqualStrings("My Linux", try sanitizeLine(arena_state.allocator(), " My\tLinux\x07\n"));
+}
+
+const Block = enum { kernels, snapshots };
+
+fn spanIn(parsed: Parsed, block: Block) Span {
+    return switch (block) {
+        .kernels => parsed.kernels,
+        .snapshots => parsed.snapshots.?,
+    };
+}
+
+fn parseOk(text: []const u8, macro: []const u8) !Parsed {
+    return switch (parse(text, macro)) {
+        .ok => |p| p,
+        .problem => error.TestUnexpectedResult,
+    };
+}
+
+fn expectReplaced(arena: Allocator, macro: []const u8, text: []const u8, parsed: Parsed, block: Block, entries: []const u8) ![]const u8 {
+    const span = spanIn(parsed, block);
+    const other: Block = if (block == .kernels) .snapshots else .kernels;
+    const begin = if (block == .kernels) kernels_begin else snapshots_begin;
+    const end = if (block == .kernels) kernels_end else snapshots_end;
+
+    const out = switch (block) {
+        .kernels => try replaceKernelsBlock(arena, text, parsed, entries),
+        .snapshots => try replaceSnapshotsBlock(arena, text, parsed, entries),
+    };
+    const block_text = try std.fmt.allocPrint(arena, "{s}\n{s}{s}\n", .{ begin, entries, end });
+    try testing.expectEqualStrings(text[0..span.start], out[0..span.start]);
+    try testing.expectEqualStrings(text[span.end..], out[span.start + block_text.len ..]);
+
+    const again = try parseOk(out, macro);
+    try testing.expectEqualStrings(parsed.macro_value, again.macro_value);
+    const new_span = spanIn(again, block);
+    try testing.expectEqual(span.start, new_span.start);
+    try testing.expectEqualStrings(block_text, out[new_span.start..new_span.end]);
+
+    if (block == .kernels and parsed.snapshots != null or block == .snapshots) {
+        const old = spanIn(parsed, other);
+        const new = spanIn(again, other);
+        try testing.expectEqualStrings(text[old.start..old.end], out[new.start..new.end]);
+    }
+
+    const twice = switch (block) {
+        .kernels => try replaceKernelsBlock(arena, out, again, entries),
+        .snapshots => try replaceSnapshotsBlock(arena, out, again, entries),
+    };
+    try testing.expectEqualStrings(out, twice);
+    return out;
+}
+
+fn expectSpanOnLines(text: []const u8, span: Span) !void {
+    try testing.expect(span.start <= span.end and span.end <= text.len);
+    try testing.expect(span.start == 0 or text[span.start - 1] == '\n');
+    try testing.expect(span.end == text.len or text[span.end - 1] == '\n');
+}
+
+fn hasMarkerLine(entries: []const u8) bool {
+    var it: LineIterator = .{ .text = entries };
+    while (it.next()) |line| {
+        for ([_][]const u8{ kernels_begin, kernels_end, snapshots_begin, snapshots_end }) |marker| {
+            if (isMarkerLine(line, marker)) return true;
+        }
+    }
+    return false;
+}
+
+test "fuzz: rewriting a block leaves the rest of limine.conf alone" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzReplaceBlock, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzReplaceBlock(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const macros = [_][]const u8{ "CMDLINE", "C", "KERNEL_CMDLINE" };
+    const macro = macros[smith.index(macros.len)];
+
+    var text_buf: [4096]u8 = undefined;
+    const text = fuzz_support.lines(smith, &text_buf, &.{
+        kernels_begin,
+        kernels_end,
+        snapshots_begin,
+        snapshots_end,
+        "# begin limen kernels",
+        " # BEGIN limen kernels",
+        "${CMDLINE}=root=UUID=x rw",
+        "${CMDLINE}=",
+        "  ${C}=quiet",
+        "${KERNEL_CMDLINE}=ro",
+        "${OTHER}=x",
+        "timeout: 3",
+        "/Example Linux",
+        "    protocol: linux",
+        "    kernel_path: boot():/vmlinuz-6.1",
+        "//6.1",
+        "# comment",
+        "",
+    });
+
+    const entry_fragments = [_][]const u8{
+        "/Example Linux",
+        "    protocol: linux",
+        "    kernel_path: boot():/vmlinuz-6.1",
+        "    cmdline: ${CMDLINE}",
+        "${CMDLINE}=inner",
+        "//6.1",
+        "# comment",
+        "",
+    };
+    var entries_bufs: [2][1024]u8 = undefined;
+    var drawn: [2][]const u8 = undefined;
+    for (&drawn, &entries_bufs) |*entries, *buf| {
+        const raw = fuzz_support.lines(smith, buf, &entry_fragments);
+        entries.* = if (raw.len == 0 or raw[raw.len - 1] == '\n') raw else try std.mem.concat(arena, u8, &.{ raw, "\n" });
+        if (hasMarkerLine(entries.*)) return;
+    }
+
+    const parsed = switch (parse(text, macro)) {
+        .ok => |p| p,
+        .problem => |problem| {
+            var discarded: std.Io.Writer.Discarding = .init(&.{});
+            try describe(&discarded.writer, problem, macro, "limine.conf");
+            return;
+        },
+    };
+    try expectSpanOnLines(text, parsed.kernels);
+    if (parsed.snapshots) |snapshots| {
+        try expectSpanOnLines(text, snapshots);
+        try testing.expect(parsed.kernels.end <= snapshots.start or snapshots.end <= parsed.kernels.start);
+    }
+
+    const replaced = try expectReplaced(arena, macro, text, parsed, .kernels, drawn[0]);
+    if (parsed.snapshots != null) {
+        _ = try expectReplaced(arena, macro, replaced, try parseOk(replaced, macro), .snapshots, drawn[1]);
+    }
 }

@@ -30,6 +30,35 @@ pub fn corpusIn(arena: std.mem.Allocator, dir_path: []const u8) ![]const []const
     return inputs;
 }
 
+pub fn lines(smith: *testing.Smith, buf: []u8, fragments: []const []const u8) []const u8 {
+    const Trailer = enum { none, space, tab, cr };
+    const Ending = enum { lf, crlf };
+    var len: usize = 0;
+    var last_ending_len: usize = 0;
+    var random: [64]u8 = undefined;
+    while (!smith.eos()) {
+        const body = if (smith.value(bool)) fragments[smith.index(fragments.len)] else random[0..smith.slice(&random)];
+        const trailer = switch (smith.value(Trailer)) {
+            .none => "",
+            .space => " ",
+            .tab => "\t",
+            .cr => "\r",
+        };
+        const ending = switch (smith.value(Ending)) {
+            .lf => "\n",
+            .crlf => "\r\n",
+        };
+        if (len + body.len + trailer.len + ending.len > buf.len) break;
+        for ([_][]const u8{ body, trailer, ending }) |part| {
+            @memcpy(buf[len..][0..part.len], part);
+            len += part.len;
+        }
+        last_ending_len = ending.len;
+    }
+    if (last_ending_len != 0 and smith.value(bool)) len -= last_ending_len;
+    return buf[0..len];
+}
+
 fn nameLessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
 }
@@ -65,4 +94,10 @@ test "a missing corpus directory gives no inputs" {
     const len = try tmp.dir.realPath(testing.io, &buf);
     const missing = try std.fmt.allocPrint(arena_state.allocator(), "{s}/none", .{buf[0..len]});
     try testing.expectEqual(@as(usize, 0), (try corpusIn(arena_state.allocator(), missing)).len);
+}
+
+test "lines of an empty input are empty" {
+    var buf: [16]u8 = undefined;
+    var smith: testing.Smith = .{ .in = "" };
+    try testing.expectEqualStrings("", lines(&smith, &buf, &.{"a"}));
 }

@@ -4,9 +4,11 @@ const Dir = Io.Dir;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const commands = @import("commands.zig");
-const Context = commands.Context;
-const Exit = commands.Exit;
-const Outcome = commands.Outcome;
+const report = @import("report.zig");
+const context = @import("context.zig");
+const Context = context.Context;
+const Exit = context.Exit;
+const Outcome = context.Outcome;
 const state = @import("state.zig");
 const plan_mod = @import("plan.zig");
 const limine_conf = @import("limine_conf.zig");
@@ -15,7 +17,7 @@ const record = @import("record.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
 const cli = @import("cli.zig");
-const Mode = commands.Mode;
+const Mode = context.Mode;
 
 pub fn capture(ctx: *const Context, numbers: []const u32, force: bool) Exit {
     const job: CaptureJob = .{ .numbers = numbers, .force = force, .mode = .interactive };
@@ -122,19 +124,19 @@ fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Co
 
     var read_failure: state.ReadFailure = undefined;
     const conf_text = state.readConfText(ctx.io, ctx.arena, conf, &read_failure) catch |err|
-        return .{ .exit = commands.failRead(ctx, outcome, err, read_failure) };
+        return .{ .exit = report.failRead(ctx, outcome, err, read_failure) };
     // The pair is the opt-in, so the plugin must not fail snapper for a user who never opted in: it is checked
     // before anything else is read.
     if (mode == .plugin and !hasSnapshotsMarker(conf_text)) return .{ .exit = outcome.refuse(ctx, mode, no_block, .{conf.display}) };
     var input = state.readSyncInputFor(ctx.io, ctx.arena, target, conf, conf_text, ctx.config, &read_failure) catch |err|
-        return .{ .exit = commands.failRead(ctx, outcome, err, read_failure) };
+        return .{ .exit = report.failRead(ctx, outcome, err, read_failure) };
     input.booted = env.booted;
     switch (limine_conf.parse(input.conf_text, input.macro_name)) {
         .ok => {},
-        .problem => |problem| return .{ .exit = commands.failProblem(ctx, target, conf, mode, input, .{ .conf = problem }, outcome) },
+        .problem => |problem| return .{ .exit = report.failProblem(ctx, target, conf, mode, input, .{ .conf = problem }, outcome) },
     }
     const snapshot_read = commands.readSnapshotInput(ctx, target, input, env, with_modules, &read_failure) catch |err|
-        return .{ .exit = commands.failRead(ctx, outcome, err, read_failure) };
+        return .{ .exit = report.failRead(ctx, outcome, err, read_failure) };
     input.temporary_files = snapshot_read.temporary_files;
     // With a normal boot, support active and limine.conf valid, only a missing pair leaves the block unplanned.
     const snapshot_input = switch (snapshot_read.snapshots) {
@@ -212,10 +214,10 @@ fn planAndFinish(ctx: *const Context, mode: Mode, target: state.Target, conf: st
     const result = plan_mod.planSync(ctx.arena, ready.input) catch return outOfMemory(ctx, outcome);
     const plan = switch (result) {
         .ok => |plan| plan,
-        .problem => |problem| return commands.failProblem(ctx, target, conf, mode, ready.input, problem, outcome),
+        .problem => |problem| return report.failProblem(ctx, target, conf, mode, ready.input, problem, outcome),
     };
-    const preface: commands.Preface = if (change) |c| c.preface(ctx.arena, target, plan) catch return outOfMemory(ctx, outcome) else .{};
-    return commands.finish(ctx, target, conf, ready.input, ready.largest, plan, preface, outcome);
+    const preface: report.Preface = if (change) |c| c.preface(ctx.arena, target, plan) catch return outOfMemory(ctx, outcome) else .{};
+    return report.finish(ctx, target, conf, ready.input, ready.largest, plan, preface, outcome);
 }
 
 const Captured = struct { num: u32, kernel: []const u8, new_bytes: u64 };
@@ -224,7 +226,7 @@ const Change = union(enum) {
     captured: []const Captured,
     eliminated: []const u32,
 
-    fn preface(self: Change, arena: Allocator, target: state.Target, plan: plan_mod.Plan) Allocator.Error!commands.Preface {
+    fn preface(self: Change, arena: Allocator, target: state.Target, plan: plan_mod.Plan) Allocator.Error!report.Preface {
         var planned: Io.Writer.Allocating = .init(arena);
         var done: Io.Writer.Allocating = .init(arena);
         var log: Io.Writer.Allocating = .init(arena);
@@ -281,7 +283,7 @@ const CaptureJob = struct {
     /// Captures from state that `prepare` read with the modules of every snapshot.
     fn captureFrom(self: CaptureJob, ctx: *const Context, target: state.Target, conf: state.Conf, ready: *Ready, outcome: *Outcome) Exit {
         return switch (self.planCapture(ctx, target, conf, ready, outcome)) {
-            .planned => |planned| commands.finish(ctx, target, conf, ready.input, ready.largest, planned.plan, planned.preface, outcome),
+            .planned => |planned| report.finish(ctx, target, conf, ready.input, ready.largest, planned.plan, planned.preface, outcome),
             .refused => |why| if (self.stale_record) |num|
                 removeStaleRecord(ctx, target, conf, ready, num, why, outcome)
             else
@@ -290,7 +292,7 @@ const CaptureJob = struct {
         };
     }
 
-    const Planned = struct { plan: plan_mod.Plan, preface: commands.Preface };
+    const Planned = struct { plan: plan_mod.Plan, preface: report.Preface };
     /// `refused` says why a snapshot cannot be captured; `exit` ends a run that has been reported.
     const CapturePlan = union(enum) { planned: Planned, refused: []const u8, exit: Exit };
 
@@ -320,9 +322,9 @@ const CaptureJob = struct {
             .ok => |plan| plan,
             .problem => |problem| switch (problem) {
                 .capture_refused => |refused| return .{
-                    .refused = commands.describeRefusal(ctx, target, ready.input, refused) catch return .{ .exit = outOfMemory(ctx, outcome) },
+                    .refused = report.describeRefusal(ctx, target, ready.input, refused) catch return .{ .exit = outOfMemory(ctx, outcome) },
                 },
-                else => return .{ .exit = commands.failProblem(ctx, target, conf, self.mode, ready.input, problem, outcome) },
+                else => return .{ .exit = report.failProblem(ctx, target, conf, self.mode, ready.input, problem, outcome) },
             },
         };
         const change: Change = .{ .captured = hashed.captured };
@@ -395,7 +397,7 @@ const CaptureJob = struct {
             for (sources, &digests) |source, *digest| {
                 digest.* = store.hashFile(ctx.io, target.esp, source.name) catch |err| {
                     const path = state.espDisplayPath(ctx.arena, target, source.name) catch source.name;
-                    _ = commands.failRead(ctx, outcome, err, .{ .path = path, .err = err });
+                    _ = report.failRead(ctx, outcome, err, .{ .path = path, .err = err });
                     return error.Reported;
                 };
                 const name = digest[0..store.name_len];
@@ -462,10 +464,7 @@ const EliminateJob = struct {
     }
 };
 
-fn writeFile(dir: Dir, path: []const u8, data: []const u8) !void {
-    if (std.fs.path.dirname(path)) |parent| try dir.createDirPath(testing.io, parent);
-    try dir.writeFile(testing.io, .{ .sub_path = path, .data = data });
-}
+const writeFile = commands.writeFile;
 
 fn expectRefusal(config: @import("config.zig").Config, expected_err: []const u8) !void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);

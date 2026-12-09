@@ -6,6 +6,8 @@ const testing = std.testing;
 const build_options = @import("build_options");
 const cli = @import("cli.zig");
 const commands = @import("commands.zig");
+const list_command = @import("list_command.zig");
+const context = @import("context.zig");
 const snapshot_commands = @import("snapshot_commands.zig");
 const config_file = @import("config.zig");
 const esp_files = @import("esp.zig");
@@ -212,12 +214,12 @@ const Setup = struct {
     space: ?esp_files.Space,
 };
 
-const Run = struct { exit: commands.Exit, out: []const u8, err: []const u8 };
+const Run = struct { exit: context.Exit, out: []const u8, err: []const u8 };
 
 fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
     var out: Io.Writer.Allocating = .init(arena);
     var err: Io.Writer.Allocating = .init(arena);
-    const ctx: commands.Context = .{
+    const ctx: context.Context = .{
         .io = testing.io,
         .arena = arena,
         .root = root,
@@ -234,7 +236,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
     const options = setup.invocation.options;
     const exit = switch (setup.invocation.command) {
         .sync => commands.sync(&ctx, .interactive),
-        .list => commands.list(&ctx),
+        .list => list_command.list(&ctx),
         .kernel_hook => commands.sync(&ctx, .hook),
         .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),
         .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
@@ -288,7 +290,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     const final_conf = try readAll(arena, root, conf_path);
 
     if (case.@"error") |expected_error| {
-        try testing.expectEqual(commands.Exit.failure, first.exit);
+        try testing.expectEqual(context.Exit.failure, first.exit);
         try testing.expectEqualStrings(expected_error, first.err);
         if (case.log) |expected_log| try expectLogLine(arena, root, expected_log);
         if (case.expected == null) {
@@ -299,7 +301,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     }
 
     if (setup.invocation.command == .list) {
-        try testing.expectEqual(commands.Exit.ok, first.exit);
+        try testing.expectEqual(context.Exit.ok, first.exit);
         try testing.expectEqualStrings(case.stdout orelse return error.MissingStdout, first.out);
         try testing.expectEqualStrings(case.stderr orelse "", first.err);
         try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
@@ -308,7 +310,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     const expected = case.expected orelse return error.MissingExpected;
     const failed = case.@"error" != null;
     if (!failed) {
-        try testing.expectEqual(commands.Exit.ok, first.exit);
+        try testing.expectEqual(context.Exit.ok, first.exit);
         try testing.expectEqualStrings(case.stderr orelse "", first.err);
     }
     try testing.expectEqualStrings(expected, final_conf);
@@ -337,7 +339,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     }
     const settled_tree = try snapshotTree(arena, root);
     const second = try run(arena, root, setup);
-    try testing.expectEqual(commands.Exit.ok, second.exit);
+    try testing.expectEqual(context.Exit.ok, second.exit);
     try testing.expectEqualStrings(settled_tree, try snapshotTree(arena, root));
     if (!dry_run) {
         if (second.out.len > 0) try testing.expect(std.mem.endsWith(u8, lastLine(second.out), "unchanged"));

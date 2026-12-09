@@ -2,6 +2,10 @@ const std = @import("std");
 const build_options = @import("build_options");
 const cli = @import("cli.zig");
 const commands = @import("commands.zig");
+const list_command = @import("list_command.zig");
+const init_command = @import("init_command.zig");
+const report = @import("report.zig");
+const context = @import("context.zig");
 const snapshot_commands = @import("snapshot_commands.zig");
 const config = @import("config.zig");
 const init_mod = @import("init.zig");
@@ -80,10 +84,10 @@ pub fn main(init: std.process.Init) !void {
             // The integration entry points first find out whether they apply, then check for root themselves.
             const entry_point = command == .kernel_hook or command == .snapper_plugin;
             if (command != .list and !entry_point and !options.dry_run and !privileged) {
-                commands.printNeedsRoot(stderr, command_name);
+                report.printNeedsRoot(stderr, command_name);
                 break :blk 1;
             }
-            const ctx: commands.Context = .{
+            const ctx: context.Context = .{
                 .io = io,
                 .arena = arena,
                 .root = root_dir,
@@ -98,8 +102,8 @@ pub fn main(init: std.process.Init) !void {
                 .privileged = privileged,
             };
             break :blk @backingInt(switch (command) {
-                .list => commands.list(&ctx),
-                .init => commands.init(&ctx, options.cmdline),
+                .list => list_command.list(&ctx),
+                .init => init_command.init(&ctx, options.cmdline),
                 .sync => commands.sync(&ctx, .interactive),
                 .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),
                 .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
@@ -155,7 +159,11 @@ test {
     _ = @import("store.zig");
     _ = @import("snapshots.zig");
     _ = @import("log.zig");
+    _ = @import("context.zig");
+    _ = @import("report.zig");
     _ = @import("commands.zig");
+    _ = @import("list_command.zig");
+    _ = @import("init_command.zig");
     _ = @import("snapshot_commands.zig");
     _ = @import("sync_cases_test.zig");
 }

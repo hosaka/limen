@@ -1,0 +1,508 @@
+const std = @import("std");
+const Io = std.Io;
+const Dir = Io.Dir;
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
+const Config = @import("config.zig").Config;
+const context = @import("context.zig");
+const Context = context.Context;
+const Exit = context.Exit;
+const Mode = context.Mode;
+const Outcome = context.Outcome;
+const state = @import("state.zig");
+const plan_mod = @import("plan.zig");
+const limine_conf = @import("limine_conf.zig");
+const init_mod = @import("init.zig");
+const execute_mod = @import("execute.zig");
+const esp_files = @import("esp.zig");
+const layout = @import("layout.zig");
+const list_mod = @import("list.zig");
+const snapshots = @import("snapshots.zig");
+const store = @import("store.zig");
+const commands = @import("commands.zig");
+const reason = @import("reason.zig").reason;
+
+pub fn describeProblem(ctx: *const Context, problem: limine_conf.Problem, conf_display: []const u8) []const u8 {
+    var buffer: Io.Writer.Allocating = .init(ctx.arena);
+    limine_conf.describe(&buffer.writer, problem, ctx.config.cmdline_macro, conf_display) catch return "out of memory";
+    return buffer.written();
+}
+
+pub fn printConfLookupFailure(ctx: *const Context, target: state.Target) void {
+    if (ctx.config.limine_conf) |override| {
+        ctx.err.print("limen: no limine.conf found in {s} (looked for {s})\n", .{ target.esp_display, override }) catch {};
+        return;
+    }
+    ctx.err.print("limen: no limine.conf found in {s} (looked for ", .{target.esp_display}) catch {};
+    for (esp_files.conf_search, 0..) |candidate, i| {
+        ctx.err.print("{s}{s}", .{ if (i == 0) "" else ", ", candidate }) catch {};
+    }
+    ctx.err.writeAll(")\n") catch {};
+}
+
+pub fn printNeedsRoot(w: *Io.Writer, command: []const u8) void {
+    w.print("limen: {s} changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", .{command}) catch {};
+}
+
+fn readFailureMessage(ctx: *const Context, err: anyerror, failure: state.ReadFailure) []const u8 {
+    if (err == error.OutOfMemory) return "could not read the system state: out of memory, nothing was changed";
+    return std.fmt.allocPrint(ctx.arena, "could not read {s}: {s}, nothing was changed", .{ failure.path, reason(failure.err) }) catch "out of memory";
+}
+
+pub fn printOpenFailure(ctx: *const Context, err: anyerror, failure: state.ReadFailure) void {
+    ctx.err.print("limen: {s}\n", .{readFailureMessage(ctx, err, failure)}) catch {};
+}
+
+pub fn printMissingEsp(ctx: *const Context) void {
+    const esp_display = state.displayPath(ctx.arena, ctx.root_display, ctx.config.esp) catch ctx.config.esp;
+    ctx.err.print("limen: the ESP {s} does not exist\n", .{esp_display}) catch {};
+}
+
+pub fn failRead(ctx: *const Context, outcome: *Outcome, err: anyerror, failure: state.ReadFailure) Exit {
+    return outcome.fail(ctx, "{s}", .{readFailureMessage(ctx, err, failure)});
+}
+
+pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failure: execute_mod.Failure) Exit {
+    if (failure.deleting) {
+        const conf_state = if (failure.interim)
+            "was updated without the new entries"
+        else if (failure.conf_replaced)
+            "was updated"
+        else
+            "is unchanged";
+        return outcome.fail(ctx, "could not delete {s}: {s}, {s} {s}", .{ failure.path, reason(failure.err), conf.display, conf_state });
+    }
+    if (failure.interim) {
+        return outcome.fail(ctx, "could not write {s}: {s}, {s} was updated without the new entries", .{ failure.path, reason(failure.err), conf.display });
+    }
+    if (failure.conf_replaced) {
+        return outcome.fail(ctx, "could not sync {s} after replacing it: {s}", .{ conf.display, reason(failure.err) });
+    }
+    return outcome.fail(ctx, "could not write {s}: {s}, {s} is unchanged", .{ failure.path, reason(failure.err), conf.display });
+}
+
+fn printInitHint(ctx: *const Context, conf_text: []const u8) void {
+    const macro_name = ctx.config.cmdline_macro;
+    const has_macro = limine_conf.countMacroLines(conf_text, macro_name) > 0;
+    const value: ?[]const u8 = if (has_macro) null else ctx.running_cmdline orelse "<kernel command line>";
+    const lines = init_mod.setupLines(ctx.arena, macro_name, value, true, false) catch return;
+    ctx.err.print("Run 'limen init' to add it, or add these lines before the first entry:\n{s}", .{lines}) catch {};
+}
+
+pub fn failProblem(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    mode: Mode,
+    input: plan_mod.SyncInput,
+    problem: plan_mod.Problem,
+    outcome: *Outcome,
+) Exit {
+    switch (problem) {
+        .snapshot_boot => |num| return refuseSnapshotBoot(ctx, mode, outcome, num),
+        .conf => |conf_problem| {
+            printKernelWarnings(ctx, target, input.discovery);
+            const exit = outcome.fail(ctx, "{s}, nothing was changed", .{describeProblem(ctx, conf_problem, conf.display)});
+            if (conf_problem == .no_kernels_block) printInitHint(ctx, input.conf_text);
+            return exit;
+        },
+        .no_kernels => {
+            printKernelWarnings(ctx, target, input.discovery);
+            return outcome.fail(ctx, "no kernels with modules in {s}, nothing was changed", .{target.esp_display});
+        },
+        .capture_refused => |refused| {
+            const text = describeRefusal(ctx, target, input, refused) catch
+                return outcome.fail(ctx, "planning failed: out of memory, nothing was changed", .{});
+            return outcome.fail(ctx, "{s}, nothing was changed", .{text});
+        },
+    }
+}
+
+/// Why planning refused a capture, without saying what changed.
+pub fn describeRefusal(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput, refused: plan_mod.CaptureRefused) Allocator.Error![]const u8 {
+    const reserve_bytes = switch (input.snapshots) {
+        .active => |snapshot_input| snapshot_input.reserve,
+        .copy, .empty => 0,
+    };
+    var text: Io.Writer.Allocating = .init(ctx.arena);
+    writeRefusal(&text.writer, ctx.config, target, refused, reserve_bytes) catch return error.OutOfMemory;
+    return text.written();
+}
+
+fn writeRefusal(w: *Io.Writer, config: Config, target: state.Target, refused: plan_mod.CaptureRefused, reserve_bytes: u64) Io.Writer.Error!void {
+    switch (refused.reason) {
+        .reserve => {
+            try w.print("not enough space on {s} for snapshot {d}: ", .{ target.esp_display, refused.num });
+            try list_mod.formatSizeRoundedUp(w, refused.missing);
+            try w.writeAll(" short of the reserve of ");
+            try list_mod.formatSize(w, reserve_bytes);
+        },
+        .max_entries => try w.print("snapshot {d} is older than the newest {d}", .{ refused.num, config.max_entries }),
+        .snapshot_deleted, .no_modules, .store_file_missing => try w.print("snapshot {d} cannot be captured: {s}", .{ refused.num, dropReasonText(refused.reason) }),
+    }
+}
+
+/// What a command adds to the lines of the sync it includes.
+pub const Preface = struct {
+    /// Printed before the lines of a dry run.
+    planned: []const u8 = "",
+    /// Printed before the lines of a run that carried out the plan.
+    done: []const u8 = "",
+    /// Put before the sync's outcome in the log line.
+    log: []const u8 = "",
+    /// Put after the sync's outcome in the log line.
+    log_suffix: []const u8 = "",
+};
+
+/// Explains, prints (dry run) or executes a plan and reports it, with the command's preface first.
+pub fn finish(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    input: plan_mod.SyncInput,
+    largest: layout.Sizes,
+    plan: plan_mod.Plan,
+    preface: Preface,
+    outcome: *Outcome,
+) Exit {
+    printKernelWarnings(ctx, target, input.discovery);
+
+    if (ctx.verbose) {
+        ctx.out.print("limen: using {s}\n", .{conf.display}) catch {};
+        for (plan.kernels) |kernel| {
+            ctx.out.print("limen: kernel {s}: {s}, {s}\n", .{
+                kernel.version,
+                kernel.vmlinuz.name,
+                if (kernel.initramfs) |initramfs_file| initramfs_file.name else "no initramfs",
+            }) catch {};
+        }
+        switch (input.snapshots) {
+            .active => |snapshot_input| if (plan.snapshot_entries) |entries| {
+                printSnapshotDecisions(ctx, target, snapshot_input, largest, entries, plan.drops, plan.kernels) catch {};
+            },
+            .copy, .empty => {},
+        }
+    }
+
+    const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
+    if (ctx.dry_run) {
+        ctx.out.writeAll(preface.planned) catch {};
+        for (plan.efi_updates) |binary| {
+            ctx.out.print("limen: would update {s}/{s} from the limine package\n", .{ conf_dir_display, binary.name }) catch {};
+        }
+        printDefaultKernel(ctx, plan);
+        printPlannedRemovals(ctx.out, target, plan) catch {};
+        if (plan.new_conf) |new_conf| {
+            ctx.out.print("limen: {s} would change to:\n{s}", .{ conf.display, new_conf }) catch {};
+        } else {
+            ctx.out.print("limen: {s} unchanged\n", .{conf.display}) catch {};
+        }
+        return .ok;
+    }
+
+    var failure: execute_mod.Failure = undefined;
+    execute_mod.execute(ctx.io, ctx.arena, target, conf, plan, &failure) catch {
+        printUpdatedEfi(ctx, conf_dir_display, plan.efi_updates[0..failure.efi_written]);
+        if (failure.deleting or failure.interim) printDrops(ctx.out, plan.drops) catch {};
+        return failWrite(ctx, outcome, conf, failure);
+    };
+
+    ctx.out.writeAll(preface.done) catch {};
+    printUpdatedEfi(ctx, conf_dir_display, plan.efi_updates);
+    printDefaultKernel(ctx, plan);
+    printDrops(ctx.out, plan.drops) catch {};
+    printSnapshotSummary(ctx.out, plan) catch {};
+    const conf_state: []const u8 = if (plan.new_conf != null) "updated" else "unchanged";
+    if (plan.new_conf != null) {
+        ctx.out.print("limen: {s} updated, previous version in {s}.old\n", .{ conf.display, conf.name }) catch {};
+    } else {
+        ctx.out.print("limen: {s} unchanged\n", .{conf.display}) catch {};
+    }
+    outcome.text = logOutcome(ctx.arena, preface.log, plan, conf_state, preface.log_suffix) catch "";
+    return .ok;
+}
+
+pub fn refuseSnapshotBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, num: ?u32) Exit {
+    const message = if (num) |n|
+        std.fmt.allocPrint(ctx.arena, "booted into snapshot {d}, the ESP was not changed", .{n}) catch "out of memory"
+    else
+        "booted into a snapshot, the ESP was not changed";
+    // A package installed inside a snapshot boot must not fail because of its kernel hook.
+    if (mode == .hook) {
+        ctx.err.print("limen: warning: {s}\n", .{message}) catch {};
+        outcome.text = message;
+        return .ok;
+    }
+    return outcome.refuse(ctx, mode, "{s}", .{message});
+}
+
+fn printKernelWarnings(ctx: *const Context, target: state.Target, discovery: layout.Discovery) void {
+    for (discovery.skipped) |kernel| {
+        ctx.err.print("limen: warning: skipped {s}/{s}: no modules for {s}\n", .{ target.esp_display, kernel.vmlinuz.name, kernel.version }) catch {};
+    }
+    for (discovery.kernels) |kernel| {
+        if (kernel.initramfs == null) {
+            ctx.err.print("limen: warning: kernel {s} has no initramfs, its entry boots without one\n", .{kernel.version}) catch {};
+        }
+    }
+}
+
+pub fn dropReasonText(drop_reason: snapshots.DropReason) []const u8 {
+    return switch (drop_reason) {
+        .snapshot_deleted => "snapshot deleted",
+        .no_modules => "no modules for its kernel",
+        .store_file_missing => "store file missing",
+        .max_entries => "more than max_entries",
+        .reserve => "below the space reserve",
+    };
+}
+
+fn plural(count: usize, one: []const u8, many: []const u8) []const u8 {
+    return if (count == 1) one else many;
+}
+
+fn printDrops(w: *Io.Writer, drops: []const snapshots.Drop) Io.Writer.Error!void {
+    for (drops) |drop| try w.print("limen: dropped the entry of snapshot {d}: {s}\n", .{ drop.num, dropReasonText(drop.reason) });
+}
+
+fn startPart(w: *Io.Writer, first: *bool) Io.Writer.Error!void {
+    try w.writeAll(if (first.*) "limen: " else ", ");
+    first.* = false;
+}
+
+fn printSnapshotSummary(w: *Io.Writer, plan: plan_mod.Plan) Io.Writer.Error!void {
+    const entries = plan.snapshot_entries orelse return;
+    var first = true;
+    if (entries.rendered > 0) {
+        try startPart(w, &first);
+        try w.print("{d} snapshot {s}", .{ entries.rendered, plural(entries.rendered, "entry", "entries") });
+    }
+    if (plan.drops.len > 0) {
+        var reasons: std.EnumSet(snapshots.DropReason) = .empty;
+        for (plan.drops) |drop| reasons.insert(drop.reason);
+        try startPart(w, &first);
+        try w.print("dropped {d} (", .{plan.drops.len});
+        var it = reasons.iterator();
+        var first_reason = true;
+        while (it.next()) |drop_reason| : (first_reason = false) {
+            try w.print("{s}{s}", .{ if (first_reason) "" else ", ", dropReasonText(drop_reason) });
+        }
+        try w.writeAll(")");
+    }
+    if (plan.store_deletes.len > 0) {
+        try startPart(w, &first);
+        try w.print("removed {d} unreferenced store {s} (", .{ plan.store_deletes.len, plural(plan.store_deletes.len, "file", "files") });
+        try list_mod.formatSize(w, entries.freed_bytes);
+        try w.writeAll(")");
+    }
+    if (!first) try w.writeAll("\n");
+}
+
+fn printPlannedRemovals(w: *Io.Writer, target: state.Target, plan: plan_mod.Plan) Io.Writer.Error!void {
+    const esp_display = std.mem.trimEnd(u8, target.esp_display, "/");
+    for (plan.drops) |drop| try w.print("limen: would drop the entry of snapshot {d}: {s}\n", .{ drop.num, dropReasonText(drop.reason) });
+    for (plan.record_deletes) |num| try w.print("limen: would delete {s}/{s}/{d}\n", .{ esp_display, store.records_dir, num });
+    for (plan.store_deletes) |name| try w.print("limen: would delete {s}/{s}/{s}\n", .{ esp_display, store.store_dir, name });
+    for (plan.temporary_deletes) |path| try w.print("limen: would delete {s}/{s}\n", .{ esp_display, path });
+}
+
+fn printSnapshotDecisions(
+    ctx: *const Context,
+    target: state.Target,
+    input: snapshots.Input,
+    largest: layout.Sizes,
+    entries: plan_mod.SnapshotEntries,
+    drops: []const snapshots.Drop,
+    kernels: []const layout.Kernel,
+) Io.Writer.Error!void {
+    const w = ctx.out;
+    try w.writeAll("limen: reserve ");
+    try list_mod.formatSize(w, input.reserve);
+    switch (ctx.config.reserve) {
+        .auto => {
+            try w.writeAll(" (twice (largest vmlinuz ");
+            try list_mod.formatSize(w, largest.vmlinuz);
+            try w.writeAll(" + largest initramfs ");
+            try list_mod.formatSize(w, largest.initramfs);
+            try w.writeAll("))");
+        },
+        .mib => try w.writeAll(" (configured)"),
+    }
+    try w.writeAll(", ");
+    try list_mod.formatSize(w, input.free);
+    try w.print(" free on {s}\n", .{target.esp_display});
+
+    for (input.snapshots) |snapshot| {
+        if (hasEntry(entries, snapshot.num) or isDropped(drops, snapshot.num)) continue;
+        if (std.mem.findScalar(u32, input.eliminated, snapshot.num) != null) continue;
+        const why = snapshots.noEntryReason(snapshot, ctx.config.skip_types, kernels) orelse "not captured";
+        try w.print("limen: snapshot {d} has no entry ({s})\n", .{ snapshot.num, why });
+    }
+}
+
+fn hasEntry(entries: plan_mod.SnapshotEntries, num: u32) bool {
+    if (std.mem.findScalar(u32, entries.unrendered, num) != null) return false;
+    for (entries.kept) |stored| {
+        if (stored.num == num) return true;
+    }
+    return false;
+}
+
+fn isDropped(drops: []const snapshots.Drop, num: u32) bool {
+    for (drops) |drop| {
+        if (drop.num == num) return true;
+    }
+    return false;
+}
+
+fn logOutcome(arena: Allocator, prefix: []const u8, plan: plan_mod.Plan, conf_state: []const u8, suffix: []const u8) Allocator.Error![]const u8 {
+    var text: Io.Writer.Allocating = .init(arena);
+    const w = &text.writer;
+    if (prefix.len > 0) w.print("{s}, ", .{prefix}) catch return error.OutOfMemory;
+    w.print("default {s}, {d} older, {d} EFI updated, limine.conf {s}", .{
+        plan.kernels[0].version,
+        plan.kernels.len - 1,
+        plan.efi_updates.len,
+        conf_state,
+    }) catch return error.OutOfMemory;
+    if (plan.snapshot_entries) |entries| {
+        w.print(", {d} snapshot {s}", .{ entries.rendered, plural(entries.rendered, "entry", "entries") }) catch return error.OutOfMemory;
+    }
+    for (plan.drops, 0..) |drop, i| {
+        w.print("{s}{d}", .{ if (i == 0) ", dropped " else ", ", drop.num }) catch return error.OutOfMemory;
+    }
+    w.writeAll(suffix) catch return error.OutOfMemory;
+    return text.written();
+}
+
+fn printUpdatedEfi(ctx: *const Context, conf_dir_display: []const u8, binaries: []const plan_mod.EfiBinary) void {
+    for (binaries) |binary| {
+        ctx.out.print("limen: updated {s}/{s} from the limine package\n", .{ conf_dir_display, binary.name }) catch {};
+    }
+}
+
+fn printDefaultKernel(ctx: *const Context, plan: plan_mod.Plan) void {
+    ctx.out.print("limen: kernel {s} is the default, ", .{plan.kernels[0].version}) catch {};
+    if (plan.kernels.len == 1) {
+        ctx.out.writeAll("no older kernels\n") catch {};
+        return;
+    }
+    ctx.out.writeAll("older: ") catch {};
+    for (plan.kernels[1..], 0..) |kernel, i| {
+        ctx.out.print("{s}{s}", .{ if (i == 0) "" else ", ", kernel.version }) catch {};
+    }
+    ctx.out.writeAll("\n") catch {};
+}
+
+test "a copy that fails after space was freed says limine.conf lacks the new entries" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try commands.populate(tmp.dir, true, true);
+    var read_failure: state.ReadFailure = undefined;
+    const target = (try state.openTarget(testing.io, arena, tmp.dir, "", .{}, &read_failure)).?;
+    defer target.esp.close(testing.io);
+    const conf = target.conf.?;
+    defer conf.dir.close(testing.io);
+
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    const input: plan_mod.SyncInput = .{
+        .conf_text = commands.stale_conf,
+        .macro_name = "CMDLINE",
+        .title = "Linux",
+        .discovery = .{ .kernels = &.{}, .skipped = &.{} },
+        .efi = &.{},
+    };
+    // The source's digest is not this one, so the copy fails after the interim limine.conf was written.
+    const plan: plan_mod.Plan = .{
+        .efi_updates = &.{},
+        .current_conf = commands.stale_conf,
+        .new_conf = commands.synced_conf,
+        .interim_conf = "interim\n",
+        .kernels = &.{},
+        .skipped = &.{},
+        .store_copies = &.{.{ .source = "vmlinuz-6.18.67_1", .digest = @splat('0') }},
+        .drops = &.{.{ .num = 3, .reason = .reserve }},
+    };
+    var outcome: Outcome = .{};
+    const preface: Preface = .{ .done = "limen: captured\n" };
+    try testing.expectEqual(Exit.failure, finish(&ctx, target, conf, input, .{ .vmlinuz = 0, .initramfs = 0 }, plan, preface, &outcome));
+    try testing.expectEqualStrings(
+        "limen: could not write /boot/limen/store/00000000000000000000000000000000: the source changed while it was copied, " ++
+            "/boot/EFI/limine/limine.conf was updated without the new entries\n",
+        err.written(),
+    );
+    try testing.expectEqualStrings("limen: dropped the entry of snapshot 3: below the space reserve\n", out.written());
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("interim\n", try tmp.dir.readFile(testing.io, commands.conf_path, &buf));
+}
+
+test "a deletion that fails before the copies says limine.conf lacks the new entries" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try commands.populate(tmp.dir, true, true);
+    try tmp.dir.createDirPath(testing.io, "boot/limen/records/3/x");
+    var read_failure: state.ReadFailure = undefined;
+    const target = (try state.openTarget(testing.io, arena, tmp.dir, "", .{}, &read_failure)).?;
+    defer target.esp.close(testing.io);
+    const conf = target.conf.?;
+    defer conf.dir.close(testing.io);
+
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    const input: plan_mod.SyncInput = .{
+        .conf_text = commands.stale_conf,
+        .macro_name = "CMDLINE",
+        .title = "Linux",
+        .discovery = .{ .kernels = &.{}, .skipped = &.{} },
+        .efi = &.{},
+    };
+    // records/3 is a directory with an entry, so deleting it fails in the first phase, after the interim text.
+    const plan: plan_mod.Plan = .{
+        .efi_updates = &.{},
+        .current_conf = commands.stale_conf,
+        .new_conf = commands.synced_conf,
+        .interim_conf = "interim\n",
+        .kernels = &.{},
+        .skipped = &.{},
+        .store_copies = &.{.{ .source = "vmlinuz-6.18.67_1", .digest = @splat('0') }},
+        .record_deletes = &.{3},
+        .drops = &.{.{ .num = 3, .reason = .reserve }},
+    };
+    var outcome: Outcome = .{};
+    try testing.expectEqual(Exit.failure, finish(&ctx, target, conf, input, .{ .vmlinuz = 0, .initramfs = 0 }, plan, .{}, &outcome));
+    try testing.expectEqualStrings(
+        "limen: could not delete /boot/limen/records/3: is a directory, /boot/EFI/limine/limine.conf was updated without the new entries\n",
+        err.written(),
+    );
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("interim\n", try tmp.dir.readFile(testing.io, commands.conf_path, &buf));
+}

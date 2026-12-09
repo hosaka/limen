@@ -220,12 +220,15 @@ test "snapshot_cmdline_append may not set rootflags" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const invalid = (try parse(arena, "snapshot_cmdline_append = quiet rootflags=compress=zstd\n")).invalid;
-    try testing.expectEqual(@as(usize, 1), invalid.line);
-    try testing.expectEqualStrings(
-        "invalid value 'quiet rootflags=compress=zstd' for 'snapshot_cmdline_append', expected parameters other than rootflags, which limen sets",
-        invalid.message,
-    );
+    for ([_][]const u8{ "quiet rootflags=compress=zstd", "quiet\trootflags=x" }) |value| {
+        const text = try std.fmt.allocPrint(arena, "snapshot_cmdline_append = {s}\n", .{value});
+        const invalid = (try parse(arena, text)).invalid;
+        try testing.expectEqual(@as(usize, 1), invalid.line);
+        try testing.expectEqualStrings(
+            try std.fmt.allocPrint(arena, "invalid value '{s}' for 'snapshot_cmdline_append', expected parameters other than rootflags, which limen sets", .{value}),
+            invalid.message,
+        );
+    }
 }
 
 test "dist/limen.conf with every key line uncommented parses to the defaults" {

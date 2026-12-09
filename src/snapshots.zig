@@ -57,14 +57,12 @@ pub fn environment(arena: Allocator, config: Config, live: ?Live, snapshots_dir_
     const on_btrfs = if (snapshots_mount) |m| std.mem.eql(u8, m.fstype, "btrfs") else false;
     const prefix: ?[]const u8 = if (on_btrfs) try mountinfo.subvolumePath(arena, snapshots_mount.?, config.snapshots_dir) else null;
 
-    // The text comes from /proc/cmdline, which ends in a newline the tokenizer would keep in the last token.
-    const running = std.mem.trim(u8, system.cmdline, " \t\r\n");
-    const subvol = cmdline.rootflagsSubvol(running);
+    const subvol = cmdline.rootflagsSubvol(system.cmdline);
     const from_cmdline = if (prefix != null and subvol != null) snapshotNumber(subvol.?, prefix.?) else null;
     // An overlay root alone is no snapshot boot: some systems run from one. A snapshot entry also adds the overlay
     // parameters.
     const overlay_root = if (root_mount) |m| std.mem.eql(u8, m.fstype, "overlay") else false;
-    const overlay = overlay_root and cmdline.hasTokens(running, initramfs.overlayParams());
+    const overlay = overlay_root and cmdline.hasTokens(system.cmdline, initramfs.overlayParams());
     const booted: Booted = if (from_cmdline) |n| .{ .snapshot = n } else if (overlay) .{ .snapshot = null } else .normal;
 
     if (config.snapshots == .off) return .{ .support = .off, .booted = booted };

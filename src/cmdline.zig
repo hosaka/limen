@@ -8,16 +8,22 @@ const rootflags_prefix = rootflags_name ++ "=";
 const subvol_prefix = "subvol=";
 const subvolid_prefix = "subvolid=";
 
+/// The kernel's isspace, which dracut shares. Its character table is Latin-1, so the no-break space 0xa0 counts,
+/// even as a byte inside a UTF-8 character.
+fn isSpace(c: u8) bool {
+    return std.ascii.isWhitespace(c) or c == 0xa0;
+}
+
 const Tokens = struct {
     text: []const u8,
     pos: usize = 0,
 
     fn next(self: *Tokens) ?[]const u8 {
-        while (self.pos < self.text.len and self.text[self.pos] == ' ') self.pos += 1;
+        while (self.pos < self.text.len and isSpace(self.text[self.pos])) self.pos += 1;
         if (self.pos == self.text.len) return null;
         const start = self.pos;
         var quoted = false;
-        while (self.pos < self.text.len and (quoted or self.text[self.pos] != ' ')) : (self.pos += 1) {
+        while (self.pos < self.text.len and (quoted or !isSpace(self.text[self.pos]))) : (self.pos += 1) {
             if (self.text[self.pos] == '"') quoted = !quoted;
         }
         return self.text[start..self.pos];
@@ -114,7 +120,7 @@ fn rewriteRootflags(arena: Allocator, rootflags: Rootflags, subvol: []const u8) 
 /// mount-root.sh copies `rootflags` unescaped into an fstab line and remounts from it.
 pub fn fitsRootflags(subvol: []const u8) bool {
     for (subvol) |c| {
-        if (std.ascii.isWhitespace(c) or std.ascii.isControl(c) or c == ',' or c == '"') return false;
+        if (isSpace(c) or std.ascii.isControl(c) or c == ',' or c == '"') return false;
     }
     return true;
 }
@@ -258,12 +264,26 @@ test "the subvolume dracut reads from a quoted or bare rootflags" {
 
 test "subvolume paths a rootflags value can carry" {
     for ([_][]const u8{ "/@snapshots", "@snapshots/4/snapshot", "/\xc3\xbc" }) |ok| try testing.expect(fitsRootflags(ok));
-    for ([_][]const u8{ "/a b", "/a,b", "/a\"b", "/a\tb", "/a\nb", "/a\x7fb" }) |bad| try testing.expect(!fitsRootflags(bad));
+    for ([_][]const u8{ "/a b", "/a,b", "/a\"b", "/a\tb", "/a\nb", "/a\x7fb", "/\xc3\xa0" }) |bad| try testing.expect(!fitsRootflags(bad));
 }
 
 test "a rootflags parameter is found in any form" {
     for ([_][]const u8{ "quiet rootflags=x", "\"rootflags=x\"", "rootflags", "a \"rootflags\"" }) |t| try testing.expect(hasRootflags(t));
     for ([_][]const u8{ "quiet", "myrootflags=x", "rootflagsx=1", "\"quiet\"" }) |t| try testing.expect(!hasRootflags(t));
+}
+
+test "any whitespace separates parameters, as the kernel and dracut split them" {
+    try expectCmdline(
+        "root=UUID=x rootflags=compress=zstd\trw",
+        "",
+        "root=UUID=x rootflags=compress=zstd,subvol=/@snapshots/4/snapshot rw rd.overlay=1",
+    );
+    try expectCmdline(
+        "root=UUID=x rootflags=compress=zstd\xa0rw",
+        "",
+        "root=UUID=x rootflags=compress=zstd,subvol=/@snapshots/4/snapshot rw rd.overlay=1",
+    );
+    try testing.expect(hasRootflags("quiet\trootflags=x"));
 }
 
 const Param = struct { name: []const u8, value: ?[]const u8 };
@@ -273,14 +293,14 @@ fn dracutParams(arena: Allocator, text: []const u8) Allocator.Error![]const Para
     var params: std.ArrayList(Param) = .empty;
     var pos: usize = 0;
     while (true) {
-        while (pos < text.len and std.ascii.isWhitespace(text[pos])) pos += 1;
+        while (pos < text.len and dracutSpace(text[pos])) pos += 1;
         if (pos == text.len) break;
         const quoted = text[pos] == '"';
         if (quoted) pos += 1;
         const start = pos;
         var in_quote = quoted;
         var equals: ?usize = null;
-        while (pos < text.len and (in_quote or !std.ascii.isWhitespace(text[pos]))) : (pos += 1) {
+        while (pos < text.len and (in_quote or !dracutSpace(text[pos]))) : (pos += 1) {
             if (equals == null and pos > start and text[pos] == '=') equals = pos;
             if (text[pos] == '"') in_quote = !in_quote;
         }
@@ -304,6 +324,13 @@ fn dracutParams(arena: Allocator, text: []const u8) Allocator.Error![]const Para
     return params.items;
 }
 
+fn dracutSpace(c: u8) bool {
+    return switch (c) {
+        '\t'...'\r', ' ', 0xa0 => true,
+        else => false,
+    };
+}
+
 fn dracutRootflags(params: []const Param) ?[]const u8 {
     var found: ?[]const u8 = null;
     for (params) |param| {
@@ -325,6 +352,9 @@ test "dracut's reading of a command line" {
         .{ "rootflags=\"a", "a" },
         .{ "x \"rootflags=q\" rootflags=z", "z" },
         .{ "rw -- rootflags=subvol=/after", "subvol=/after" },
+        .{ "rootflags=a\tb", "a" },
+        .{ "rootflags=a\xa0b", "a" },
+        .{ "rootflags=\"a\xa0b\"", "a\xa0b" },
     };
     for (cases) |case| {
         const cmdline, const value = case;
@@ -358,7 +388,7 @@ fn fuzzSnapshotCmdline(_: void, smith: *testing.Smith) anyerror!void {
     var subvol: []const u8 = subvol_writer.buffered();
     // An unfit path ends the run, so it is drawn less often.
     if (smith.boolWeighted(3, 1)) {
-        const unfit = " ,\"\t\n\x01";
+        const unfit = " ,\"\t\n\x01\xa0";
         const at = smith.index(subvol.len + 1);
         subvol = try std.mem.concat(arena, u8, &.{ subvol[0..at], &.{unfit[smith.index(unfit.len)]}, subvol[at..] });
     }
@@ -431,10 +461,14 @@ fn expectParamsIn(params: []const Param, wanted: []const Param) !void {
     }
 }
 
+const kernel_spaces = " \t\n\x0b\x0c\r\xa0";
+
 fn drawCmdline(smith: *testing.Smith, buf: []u8) std.Io.Writer.Error![]const u8 {
     var writer: std.Io.Writer = .fixed(buf);
     for (0..smith.valueRangeAtMost(u8, 0, 12)) |i| {
-        if (i > 0) try writer.splatByteAll(' ', smith.valueRangeAtMost(u8, 1, 3));
+        if (i > 0) {
+            for (0..smith.valueRangeAtMost(u8, 1, 3)) |_| try writer.writeByte(kernel_spaces[smith.index(kernel_spaces.len)]);
+        }
         try drawToken(smith, &writer);
     }
     return writer.buffered();
@@ -466,7 +500,7 @@ fn drawToken(smith: *testing.Smith, writer: *std.Io.Writer) std.Io.Writer.Error!
     } else {
         const value_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789=,./_-";
         var value_buf: [12]u8 = undefined;
-        try writer.writeAll(drawChars(smith, &value_buf, 0, if (form == .param) value_chars else value_chars ++ " "));
+        try writer.writeAll(drawChars(smith, &value_buf, 0, if (form == .param) value_chars else value_chars ++ kernel_spaces));
     }
     if (form != .param) try writer.writeByte('"');
 }

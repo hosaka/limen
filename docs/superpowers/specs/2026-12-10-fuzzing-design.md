@@ -162,6 +162,7 @@ Verified on dracut 112 by running its `dracut-getarg` (`dracut-util`) with `CMDL
 - **Quotes.** It splits and unquotes parameters like the kernel's `next_arg` (`lib/cmdline.c`):
   - `rootflags="a b"c` gives `a b"c`;
   - `"rootflags=a"b` gives `a"b`.
+- **Whitespace** is the kernel's `isspace`: ASCII whitespace and the byte 0xA0, the Latin-1 no-break space.
 - **The last `rootflags` wins,** even a bare `rootflags` without a value, which gives an empty value.
 - **`--` is not special.** dracut reads past it, unlike the kernel.
 

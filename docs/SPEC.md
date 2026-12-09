@@ -677,7 +677,8 @@ run whose deletion failed).
 Limine macros are plain text substitution, so the snapshot command line is computed by limen and written out
 literally. Start from the value of the `${CMDLINE}` macro and:
 
-1. tokenize on spaces, keeping double-quoted parts together (`acpi_osi="Windows 2020"` is one token),
+1. tokenize on whitespace as the kernel and dracut see it (ASCII whitespace and the Latin-1 no-break space 0xA0),
+   keeping double-quoted parts together (`acpi_osi="Windows 2020"` is one token),
 2. in the last `rootflags` parameter as dracut reads it, quoted or bare, remove every `subvol=` and `subvolid=`
    option and append `subvol=<snapshot N path>`, keeping the other options. A quoted value (`rootflags="…"`) or
    parameter (`"rootflags=…"`) is rewritten inside its quotes. Without a `rootflags` parameter, append

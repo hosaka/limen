@@ -20,19 +20,155 @@ pub fn formatLocal(w: *std.Io.Writer, unix: i64, tz: ?*const std.tz.Tz) std.Io.W
     if (tz == null) try w.writeAll(" UTC");
 }
 
-// Transitions after the last stored one (a POSIX TZ footer in slim files) are not evaluated: the last transition's
-// offset applies.
 fn offsetAt(tz: *const std.tz.Tz, unix: i64) i64 {
-    var current: ?*const std.tz.Timetype = null;
-    for (tz.transitions) |transition| {
+    const transitions = tz.transitions;
+    if (transitions.len == 0 or unix >= transitions[transitions.len - 1].ts) {
+        if (tz.footer) |footer| {
+            if (footerOffset(footer, unix)) |offset| return offset;
+        }
+        if (transitions.len == 0) return tz.timetypes[0].offset;
+        return transitions[transitions.len - 1].timetype.offset;
+    }
+    var current = &tz.timetypes[0];
+    for (transitions) |transition| {
         if (transition.ts > unix) break;
         current = transition.timetype;
     }
-    if (current) |timetype| return timetype.offset;
-    for (tz.timetypes) |timetype| {
-        if (!timetype.isDst()) return timetype.offset;
+    return current.offset;
+}
+
+const Rule = struct {
+    kind: enum { julian, zero_based, month_week_day },
+    a: i64,
+    b: i64 = 0,
+    c: i64 = 0,
+    time: i64 = 2 * 3600,
+
+    fn localSeconds(rule: Rule, year: i64) i64 {
+        const january_first = daysFromCivil(year, 1, 1);
+        const day = switch (rule.kind) {
+            .julian => january_first + rule.a - 1 + @intFromBool(isLeap(year) and rule.a >= 60),
+            .zero_based => january_first + rule.a,
+            .month_week_day => monthWeekDay(year, rule.a, rule.b, rule.c),
+        };
+        return day * seconds_per_day + rule.time;
     }
-    return tz.timetypes[0].offset;
+
+    fn monthWeekDay(year: i64, month: i64, week: i64, weekday: i64) i64 {
+        const first = daysFromCivil(year, month, 1);
+        const first_weekday = @mod(first + 4, 7);
+        var day = first + @mod(weekday - first_weekday, 7) + (week - 1) * 7;
+        const next_month_first = if (month == 12) daysFromCivil(year + 1, 1, 1) else daysFromCivil(year, month + 1, 1);
+        while (day >= next_month_first) day -= 7;
+        return day;
+    }
+};
+
+fn isLeap(year: i64) bool {
+    return @mod(year, 4) == 0 and (@mod(year, 100) != 0 or @mod(year, 400) == 0);
+}
+
+const FooterParser = struct {
+    text: []const u8,
+    pos: usize = 0,
+
+    fn atEnd(p: *const FooterParser) bool {
+        return p.pos == p.text.len;
+    }
+
+    fn peek(p: *const FooterParser) ?u8 {
+        return if (p.atEnd()) null else p.text[p.pos];
+    }
+
+    fn eat(p: *FooterParser, c: u8) bool {
+        if (p.peek() != c) return false;
+        p.pos += 1;
+        return true;
+    }
+
+    fn name(p: *FooterParser) bool {
+        const start = p.pos;
+        if (p.eat('<')) {
+            while (p.peek()) |c| : (p.pos += 1) {
+                if (c == '>') break;
+            } else return false;
+            p.pos += 1;
+            return p.pos - start > 2;
+        }
+        while (p.peek()) |c| : (p.pos += 1) {
+            if (!std.ascii.isAlphabetic(c)) break;
+        }
+        return p.pos - start >= 3;
+    }
+
+    fn number(p: *FooterParser, max: i64) ?i64 {
+        const start = p.pos;
+        var value: i64 = 0;
+        while (p.peek()) |c| : (p.pos += 1) {
+            if (c < '0' or c > '9') break;
+            value = value * 10 + (c - '0');
+            if (value > max) return null;
+        }
+        return if (p.pos == start) null else value;
+    }
+
+    // [+|-]hh[:mm[:ss]] in seconds, as written.
+    fn clock(p: *FooterParser, max_hours: i64) ?i64 {
+        const negative = p.eat('-');
+        if (!negative) _ = p.eat('+');
+        var seconds = (p.number(max_hours) orelse return null) * 3600;
+        if (p.eat(':')) {
+            seconds += (p.number(59) orelse return null) * 60;
+            if (p.eat(':')) seconds += p.number(59) orelse return null;
+        }
+        return if (negative) -seconds else seconds;
+    }
+
+    fn rule(p: *FooterParser) ?Rule {
+        var result: Rule = undefined;
+        if (p.eat('M')) {
+            const month = p.number(12) orelse return null;
+            if (month < 1 or !p.eat('.')) return null;
+            const week = p.number(5) orelse return null;
+            if (week < 1 or !p.eat('.')) return null;
+            const weekday = p.number(6) orelse return null;
+            result = .{ .kind = .month_week_day, .a = month, .b = week, .c = weekday };
+        } else if (p.eat('J')) {
+            const day = p.number(365) orelse return null;
+            if (day < 1) return null;
+            result = .{ .kind = .julian, .a = day };
+        } else {
+            result = .{ .kind = .zero_based, .a = p.number(365) orelse return null };
+        }
+        if (p.eat('/')) result.time = p.clock(167) orelse return null;
+        return result;
+    }
+};
+
+// POSIX TZ offsets are the value added to local time to get UTC, so the footer's sign is the opposite of utoff
+// (RFC 8536 section 3.3).
+fn footerOffset(footer: []const u8, unix: i64) ?i64 {
+    var p: FooterParser = .{ .text = footer };
+    if (!p.name()) return null;
+    const standard = -(p.clock(24) orelse return null);
+    if (p.atEnd()) return standard;
+    if (!p.name()) return null;
+    const daylight = if (p.peek() == ',') standard + 3600 else -(p.clock(24) orelse return null);
+    if (!p.eat(',')) return null;
+    const start = p.rule() orelse return null;
+    if (!p.eat(',')) return null;
+    const end = p.rule() orelse return null;
+    if (!p.atEnd()) return null;
+
+    const local_days: u47 = @intCast(@divFloor(@max(unix + standard, 0), seconds_per_day));
+    const year: i64 = (std.time.epoch.EpochDay{ .day = local_days }).calculateYearDay().year;
+    const start_utc = start.localSeconds(year) - standard;
+    const end_utc = end.localSeconds(year) - daylight;
+    const in_daylight = if (start_utc < end_utc)
+        unix >= start_utc and unix < end_utc
+    else
+        unix >= start_utc or unix < end_utc;
+    return if (in_daylight) daylight else standard;
 }
 
 pub fn loadTestZone(allocator: std.mem.Allocator, path: []const u8) !std.tz.Tz {
@@ -100,4 +236,60 @@ test "local time" {
     out.clearRetainingCapacity();
     try formatLocal(&out.writer, 1796697420, null);
     try testing.expectEqualStrings("2026-12-08 02:37 UTC", out.written());
+}
+
+fn expectLocal(zone: *const std.tz.Tz, unix_text: []const u8, expected: []const u8) !void {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try formatLocal(&out.writer, parseUtc(unix_text).?, zone);
+    try testing.expectEqualStrings(expected, out.written());
+}
+
+test "a slim zone follows its footer" {
+    var zone = try loadTestZone(testing.allocator, @import("build_options").testdata_dir ++ "/tz/Europe-Berlin-slim");
+    defer zone.deinit();
+    try expectLocal(&zone, "2026-07-01 12:00:00", "2026-07-01 14:00");
+    try expectLocal(&zone, "2026-12-08 02:37:00", "2026-12-08 03:37");
+    try expectLocal(&zone, "2026-03-29 00:59:00", "2026-03-29 01:59");
+    try expectLocal(&zone, "2026-03-29 01:00:00", "2026-03-29 03:00");
+    try expectLocal(&zone, "2026-10-25 00:59:00", "2026-10-25 02:59");
+    try expectLocal(&zone, "2026-10-25 01:00:00", "2026-10-25 02:00");
+}
+
+test "footer rules" {
+    const at = struct {
+        fn utc(text: []const u8) i64 {
+            return parseUtc(text).?;
+        }
+    }.utc;
+    const aus = "AEST-10AEDT,M10.1.0,M4.1.0/3";
+    try testing.expectEqual(@as(?i64, 39600), footerOffset(aus, at("2026-01-15 00:00:00")));
+    try testing.expectEqual(@as(?i64, 36000), footerOffset(aus, at("2026-07-01 00:00:00")));
+    try testing.expectEqual(@as(?i64, 32400), footerOffset("JST-9", at("2026-07-01 00:00:00")));
+    try testing.expectEqual(@as(?i64, -3600), footerOffset("<-02>2<-01>,M3.5.0/-1,M10.5.0/0", at("2026-07-01 00:00:00")));
+    const julian = "XST-1XDT,J60/0,J300/0";
+    try testing.expectEqual(@as(?i64, 3600), footerOffset(julian, at("2028-02-29 22:59:59")));
+    try testing.expectEqual(@as(?i64, 7200), footerOffset(julian, at("2028-02-29 23:00:00")));
+    const zero_based = "XST-1XDT,59/0,299/0";
+    try testing.expectEqual(@as(?i64, 3600), footerOffset(zero_based, at("2028-02-28 22:59:59")));
+    try testing.expectEqual(@as(?i64, 7200), footerOffset(zero_based, at("2028-02-28 23:00:00")));
+    try testing.expectEqual(@as(?i64, null), footerOffset("garbage", at("2026-07-01 00:00:00")));
+    try testing.expectEqual(@as(?i64, null), footerOffset("CET-1CEST,M3.5", at("2026-07-01 00:00:00")));
+}
+
+test "before the first transition, time type 0 applies" {
+    var timetypes = [_]std.tz.Timetype{
+        .{ .offset = 7200, .flags = 1, .name_data = "XDT\x00\x00\x00".* },
+        .{ .offset = 3600, .flags = 0, .name_data = "XST\x00\x00\x00".* },
+    };
+    const transitions = [_]std.tz.Transition{.{ .ts = 1000, .timetype = &timetypes[1] }};
+    const zone: std.tz.Tz = .{
+        .allocator = testing.allocator,
+        .transitions = &transitions,
+        .timetypes = &timetypes,
+        .leapseconds = &.{},
+        .footer = null,
+    };
+    try testing.expectEqual(@as(i64, 7200), offsetAt(&zone, 999));
+    try testing.expectEqual(@as(i64, 3600), offsetAt(&zone, 1000));
 }

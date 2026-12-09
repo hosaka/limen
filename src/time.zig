@@ -293,3 +293,26 @@ test "before the first transition, time type 0 applies" {
     try testing.expectEqual(@as(i64, 7200), offsetAt(&zone, 999));
     try testing.expectEqual(@as(i64, 3600), offsetAt(&zone, 1000));
 }
+
+test "after the last transition, the footer applies, or the last transition's type when the footer cannot be parsed" {
+    var timetypes = [_]std.tz.Timetype{
+        .{ .offset = 7200, .flags = 0, .name_data = "XST\x00\x00\x00".* },
+        .{ .offset = 3600, .flags = 0, .name_data = "YST\x00\x00\x00".* },
+    };
+    const transitions = [_]std.tz.Transition{.{ .ts = 1000, .timetype = &timetypes[1] }};
+    var zone: std.tz.Tz = .{
+        .allocator = testing.allocator,
+        .transitions = &transitions,
+        .timetypes = &timetypes,
+        .leapseconds = &.{},
+        .footer = "JST-9",
+    };
+    try testing.expectEqual(@as(i64, 32400), offsetAt(&zone, 2000));
+    try testing.expectEqual(@as(i64, 32400), offsetAt(&zone, 1000));
+    try testing.expectEqual(@as(i64, 7200), offsetAt(&zone, 999));
+    const unusable = [_]?[]const u8{ "garbage", "CET-1CEST,M3.5", null };
+    for (unusable) |footer| {
+        zone.footer = footer;
+        try testing.expectEqual(@as(i64, 3600), offsetAt(&zone, 2000));
+    }
+}

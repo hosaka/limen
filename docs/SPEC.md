@@ -713,8 +713,8 @@ its marker lines: a limine directory needs at least one sub-entry.
 The hash suffix is BLAKE2b-512 in lowercase hex, the same output as `b2sum`. CONFIG.md ("Paths") documents the
 suffix. Limine accepts limen's digests and the long path lines: the VM test `test/vm/void/scenarios/snapshot-boot.sh`
 boots a snapshot entry (see [section 14](#14-milestones)). Limine also checks the digest: a store file changed
-after the capture stops the boot with a panic about the hash mismatch, which `test/vm/void/scenarios/store-corruption.sh` checks in
-the test VM.
+after the capture stops the boot with a panic about the hash mismatch, which
+`test/vm/void/scenarios/store-corruption.sh` checks in the test VM.
 
 ### 8.8 Booted into a snapshot
 

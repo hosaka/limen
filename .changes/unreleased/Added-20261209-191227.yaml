@@ -1,3 +1,0 @@
-kind: Added
-body: limen --version draws limen's icon with a short shimmer when run in a terminal; piped or with NO_COLOR set, it prints only the version
-time: 2026-12-09T19:12:27.374741925+09:00

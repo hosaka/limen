@@ -1,3 +1,0 @@
-kind: Added
-body: limen init adds the snapshots block on systems where snapshot support is active, and refuses in a snapshot boot
-time: 2026-12-09T05:32:26.52267278+09:00

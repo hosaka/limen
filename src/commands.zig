@@ -85,13 +85,13 @@ pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, job: anyt
 
 // A snapshot boot is refused before anything else is read and before the root check, so that neither an I/O error
 // nor a missing root can make the kernel hook fail (spec 8.8). The lock only guards the log line, which is left out
-// when the lock cannot be taken.
+// when the lock cannot be taken, without a word: the refusal is the one message.
 fn refuseInSnapshotBoot(ctx: *const Context, mode: Mode, command: []const u8, num: ?u32) Exit {
     var outcome: Outcome = .{};
     const exit = report.refuseSnapshotBoot(ctx, mode, &outcome, num);
     if (ctx.dry_run or !ctx.privileged) return exit;
-    const lock_file = acquireLock(ctx) catch return exit;
-    defer if (lock_file) |file| file.close(ctx.io);
+    const lock_file = lock.acquire(ctx.io, ctx.root, ctx.lock_timeout) catch return exit;
+    defer lock_file.close(ctx.io);
     appendLog(ctx, command, outcome.text);
     return exit;
 }
@@ -207,9 +207,14 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
         return outcome.fail(ctx, report.plan_out_of_memory, .{});
     const plan = switch (result) {
         .ok => |plan| plan,
-        .problem => |problem| return report.failProblem(ctx, target, conf, mode, input, problem, outcome),
+        .problem => |problem| return withLogSuffix(ctx, outcome, preface, report.failProblem(ctx, target, conf, mode, input, problem, outcome)),
     };
-    return report.finish(ctx, target, conf, input, snapshot_read.largest, plan, preface, outcome);
+    return withLogSuffix(ctx, outcome, preface, report.finish(ctx, target, conf, input, snapshot_read.largest, plan, preface, outcome));
+}
+
+fn withLogSuffix(ctx: *const Context, outcome: *Outcome, preface: report.Preface, exit: Exit) Exit {
+    if (exit == .failure) outcome.text = std.fmt.allocPrint(ctx.arena, "{s}{s}", .{ outcome.text, preface.log_suffix }) catch outcome.text;
+    return exit;
 }
 
 pub const stale_conf =
@@ -468,5 +473,34 @@ test "kernel-hook in a snapshot boot only warns, also without root" {
     try testing.expectEqualStrings("", out.written());
     try testing.expectEqualStrings("limen: warning: booted into snapshot 4, the ESP was not changed\n", err.written());
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, lock.path, .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, log.path, .{}));
+}
+
+test "a snapshot boot with the lock held prints only the refusal" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, true, true);
+    const held = try lock.acquire(testing.io, tmp.dir, .fromSeconds(1));
+    defer held.close(testing.io);
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+        .lock_timeout = .fromMilliseconds(200),
+        .live = .{ .mountinfo = active_live.mountinfo, .cmdline = "root=UUID=x rw rootflags=subvol=/@snapshots/3/snapshot\n" },
+    };
+    try testing.expectEqual(Exit.ok, sync(&ctx, .hook));
+    try testing.expectEqualStrings("limen: warning: booted into snapshot 3, the ESP was not changed\n", err.written());
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, log.path, .{}));
 }

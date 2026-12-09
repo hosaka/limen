@@ -122,6 +122,11 @@ The scenarios are in `test/vm/void/scenarios/`:
   the snapshot's subvolume, which shows that Limine accepts limen's hash suffixes and path lines. There `limen sync`
   refuses, the kernel hook only warns, `limen list` names the booted snapshot, and no file on the ESP changes but the
   initramfs that dracut rebuilds.
+- `esp-shortname-lower`: with `/boot` remounted with `shortname=lower`, so the ESP lists `efi` in lower case, the
+  kernels block, a snapshot entry and `limen list` still work.
+- `version`: `limen --version` prints only the version line without a terminal, and under a pty draws the icon above
+  it; `NO_COLOR`, `TERM=dumb`, a terminal under 16 columns or 9 rows, and a pipe on either stream leave only the
+  version line.
 - `store-corruption`: with one byte of a snapshot entry's store kernel changed on the ESP and that entry as
   `default_entry`, the VM reboots into Limine's hash mismatch panic and does not come back; the scenario reads the
   console for the message and stops QEMU itself.

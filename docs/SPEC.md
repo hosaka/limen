@@ -331,6 +331,12 @@ src/cli.zig           argument parsing (pure)
 src/config.zig        /etc/limen.conf parsing and defaults (pure)
 src/commands.zig      sync, list, init and kernel-hook: reading, planning, executing, messages, lock and log
 src/snapshot_commands.zig   capture, eliminate and the snapper plugin on top of commands.zig
+src/context.zig       the command context: root, config, writers, exit codes and the outcome of a run
+src/report.zig        messages describing problems and results of a run
+src/init_command.zig  the init command: locked run, planning and writing the block
+src/list_command.zig  the list command on top of list.zig
+src/icon.zig          limen's icon as terminal art for --version: rendering, shimmer and gating
+src/test_support.zig  helpers shared by the tests
 src/state.zig         reading everything the planner needs (I/O)
 src/plan.zig          the sync plan: limine.conf text and the actions on the ESP (pure)
 src/execute.zig       carrying out a plan (I/O)
@@ -357,6 +363,7 @@ src/lock.zig          the lock file (I/O)
 src/log.zig           /var/log/limen.log lines (I/O)
 src/reason.zig        error names as words for messages (pure)
 src/sync_cases_test.zig   the golden case runner (section 13)
+assets/               limen's icon and logo (pixel-art SVGs)
 dist/                 hook scripts, snapper plugin, example config, dracut snippet (section 9.4)
 testdata/             fixtures and golden files
 test/vm/              the VM test harness and its scenarios (section 13)

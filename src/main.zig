@@ -34,7 +34,7 @@ pub fn main(init: std.process.Init) !void {
             break :blk 0;
         },
         .version => blk: {
-            showIcon(init, io, stderr);
+            showIcon(init, stderr);
             try stdout.print("limen {s}\n", .{build_options.version});
             break :blk 0;
         },
@@ -125,7 +125,8 @@ fn readRunningCmdline(io: std.Io, arena: std.mem.Allocator) ?[]const u8 {
     return init_mod.kernelCmdline(arena, text) catch null;
 }
 
-fn showIcon(init: std.process.Init, io: std.Io, stderr: *std.Io.Writer) void {
+fn showIcon(init: std.process.Init, stderr: *std.Io.Writer) void {
+    const io = init.io;
     const stdout_tty = std.Io.File.stdout().isTty(io) catch return;
     const stderr_tty = std.Io.File.stderr().isTty(io) catch return;
     const env = init.environ_map;

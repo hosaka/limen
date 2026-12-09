@@ -30,6 +30,8 @@ const band_start: f32 = 6;
 const band_step: f32 = 1.5;
 const band_end: f32 = 22.5;
 const reach: f32 = 2.5;
+const peak_brightness: f32 = 0.85;
+const brightness_falloff: f32 = 0.35;
 
 fn baseColor(letter: u8) ?Rgb {
     return switch (letter) {
@@ -49,7 +51,7 @@ fn pixelColor(x: usize, y: usize, band: ?f32) ?Rgb {
     if (letter == '#' or letter == '.') return base;
     const distance = @abs(@as(f32, @floatFromInt(x + y)) - position);
     if (distance >= reach) return base;
-    const t = @max(0, 0.85 - 0.35 * distance);
+    const t = @max(0, peak_brightness - brightness_falloff * distance);
     var out: Rgb = undefined;
     for (&out, base, shine) |*channel, from, to| {
         const f: f32 = @floatFromInt(from);
@@ -108,14 +110,14 @@ fn writeCell(w: *std.Io.Writer, d: Depth, top: ?Rgb, bottom: ?Rgb) std.Io.Writer
 
 pub fn writeFrame(w: *std.Io.Writer, d: Depth, band: ?f32) std.Io.Writer.Error!void {
     for (0..rows_per_frame) |row| {
-        for (0..16) |x| {
+        for (0..pixels[0].len) |x| {
             try writeCell(w, d, pixelColor(x, 2 * row, band), pixelColor(x, 2 * row + 1, band));
         }
         try w.writeAll("\n");
     }
 }
 
-const rewind = "\x1b[8A";
+const rewind = std.fmt.comptimePrint("\x1b[{d}A", .{rows_per_frame});
 
 // Each frame is flushed on its own so the animation shows as it is drawn instead of all at once.
 pub fn play(w: *std.Io.Writer, io: std.Io, d: Depth, frame_delay: std.Io.Duration) !void {

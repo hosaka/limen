@@ -1,6 +1,6 @@
 <div align="center">
   <h1>Limen</h1>
-  <img src="assets/limen-icon.svg" alt="The limen icon: three stacked L shapes in lime green" width="140">
+  <img src="assets/limen-icon.svg" alt="The limen icon: three stacked L shapes in lime green" width="150">
 </div>
 
 [![AI:W WRITE](https://img.shields.io/badge/AI-WRITE-grey?style=flat&logoSize=auto&labelColor=13171f)](https://0rwx.com)
@@ -11,16 +11,16 @@ Limen keeps the [Limine](https://github.com/Limine-Bootloader/Limine) boot menu 
 
 `limen sync` rebuilds the kernels block of `limine.conf` from the installed kernels and refreshes the Limine EFI binary next to it. The newest kernel becomes the top-level menu entry and older kernels go into an "older kernels" directory, newest first. Everything outside the block is left untouched, and limine.conf is only rewritten when its content changes. limen reads the current state each time, so it never needs to be told what changed.
 
-With snapper, limen can also give snapshots their own boot entries, which boot a snapshot read-only with its changes kept in RAM; see [Snapshot entries](#snapshot-entries). They are optional: without them limen manages the kernel entries only and needs neither btrfs nor snapper.
+With snapper, limen can also give snapshots their own boot entries, which boot a snapshot read-only with its changes kept in RAM. See [Snapshot entries](#snapshot-entries). They are optional: without them limen manages the kernel entries only and needs neither btrfs nor snapper.
 
 ## Requirements
 
 - A UEFI system that boots Limine, with the EFI system partition (ESP) mounted at `/boot`. Set `esp` in `/etc/limen.conf` for another mount point.
 - The kernels on the ESP as `vmlinuz-<version>`, each with an optional `initramfs-<version>.img`, where `<version>` is the kernel's module directory in `/usr/lib/modules`. A kernel gets an entry only while `/usr/lib/modules/<version>/modules.builtin` exists, so files left behind by a removed kernel are skipped.
-- limine.conf on the ESP. limen looks for it in `EFI/limine/`, `EFI/BOOT/`, `limine/` and the root of the ESP, in that order; set `limine_conf` to name it.
+- limine.conf on the ESP. limen looks for it in `EFI/limine/`, `EFI/BOOT/`, `limine/` and the root of the ESP, in that order, set `limine_conf` to name it.
 - Zig 0.17.1 to build.
 
-Snapshot entries need btrfs, snapper and dracut on top; see [Snapshot entries](#snapshot-entries).
+Snapshot entries need btrfs, snapper and dracut on top. See [Snapshot entries](#snapshot-entries).
 
 ## Building and installing
 
@@ -45,7 +45,7 @@ The build does not install anything outside the binary. Deploy these files yours
 | `dist/dracut/limen.conf`                          | `/etc/dracut.conf.d/limen.conf`                |
 | `dist/limen.conf`                                 | `/etc/limen.conf`                              |
 
-`dist/void/` holds the kernel hook for Void Linux's xbps. It is a thin shim that runs `limen kernel-hook` from `/usr/local/bin`, or from `/usr/bin` when there is none there, and does nothing while limen is not installed. The `post-remove` entry is a symlink to the `post-install` script, so keep it a symlink when copying. On Void, kernel packages are preserved, so `xbps-remove` leaves a kernel's files in place and limen keeps its entry, without the deleted initramfs, until `vkpurge rm <version>` removes them. `dist/snapper/plugins/50-limen` is a snapper plugin, a shim of the same kind that runs `limen snapper-plugin`: it gives a new snapshot its entry and removes the entry of a deleted one. `dist/dracut/limen.conf` adds dracut's `overlayfs` module to the initramfs, which snapshot entries need. Both are only needed for [snapshot entries](#snapshot-entries). `dist/limen.conf` lists every setting, commented out with its default; limen runs without the file.
+`dist/void/` holds the kernel hook for Void Linux's xbps. It is a thin shim that runs `limen kernel-hook` from `/usr/local/bin`, or from `/usr/bin` when there is none there, and does nothing while limen is not installed. The `post-remove` entry is a symlink to the `post-install` script, so keep it a symlink when copying. On Void, kernel packages are preserved, so `xbps-remove` leaves a kernel's files in place and limen keeps its entry, without the deleted initramfs, until `vkpurge rm <version>` removes them. `dist/snapper/plugins/50-limen` is a snapper plugin, a shim of the same kind that runs `limen snapper-plugin`: it gives a new snapshot its entry and removes the entry of a deleted one. `dist/dracut/limen.conf` adds dracut's `overlayfs` module to the initramfs, which snapshot entries need. Both are only needed for [snapshot entries](#snapshot-entries). `dist/limen.conf` lists every setting, commented out with its default. Limen runs without the file.
 
 On other distributions, have the package manager run `limen kernel-hook` after a kernel or its initramfs is installed or removed. It does what `sync` does, but exits quietly when there is no ESP or no limine.conf (unless `limine_conf` names one), so a system that boots another way is left alone. It also keeps the kernel entries current, with a warning, when it cannot read the snapshot data.
 
@@ -61,17 +61,17 @@ limen [options] <command>
 | `list`                        | Show the ESP, limine.conf, the kernels, the snapshots and the store. |
 | `init`                        | Add the kernels block, the command line macro and, where snapshot entries can work, the snapshots block to limine.conf. |
 | `capture <N>...`              | Give snapper snapshot N an entry: store its kernel and initramfs on the ESP and add the entry. |
-| `eliminate <N>...`            | Remove the entry of snapshot N; the snapshot itself is kept.         |
-| `kernel-hook [<argument>...]` | Entry point for kernel hook scripts; not meant to be typed.          |
-| `snapper-plugin <action> <subvolume> <fstype> <number>` | Entry point for the snapper plugin; not meant to be typed. |
+| `eliminate <N>...`            | Remove the entry of snapshot N. The snapshot itself is kept.         |
+| `kernel-hook [<argument>...]` | Entry point for kernel hook scripts, not meant to be typed.          |
+| `snapper-plugin <action> <subvolume> <fstype> <number>` | Entry point for the snapper plugin, not meant to be typed. |
 
 | Option                | Purpose                                                                 |
 | --------------------- | ----------------------------------------------------------------------- |
-| `-n`, `--dry-run`     | Print the planned file actions and the new limine.conf; change nothing. |
-| `-c`, `--config FILE` | Config file (default `/etc/limen.conf`; a missing default file means defaults). |
-| `-r`, `--root DIR`    | Operate on the system mounted at DIR (default `/`); its snapshot entries are left as they are. |
-| `--cmdline VALUE`     | The value of the command line macro; only for `init`.                   |
-| `--force`             | Capture a snapshot again that already has an entry; only for `capture`. |
+| `-n`, `--dry-run`     | Print the planned file actions and the new limine.conf, change nothing. |
+| `-c`, `--config FILE` | Config file (default `/etc/limen.conf`, a missing default file means defaults). |
+| `-r`, `--root DIR`    | Operate on the system mounted at DIR (default `/`), its snapshot entries are left as they are. |
+| `--cmdline VALUE`     | The value of the command line macro, only for `init`.                   |
+| `--force`             | Capture a snapshot again that already has an entry, only for `capture`. |
 | `-v`, `--verbose`     | Explain decisions.                                                      |
 | `-h`, `--help`        | Show the help.                                                          |
 | `-V`, `--version`     | Show the version (with limen's icon when run in a terminal).            |
@@ -90,18 +90,18 @@ sudo limen init
 
 `init` adds these lines right before the first menu entry, or at the end of the file when there is none. Comment lines directly above the first entry stay with it, so the new lines go above them. When only the macro is missing, it goes directly above `# BEGIN limen kernels`:
 
-- the command line macro, `${CMDLINE}=...`, set to the running kernel's command line (without the `BOOT_IMAGE=` and `initrd=` parameters other bootloaders add), or to the value given with `--cmdline`;
-- the two marker lines, `# BEGIN limen kernels` and `# END limen kernels`, which delimit the kernels block;
-- on the running system (not under `--root`), when `/.snapshots` exists on the btrfs file system of `/`, the two marker lines of the snapshots block, `# BEGIN limen snapshots` and `# END limen snapshots` (see [Snapshot entries](#snapshot-entries)).
+- the command line macro, `${CMDLINE}=...`, set to the running kernel's command line (without the `BOOT_IMAGE=` and `initrd=` parameters other bootloaders add), or to the value given with `--cmdline`
+- the two marker lines, `# BEGIN limen kernels` and `# END limen kernels`, which delimit the kernels block
+- on the running system (not under `--root`), when `/.snapshots` exists on the btrfs file system of `/`, the two marker lines of the snapshots block, `# BEGIN limen snapshots` and `# END limen snapshots` (see [Snapshot entries](#snapshot-entries))
 
 It adds only what is missing, keeps the previous file as `limine.conf.old`, and does nothing when the file already has the kernels block and the macro. Under `--root`, the running kernel's command line is not the target's, so pass `--cmdline`. Then run `limen sync --dry-run` to see the entries, and `sudo limen sync` to write them.
 
-Existing entries stay as they are. limen's entry comes first in the menu, so Limine boots it by default once the block is filled, unless limine.conf sets `default_entry` or `remember_last_entry`; `init` warns about both. Delete the old entries for this system once limen's boot.
+Existing entries stay as they are. limen's entry comes first in the menu, so Limine boots it by default once the block is filled, unless limine.conf sets `default_entry` or `remember_last_entry`, `init` warns about both. Delete the old entries for this system once limen's boot.
 
 To do it by hand instead, limine.conf needs:
 
-- the line `# BEGIN limen kernels` and the line `# END limen kernels`, each exactly once, which delimit the block limen owns;
-- the line that defines the command line macro, `${CMDLINE}=...`, exactly once and with a value. The macro name can be changed with `cmdline_macro` in `/etc/limen.conf`.
+- the line `# BEGIN limen kernels` and the line `# END limen kernels`, each exactly once, which delimit the block limen owns
+- the line that defines the command line macro, `${CMDLINE}=...`, exactly once and with a value. The macro name can be changed with `cmdline_macro` in `/etc/limen.conf`
 
 For example:
 
@@ -137,12 +137,12 @@ With two kernels installed, `limen sync` turns the block into:
 # END limen kernels
 ```
 
-The entries are titled with `PRETTY_NAME` from `/etc/os-release`; set `title` in `/etc/limen.conf` to change
+The entries are titled with `PRETTY_NAME` from `/etc/os-release`, set `title` in `/etc/limen.conf` to change
 it.
 
 ## Snapshot entries
 
-A snapshot entry boots a snapper snapshot of `/` read-only, with a RAM overlay on top: the system comes up as it was when the snapshot was taken, and every change to `/` is lost at the next reboot. Only the root is the snapshot; file systems that its `/etc/fstab` mounts, such as a separate `/home` subvolume, are the live ones, and changes there stay. limen keeps its own copy of the kernel and initramfs each entry boots, on the ESP, so the entry still works after a kernel update has removed them from `/boot`.
+A snapshot entry boots a snapper snapshot of `/` read-only, with a RAM overlay on top: the system comes up as it was when the snapshot was taken, and every change to `/` is lost at the next reboot. Only the root is the snapshot. File systems that its `/etc/fstab` mounts, such as a separate `/home` subvolume, are the live ones, and changes there stay. limen keeps its own copy of the kernel and initramfs each entry boots, on the ESP, so the entry still works after a kernel update has removed them from `/boot`.
 
 Snapshot entries are optional. They need:
 
@@ -158,7 +158,7 @@ Snapshot entries are optional. They need:
 
   `limen init` adds them along with the kernels block when `/.snapshots` exists on the btrfs file system of `/`. In a limine.conf that already has the kernels block, add the two lines yourself, for example right below `# END limen kernels`. Without them, `sync` and the kernel hook leave snapshots alone, the plugin does nothing, and `limen capture` names the two lines.
 
-When snapper creates a snapshot, the plugin captures it: limen picks the newest kernel on the ESP that has an initramfs and whose modules are in the snapshot, copies the kernel and the initramfs into `<esp>/limen/store/`, and adds the entry. The store holds one copy of each file, named after its BLAKE2b hash, however many entries use it, so snapshots taken between kernel updates add no files. The entry's paths carry the full hash, and Limine checks it before booting. When snapper deletes a snapshot, the plugin removes its entry, and limen deletes the store files no entry uses any more; when a snapshot's description changes, so does its entry's title. `limen sync` never adds an entry, but it keeps the existing ones up to date and drops those of deleted snapshots.
+When snapper creates a snapshot, the plugin captures it: limen picks the newest kernel on the ESP that has an initramfs and whose modules are in the snapshot, copies the kernel and the initramfs into `<esp>/limen/store/`, and adds the entry. The store holds one copy of each file, named after its BLAKE2b hash, however many entries use it, so snapshots taken between kernel updates add no files. The entry's paths carry the full hash, and Limine checks it before booting. When snapper deletes a snapshot, the plugin removes its entry, and limen deletes the store files no entry uses any more. When a snapshot's description changes, so does its entry's title. `limen sync` never adds an entry, but it keeps the existing ones up to date and drops those of deleted snapshots.
 
 With the limine.conf from above and snapper's snapshots in an `@snapshots` subvolume, the block looks like this:
 
@@ -175,13 +175,13 @@ With the limine.conf from above and snapper's snapshots in an `@snapshots` subvo
 # END limen snapshots
 ```
 
-Entries are listed newest first, with the snapshot's number, local time and description. The command line is the macro's value with the snapshot's subvolume in `rootflags=` and with `rd.overlay=1`, which tells dracut to set up the overlay; `snapshot_cmdline_append` in `/etc/limen.conf` adds more parameters.
+Entries are listed newest first, with the snapshot's number, local time and description. The command line is the macro's value with the snapshot's subvolume in `rootflags=` and with `rd.overlay=1`, which tells dracut to set up the overlay, `snapshot_cmdline_append` in `/etc/limen.conf` adds more parameters.
 
 Three settings in `/etc/limen.conf` decide which snapshots keep an entry:
 
-- `max_entries` (default 10, `0` for no limit): only the newest snapshots keep their entries; the oldest are dropped first.
-- `reserve` (default `auto`): the free space limen leaves on the ESP, so that the next kernel install fits. `auto` is twice the size of the largest `vmlinuz-*` and the largest `initramfs-*.img` in the ESP root together; a number sets it in MiB. When free space would fall below it, limen drops the oldest entries to free their files in the store.
-- `skip_types`: snapper snapshot types (`single`, `pre`, `post`) that get no entry. `skip_types = post`, for example, keeps only the `pre` snapshot of each pre/post pair, the state before a change. It applies when a snapshot is captured; entries that exist stay.
+- `max_entries` (default 10, `0` for no limit): only the newest snapshots keep their entries, the oldest are dropped first.
+- `reserve` (default `auto`): the free space limen leaves on the ESP, so that the next kernel install fits. `auto` is twice the size of the largest `vmlinuz-*` and the largest `initramfs-*.img` in the ESP root together, a number sets it in MiB. When free space would fall below it, limen drops the oldest entries to free their files in the store.
+- `skip_types`: snapper snapshot types (`single`, `pre`, `post`) that get no entry. `skip_types = post`, for example, keeps only the `pre` snapshot of each pre/post pair, the state before a change. It applies when a snapshot is captured, entries that exist stay.
 
 Dropping an entry never deletes the snapshot. A capture that these limits would drop right away fails instead and says why, for example `limen: not enough space on /boot for snapshot 12: 40 MiB short of the reserve of 262 MiB, nothing was changed`.
 
@@ -190,7 +190,7 @@ To manage entries by hand, for example for snapshots taken before the plugin was
 ```sh
 sudo limen capture 12          # give snapshot 12 an entry
 sudo limen capture --force 12  # capture it again with the kernel and initramfs on the ESP now
-sudo limen eliminate 12        # remove its entry; the snapshot is kept
+sudo limen eliminate 12        # remove its entry, the snapshot is kept
 ```
 
 Both take several snapshot numbers, and `--dry-run` shows what they would do. `capture` refuses a snapshot that has no modules for any kernel on the ESP that has an initramfs, and one whose type `skip_types` leaves out.
@@ -217,7 +217,7 @@ Snapshot 10's entry boots the kernel from before the update, which is no longer 
 
 Don't install, update or reconfigure kernels while booted into a snapshot. limen's message that the ESP was not changed covers only limen's own writes: the kernel package still writes its files to the ESP, and the initramfs generator rebuilds the initramfs there from the snapshot. If it happened, boot the normal entry, then reinstall or reconfigure the kernel package.
 
-Without root, `list` may not be able to read the snapshots. It then still shows the kernels, and the snapshots section reads `could not read /.snapshots: permission denied, re-run as root to see the snapshot entries`; `sudo limen list` shows them.
+Without root, `list` may not be able to read the snapshots. It then still shows the kernels, and the snapshots section reads `could not read /.snapshots: permission denied, re-run as root to see the snapshot entries`, `sudo limen list` shows them.
 
 When the plugin fails, for example because the ESP has no room for a snapshot's kernel and initramfs above the reserve, snapper prints `Server-side plugin '/usr/lib/snapper/plugins/50-limen' failed.` and exits 1, but it still creates or deletes the snapshot. snapper does not show the plugin's output: the reason is in `/var/log/limen.log`, or in `/var/log/snapper.log` when limen could not start at all, for example because `/etc/limen.conf` is invalid. After fixing the cause, `sudo limen capture <N>` adds a missing entry, and `sudo limen sync` drops the entry of a snapshot that is gone.
 
@@ -225,9 +225,9 @@ To stop using snapshot entries, remove the two marker lines of the snapshots blo
 
 ## Development
 
-`zig build test` runs the unit and golden tests, and `just test` adds the self-test of the shell harness. The acceptance tests boot a virtual machine under QEMU and run limen in it; they are described in `test/vm/README.md`.
+`zig build test` runs the unit and golden tests, and `just test` adds the self-test of the shell harness. The acceptance tests boot a virtual machine under QEMU and run limen in it, they are described in `test/vm/README.md`.
 
-The linters are pinned in `mise.toml`. Run `just init` once to install them and the git hook, which runs every check on commit; `just lint` runs the same checks on the whole tree. Zig is not managed by mise: use the one on your `PATH` or set `ZIG`.
+The linters are pinned in `mise.toml`. Run `just init` once to install them and the git hook, which runs every check on commit, `just lint` runs the same checks on the whole tree. Zig is not managed by mise: use the one on your `PATH` or set `ZIG`.
 
 # AI Use
 

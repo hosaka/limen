@@ -292,13 +292,6 @@ fn readRecords(io: Io, arena: Allocator, target: Target, failure: *ReadFailure) 
     };
 }
 
-fn hasSnapshot(found: []const snapshots.Snapshot, num: u32) bool {
-    for (found) |snapshot| {
-        if (snapshot.num == num) return true;
-    }
-    return false;
-}
-
 // One check per record, of the record's own kernel, so that a sync does not list every snapshot's modules.
 fn recordsMissingModules(
     io: Io,
@@ -311,7 +304,7 @@ fn recordsMissingModules(
 ) ![]const u32 {
     var missing: std.ArrayList(u32) = .empty;
     for (records) |stored| {
-        if (!hasSnapshot(found, stored.num)) continue;
+        if (snapshots.findSnapshot(found, stored.num) == null) continue;
         const marker = try std.fmt.allocPrint(arena, "{s}/{d}/{s}/{s}", .{
             relative(config.snapshots_dir), stored.num, snapshots.snapshot_leaf, try layout.modulesMarker(arena, stored.record.kernel),
         });

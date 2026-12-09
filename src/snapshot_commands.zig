@@ -187,11 +187,8 @@ fn inListing(store_files: []const store.StoreFile, digest: *const record.Digest)
 /// snapshot has no modules for gets no entry.
 fn hasEntry(input: snapshots.Input, num: u32) bool {
     if (std.mem.findScalar(u32, input.missing_modules, num) != null) return false;
-    for (input.records) |stored| {
-        if (stored.num != num) continue;
-        return inListing(input.store, &stored.record.vmlinuz) and inListing(input.store, &stored.record.initramfs);
-    }
-    return false;
+    const stored = store.findRecord(input.records, num) orelse return false;
+    return inListing(input.store, &stored.vmlinuz) and inListing(input.store, &stored.initramfs);
 }
 
 /// Plans the sync that carries the change in `ready.snapshots`, then reports or executes it.

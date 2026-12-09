@@ -355,10 +355,7 @@ fn printSnapshotDecisions(
 
 fn hasEntry(entries: plan_mod.SnapshotEntries, num: u32) bool {
     if (std.mem.findScalar(u32, entries.unrendered, num) != null) return false;
-    for (entries.kept) |stored| {
-        if (stored.num == num) return true;
-    }
-    return false;
+    return store.findRecord(entries.kept, num) != null;
 }
 
 fn isDropped(drops: []const snapshots.Drop, num: u32) bool {

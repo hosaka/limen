@@ -144,9 +144,7 @@ fn readListedSnapshots(
     const listed = try ctx.arena.alloc(list_mod.ListedSnapshot, read.snapshots.len);
     for (read.snapshots, listed) |snapshot, *row| {
         row.* = .{ .num = snapshot.num, .info = snapshot.info, .entry_kernel = null, .no_entry_reason = null };
-        for (planned.kept) |kept| {
-            if (kept.num == snapshot.num) row.entry_kernel = kept.record.kernel;
-        }
+        if (store.findRecord(planned.kept, snapshot.num)) |kept| row.entry_kernel = kept.kernel;
         if (row.entry_kernel != null) continue;
         row.no_entry_reason = for (planned.drops) |drop| {
             if (drop.num == snapshot.num) break report.dropReasonText(drop.reason);

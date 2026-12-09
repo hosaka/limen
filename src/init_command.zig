@@ -38,7 +38,7 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
     };
     const add_snapshots = env.support == .active;
     const prepared = init_mod.prepare(ctx.arena, text, macro_name, cmdline_arg orelse ctx.running_cmdline, add_snapshots) catch
-        return outcome.fail(ctx, "planning failed: out of memory, nothing was changed", .{});
+        return outcome.fail(ctx, report.plan_out_of_memory, .{});
     const change = switch (prepared) {
         .ready => {
             ctx.out.print("limen: {s} is already set up, nothing was changed\n", .{conf.display}) catch {};

@@ -1,6 +1,5 @@
 const std = @import("std");
 const Io = std.Io;
-const Dir = Io.Dir;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const Config = @import("config.zig").Config;
@@ -21,6 +20,9 @@ const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
 const commands = @import("commands.zig");
 const reason = @import("reason.zig").reason;
+
+pub const read_out_of_memory = "could not read the system state: out of memory";
+pub const plan_out_of_memory = "planning failed: out of memory, nothing was changed";
 
 pub fn describeProblem(ctx: *const Context, problem: limine_conf.Problem, conf_display: []const u8) []const u8 {
     var buffer: Io.Writer.Allocating = .init(ctx.arena);
@@ -45,7 +47,7 @@ pub fn printNeedsRoot(w: *Io.Writer, command: []const u8) void {
 }
 
 fn readFailureMessage(ctx: *const Context, err: anyerror, failure: state.ReadFailure) []const u8 {
-    if (err == error.OutOfMemory) return "could not read the system state: out of memory, nothing was changed";
+    if (err == error.OutOfMemory) return read_out_of_memory ++ ", nothing was changed";
     return std.fmt.allocPrint(ctx.arena, "could not read {s}: {s}, nothing was changed", .{ failure.path, reason(failure.err) }) catch "out of memory";
 }
 
@@ -112,7 +114,7 @@ pub fn failProblem(
         },
         .capture_refused => |refused| {
             const text = describeRefusal(ctx, target, input, refused) catch
-                return outcome.fail(ctx, "planning failed: out of memory, nothing was changed", .{});
+                return outcome.fail(ctx, plan_out_of_memory, .{});
             return outcome.fail(ctx, "{s}, nothing was changed", .{text});
         },
     }

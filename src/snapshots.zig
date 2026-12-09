@@ -27,7 +27,7 @@ pub const Support = union(enum) { active: struct { subvol_prefix: []const u8 }, 
 pub const Booted = union(enum) { normal, snapshot: ?u32 };
 pub const Environment = struct { support: Support, booted: Booted };
 
-const snapshot_leaf = "snapshot";
+pub const snapshot_leaf = "snapshot";
 
 fn snapshotNumber(subvol: []const u8, prefix: []const u8) ?u32 {
     const rest = std.mem.trimStart(u8, subvol, "/");
@@ -119,7 +119,6 @@ pub const Outcome = union(enum) {
     capture_refused: struct { num: u32, reason: DropReason, missing: u64 },
 };
 
-const name_len = 32;
 const description_limit = 60;
 
 const Candidate = struct { stored: store.Stored, is_capture: bool };
@@ -129,17 +128,17 @@ fn byNumber(_: void, a: Candidate, b: Candidate) bool {
 }
 
 fn nameOf(digest: *const record.Digest) []const u8 {
-    return digest[0..name_len];
+    return digest[0..store.name_len];
 }
 
-fn findSnapshot(input: Input, num: u32) ?Snapshot {
-    for (input.snapshots) |snapshot| {
+pub fn findSnapshot(found: []const Snapshot, num: u32) ?Snapshot {
+    for (found) |snapshot| {
         if (snapshot.num == num) return snapshot;
     }
     return null;
 }
 
-fn inStore(input: Input, capture: ?Capture, digest: *const record.Digest) bool {
+fn digestStored(input: Input, capture: ?Capture, digest: *const record.Digest) bool {
     for (input.store) |f| {
         if (std.mem.eql(u8, f.name, nameOf(digest))) return true;
     }
@@ -221,7 +220,7 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
     var kept: std.ArrayList(Candidate) = .empty;
 
     for (candidates.items) |c| {
-        if (c.is_capture or findSnapshot(input, c.stored.num) != null) {
+        if (c.is_capture or findSnapshot(input.snapshots, c.stored.num) != null) {
             try kept.append(arena, c);
         } else {
             try drops.append(arena, .{ .num = c.stored.num, .reason = .snapshot_deleted });
@@ -244,7 +243,7 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
     kept = .empty;
     for (present.items) |*c| {
         const capture = if (c.is_capture) findCapture(input, c.stored.num) else null;
-        if (inStore(input, capture, &c.stored.record.vmlinuz) and inStore(input, capture, &c.stored.record.initramfs)) {
+        if (digestStored(input, capture, &c.stored.record.vmlinuz) and digestStored(input, capture, &c.stored.record.initramfs)) {
             try kept.append(arena, c.*);
         } else if (c.is_capture) {
             return .{ .capture_refused = .{ .num = c.stored.num, .reason = .store_file_missing, .missing = 0 } };
@@ -280,7 +279,7 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
 
     var unrendered: std.ArrayList(u32) = .empty;
     for (kept_records) |stored| {
-        const snapshot = findSnapshot(input, stored.num);
+        const snapshot = findSnapshot(input.snapshots, stored.num);
         if (snapshot == null or snapshot.?.info == null) try unrendered.append(arena, stored.num);
     }
 
@@ -323,7 +322,7 @@ fn renderEntries(arena: Allocator, input: Input, kept: []const store.Stored) All
     while (i > 0) {
         i -= 1;
         const stored = kept[i];
-        const info = (findSnapshot(input, stored.num) orelse continue).info orelse continue;
+        const info = (findSnapshot(input.snapshots, stored.num) orelse continue).info orelse continue;
         if (!directory_written) {
             const title = try limine_conf.sanitizeLine(arena, input.title);
             out.writer.print("/{s} snapshots\n    comment: read-only root with a RAM overlay, changes are lost at reboot\n", .{title}) catch return error.OutOfMemory;

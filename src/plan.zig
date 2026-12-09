@@ -133,13 +133,6 @@ fn storeCopies(arena: Allocator, captures: []const snapshots.Capture) Allocator.
     return copies.items;
 }
 
-fn findRecord(records: []const store.Stored, num: u32) ?record.Record {
-    for (records) |stored| {
-        if (stored.num == num) return stored.record;
-    }
-    return null;
-}
-
 fn sameRecord(a: record.Record, b: record.Record) bool {
     return std.mem.eql(u8, a.kernel, b.kernel) and std.mem.eql(u8, &a.vmlinuz, &b.vmlinuz) and std.mem.eql(u8, &a.initramfs, &b.initramfs);
 }
@@ -147,7 +140,7 @@ fn sameRecord(a: record.Record, b: record.Record) bool {
 fn recordWrites(arena: Allocator, input: snapshots.Input) Allocator.Error![]const store.Stored {
     var writes: std.ArrayList(store.Stored) = .empty;
     for (input.captures) |c| {
-        if (findRecord(input.records, c.num)) |existing| {
+        if (store.findRecord(input.records, c.num)) |existing| {
             if (sameRecord(existing, c.record)) continue;
         }
         try writes.append(arena, .{ .num = c.num, .record = c.record });
@@ -158,7 +151,7 @@ fn recordWrites(arena: Allocator, input: snapshots.Input) Allocator.Error![]cons
 fn recordDeletes(arena: Allocator, input: snapshots.Input, drops: []const snapshots.Drop, two_phases: bool) Allocator.Error![]const u32 {
     var deletes: std.ArrayList(u32) = .empty;
     for (input.eliminated) |num| {
-        if (findRecord(input.records, num) != null) try deletes.append(arena, num);
+        if (store.findRecord(input.records, num) != null) try deletes.append(arena, num);
     }
     for (drops) |drop| try deletes.append(arena, drop.num);
     // The first phase deletes the store files that only a replaced record names, so the record goes with them: if
@@ -166,7 +159,7 @@ fn recordDeletes(arena: Allocator, input: snapshots.Input, drops: []const snapsh
     // record writes and would remove the new record.
     if (two_phases) {
         for (input.captures) |c| {
-            const existing = findRecord(input.records, c.num) orelse continue;
+            const existing = store.findRecord(input.records, c.num) orelse continue;
             if (!sameRecord(existing, c.record)) try deletes.append(arena, c.num);
         }
     }

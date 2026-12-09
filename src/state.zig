@@ -193,17 +193,16 @@ pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, co
 }
 
 const info_file = "info.xml";
-const snapshot_leaf = "snapshot";
 
 fn byNum(_: void, a: snapshots.Snapshot, b: snapshots.Snapshot) bool {
     return a.num < b.num;
 }
 
 fn readVersionsInSnapshot(io: Io, arena: Allocator, snapshots_dir: Dir, num_name: []const u8) Allocator.Error![]const []const u8 {
-    const path = try std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ num_name, snapshot_leaf, layout.modules_dir });
+    const path = try std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ num_name, snapshots.snapshot_leaf, layout.modules_dir });
     const modules = snapshots_dir.openDir(io, path, .{ .iterate = true }) catch return &.{};
     defer modules.close(io);
-    const snapshot_root = snapshots_dir.openDir(io, try std.fmt.allocPrint(arena, "{s}/{s}", .{ num_name, snapshot_leaf }), .{}) catch return &.{};
+    const snapshot_root = snapshots_dir.openDir(io, try std.fmt.allocPrint(arena, "{s}/{s}", .{ num_name, snapshots.snapshot_leaf }), .{}) catch return &.{};
     defer snapshot_root.close(io);
     var versions: std.ArrayList([]const u8) = .empty;
     var it = modules.iterate();
@@ -308,7 +307,7 @@ fn recordsMissingModules(
     for (records) |stored| {
         if (!hasSnapshot(found, stored.num)) continue;
         const marker = try std.fmt.allocPrint(arena, "{s}/{d}/{s}/{s}", .{
-            relative(config.snapshots_dir), stored.num, snapshot_leaf, try layout.modulesMarker(arena, stored.record.kernel),
+            relative(config.snapshots_dir), stored.num, snapshots.snapshot_leaf, try layout.modulesMarker(arena, stored.record.kernel),
         });
         target.root.access(io, marker, .{}) catch |err| switch (err) {
             error.FileNotFound => try missing.append(arena, stored.num),

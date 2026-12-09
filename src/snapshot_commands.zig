@@ -68,7 +68,7 @@ const PluginJob = struct {
                 // snapper has just created snapshot N, so a record N belongs to an older snapshot whose number snapper
                 // reused after it was deleted: it is replaced, or removed when the new snapshot gets no entry.
                 const numbers = [_]u32{self.num};
-                const stale = hasRecord(ready.snapshots.records, self.num);
+                const stale = store.findRecord(ready.snapshots.records, self.num) != null;
                 if (stale and skipsType(ctx, ready, self.num)) {
                     ready.snapshots.eliminated = &numbers;
                     return planAndFinish(ctx, .plugin, target, conf, &ready, .{ .eliminated = &numbers }, outcome);
@@ -86,7 +86,7 @@ const PluginJob = struct {
 };
 
 fn skipsType(ctx: *const Context, ready: Ready, num: u32) bool {
-    const snapshot = findSnapshot(ready.snapshots.snapshots, num) orelse return false;
+    const snapshot = snapshots.findSnapshot(ready.snapshots.snapshots, num) orelse return false;
     const info = snapshot.info orelse return false;
     return snapshots.skips(ctx.config.skip_types, info.kind);
 }
@@ -100,7 +100,7 @@ fn without(arena: Allocator, found: []const snapshots.Snapshot, num: u32) Alloca
 }
 
 fn outOfMemory(ctx: *const Context, outcome: *Outcome) Exit {
-    return outcome.fail(ctx, "planning failed: out of memory, nothing was changed", .{});
+    return outcome.fail(ctx, report.plan_out_of_memory, .{});
 }
 
 const Ready = struct {
@@ -176,20 +176,6 @@ fn uniqueSorted(arena: Allocator, numbers: []const u32) Allocator.Error![]const 
     return sorted[0..len];
 }
 
-fn findSnapshot(found: []const snapshots.Snapshot, num: u32) ?snapshots.Snapshot {
-    for (found) |snapshot| {
-        if (snapshot.num == num) return snapshot;
-    }
-    return null;
-}
-
-fn hasRecord(records: []const store.Stored, num: u32) bool {
-    for (records) |stored| {
-        if (stored.num == num) return true;
-    }
-    return false;
-}
-
 fn inListing(store_files: []const store.StoreFile, digest: *const record.Digest) bool {
     for (store_files) |f| {
         if (std.mem.eql(u8, f.name, digest[0..store.name_len])) return true;
@@ -230,12 +216,11 @@ const Change = union(enum) {
         var planned: Io.Writer.Allocating = .init(arena);
         var done: Io.Writer.Allocating = .init(arena);
         var log: Io.Writer.Allocating = .init(arena);
-        self.write(target, plan, &planned.writer, &done.writer, &log.writer) catch return error.OutOfMemory;
+        self.write(arena, target, plan, &planned.writer, &done.writer, &log.writer) catch return error.OutOfMemory;
         return .{ .planned = planned.written(), .done = done.written(), .log = log.written() };
     }
 
-    fn write(self: Change, target: state.Target, plan: plan_mod.Plan, planned: *Io.Writer, done: *Io.Writer, log: *Io.Writer) Io.Writer.Error!void {
-        const esp_display = std.mem.trimEnd(u8, target.esp_display, "/");
+    fn write(self: Change, arena: Allocator, target: state.Target, plan: plan_mod.Plan, planned: *Io.Writer, done: *Io.Writer, log: *Io.Writer) (Allocator.Error || Io.Writer.Error)!void {
         switch (self) {
             .captured => |captured| {
                 for (captured, 0..) |c, i| {
@@ -245,12 +230,12 @@ const Change = union(enum) {
                     try log.print("{s}captured {d} (kernel {s}, {d} new bytes)", .{ if (i == 0) "" else ", ", c.num, c.kernel, c.new_bytes });
                 }
                 for (plan.store_copies) |copy| {
-                    try planned.print("limen: would copy {s}/{s} to {s}/{s}/{s}\n", .{
-                        esp_display, copy.source, esp_display, store.store_dir, copy.digest[0..store.name_len],
-                    });
+                    const source = try state.espDisplayPath(arena, target, copy.source);
+                    const store_path = try state.espDisplayPath(arena, target, store.store_dir);
+                    try planned.print("limen: would copy {s} to {s}/{s}\n", .{ source, store_path, copy.digest[0..store.name_len] });
                 }
                 for (plan.record_writes) |stored| {
-                    try planned.print("limen: would write {s}/{s}/{d}\n", .{ esp_display, store.records_dir, stored.num });
+                    try planned.print("limen: would write {s}/{d}\n", .{ try state.espDisplayPath(arena, target, store.records_dir), stored.num });
                 }
             },
             .eliminated => |eliminated| {
@@ -337,7 +322,7 @@ const CaptureJob = struct {
 
     /// Checks that snapshot `num` can be captured and picks its kernel.
     fn pick(self: CaptureJob, ctx: *const Context, ready: Ready, num: u32, outcome: *Outcome) Pick {
-        const snapshot = findSnapshot(ready.snapshots.snapshots, num) orelse
+        const snapshot = snapshots.findSnapshot(ready.snapshots.snapshots, num) orelse
             return refusal(ctx, "snapshot {d} does not exist in {s}", .{ num, snapshotsDisplay(ctx) });
         const info = snapshot.info orelse
             return refusal(ctx, "{s}/{d}/info.xml is not valid", .{ snapshotsDisplay(ctx), num });
@@ -401,7 +386,7 @@ const CaptureJob = struct {
                     return error.Reported;
                 };
                 const name = digest[0..store.name_len];
-                if (inStore(store_files, name, source.size)) continue;
+                if (storeHasFile(store_files, name, source.size)) continue;
                 // Each capture lists every file it needs from the store, so planning finds them all; a file two
                 // captures share is copied once, and its bytes count for the first of them.
                 try new_files.append(ctx.arena, .{ .digest = digest.*, .size = source.size, .source = source.name });
@@ -422,7 +407,7 @@ const CaptureJob = struct {
 };
 
 // A store file of the same size is taken to be the same file, so the common capture writes nothing (spec 8.4).
-fn inStore(store_files: []const store.StoreFile, name: []const u8, size: u64) bool {
+fn storeHasFile(store_files: []const store.StoreFile, name: []const u8, size: u64) bool {
     for (store_files) |f| {
         if (std.mem.eql(u8, f.name, name) and f.size == size) return true;
     }
@@ -457,7 +442,7 @@ const EliminateJob = struct {
         };
         const numbers = uniqueSorted(ctx.arena, self.numbers) catch return outOfMemory(ctx, outcome);
         for (numbers) |num| {
-            if (!hasRecord(ready.snapshots.records, num)) return outcome.fail(ctx, "snapshot {d} has no entry, nothing was changed", .{num});
+            if (store.findRecord(ready.snapshots.records, num) == null) return outcome.fail(ctx, "snapshot {d} has no entry, nothing was changed", .{num});
         }
         ready.snapshots.eliminated = numbers;
         return planAndFinish(ctx, .interactive, target, conf, &ready, .{ .eliminated = numbers }, outcome);

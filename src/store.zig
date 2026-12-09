@@ -111,6 +111,13 @@ pub fn listStore(io: Io, arena: Allocator, esp_dir: Dir) !Listing {
 }
 
 pub const Stored = struct { num: u32, record: record.Record };
+
+pub fn findRecord(records: []const Stored, num: u32) ?record.Record {
+    for (records) |stored| {
+        if (stored.num == num) return stored.record;
+    }
+    return null;
+}
 pub const Records = struct { records: []const Stored, temporary: []const []const u8 };
 
 /// The number that `name` spells in canonical decimal, without a sign, leading zeros or underscores.

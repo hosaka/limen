@@ -27,7 +27,7 @@ fn readBootedKernel(ctx: *const Context) ?[]const u8 {
 
 fn printListReadFailure(ctx: *const Context, err: anyerror, failure: state.ReadFailure) void {
     if (err == error.OutOfMemory) {
-        ctx.err.writeAll("limen: could not read the system state: out of memory\n") catch {};
+        ctx.err.writeAll("limen: " ++ report.read_out_of_memory ++ "\n") catch {};
         return;
     }
     ctx.err.print("limen: could not read {s}: {s}\n", .{ failure.path, reason(failure.err) }) catch {};
@@ -56,11 +56,11 @@ pub fn list(ctx: *const Context) Exit {
         return .failure;
     };
     const discovery = layout.discover(ctx.arena, layout_input) catch {
-        ctx.err.writeAll("limen: could not read the system state: out of memory\n") catch {};
+        ctx.err.writeAll("limen: " ++ report.read_out_of_memory ++ "\n") catch {};
         return .failure;
     };
     const env = commands.snapshotEnvironment(ctx) catch {
-        ctx.err.writeAll("limen: could not read the system state: out of memory\n") catch {};
+        ctx.err.writeAll("limen: " ++ report.read_out_of_memory ++ "\n") catch {};
         return .failure;
     };
     const listed, const unreadable = if (readListedSnapshots(ctx, target, env, discovery.kernels, &read_failure)) |listed|

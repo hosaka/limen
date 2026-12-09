@@ -63,7 +63,7 @@ pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, job: anyt
     defer conf.dir.close(io);
 
     const env = snapshotEnvironment(ctx) catch {
-        ctx.err.writeAll("limen: could not read the system state: out of memory, nothing was changed\n") catch {};
+        ctx.err.writeAll("limen: " ++ report.read_out_of_memory ++ ", nothing was changed\n") catch {};
         return .failure;
     };
     switch (env.booted) {
@@ -204,7 +204,7 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
     input.temporary_files = snapshot_read.temporary_files;
 
     const result = plan_mod.planSync(ctx.arena, input) catch
-        return outcome.fail(ctx, "planning failed: out of memory, nothing was changed", .{});
+        return outcome.fail(ctx, report.plan_out_of_memory, .{});
     const plan = switch (result) {
         .ok => |plan| plan,
         .problem => |problem| return report.failProblem(ctx, target, conf, mode, input, problem, outcome),

@@ -130,6 +130,13 @@ fn showIcon(init: std.process.Init, io: std.Io, stderr: *std.Io.Writer) void {
     const stderr_tty = std.Io.File.stderr().isTty(io) catch return;
     const env = init.environ_map;
     if (!icon.shouldShow(stdout_tty, stderr_tty, env.get("NO_COLOR"), env.get("TERM"))) return;
+    var winsize: std.posix.winsize = .{ .row = 0, .col = 0, .xpixel = 0, .ypixel = 0 };
+    const result = io.operate(.{ .device_io_control = .{
+        .file = std.Io.File.stderr(),
+        .code = std.posix.T.IOCGWINSZ,
+        .arg = &winsize,
+    } }) catch return;
+    if (result.device_io_control < 0 or !icon.fits(winsize.col, winsize.row)) return;
     icon.play(stderr, io, icon.depth(env.get("COLORTERM")), .fromMilliseconds(40)) catch {};
 }
 

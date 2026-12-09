@@ -938,7 +938,8 @@ Options:
 ```
 
 `--version` also draws limen's icon with a short shimmer on stderr, ahead of the version line on stdout, when stdout
-and stderr are both terminals, `NO_COLOR` is unset or empty and `TERM` is set and not `dumb`. In every other case the
+and stderr are both terminals, stderr's terminal is at least 16 columns wide and 9 rows tall (a size that cannot be
+read counts as too small), `NO_COLOR` is unset or empty and `TERM` is set and not `dumb`. In every other case the
 output is exactly `limen <version>` on stdout and nothing on stderr.
 
 Exit codes: 0 success or nothing to do (`capture` of snapshots that all have an entry already); 1 error (the

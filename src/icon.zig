@@ -65,6 +65,10 @@ pub fn shouldShow(stdout_tty: bool, stderr_tty: bool, no_color: ?[]const u8, ter
     return !std.mem.eql(u8, name, "dumb");
 }
 
+pub fn fits(columns: u16, rows: u16) bool {
+    return columns >= pixels[0].len and rows > rows_per_frame;
+}
+
 pub fn depth(colorterm: ?[]const u8) Depth {
     const value = colorterm orelse return .ansi256;
     if (std.mem.eql(u8, value, "truecolor") or std.mem.eql(u8, value, "24bit")) return .truecolor;
@@ -169,6 +173,14 @@ test "the icon shows only on a color terminal on both streams" {
     try std.testing.expect(shouldShow(true, true, "", "xterm"));
     try std.testing.expect(!shouldShow(true, true, null, "dumb"));
     try std.testing.expect(!shouldShow(true, true, null, null));
+}
+
+test "the icon needs a terminal of at least 16 columns and 9 rows" {
+    try std.testing.expect(fits(16, 9));
+    try std.testing.expect(fits(80, 24));
+    try std.testing.expect(!fits(15, 24));
+    try std.testing.expect(!fits(80, 8));
+    try std.testing.expect(!fits(0, 0));
 }
 
 test "truecolor needs COLORTERM to say so" {

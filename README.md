@@ -44,7 +44,7 @@ The build does not install anything outside the binary. Deploy these files yours
 
 `dist/void/` holds the kernel hook for Void Linux's xbps. It is a thin shim that runs `limen kernel-hook` from `/usr/local/bin`, or from `/usr/bin` when there is none there, and does nothing while limen is not installed. The `post-remove` entry is a symlink to the `post-install` script, so keep it a symlink when copying. On Void, kernel packages are preserved, so `xbps-remove` leaves a kernel's files in place and limen keeps its entry, without the deleted initramfs, until `vkpurge rm <version>` removes them. `dist/snapper/plugins/50-limen` is a snapper plugin, a shim of the same kind that runs `limen snapper-plugin`: it gives a new snapshot its entry and removes the entry of a deleted one. `dist/dracut/limen.conf` adds dracut's `overlayfs` module to the initramfs, which snapshot entries need. Both are only needed for [snapshot entries](#snapshot-entries). `dist/limen.conf` lists every setting, commented out with its default; limen runs without the file.
 
-On other distributions, have the package manager run `limen kernel-hook` after a kernel or its initramfs is installed or removed. It does what `sync` does, but exits quietly when there is no ESP or no limine.conf (unless `limine_conf` names one), so a system that boots another way is left alone.
+On other distributions, have the package manager run `limen kernel-hook` after a kernel or its initramfs is installed or removed. It does what `sync` does, but exits quietly when there is no ESP or no limine.conf (unless `limine_conf` names one), so a system that boots another way is left alone. It also keeps the kernel entries current, with a warning, when it cannot read the snapshot data.
 
 ## Commands
 
@@ -210,11 +210,11 @@ snapshots
    3  2026-11-02 09:15  single  fresh install          no entry (no modules for any kernel on the ESP)
 ```
 
-Without root, `list` may not be able to read the snapshots. It then still shows the kernels, and the snapshots section reads `could not read /.snapshots: permission denied, run 'sudo limen list' to see the snapshot entries`.
-
 Snapshot 10's entry boots the kernel from before the update, which is no longer in `/boot`. After booting a snapshot entry, the first line reads `booted   snapshot 10 (kernel 6.18.60_1)`. The ESP still belongs to the installed system then, so `sync`, `capture`, `eliminate` and `init` refuse to change it, and the kernel hook and the plugin leave it alone, so that installing a package inside the snapshot does not fail.
 
 Don't install, update or reconfigure kernels while booted into a snapshot. limen's message that the ESP was not changed covers only limen's own writes: the kernel package still writes its files to the ESP, and the initramfs generator rebuilds the initramfs there from the snapshot. If it happened, boot the normal entry, then reinstall or reconfigure the kernel package.
+
+Without root, `list` may not be able to read the snapshots. It then still shows the kernels, and the snapshots section reads `could not read /.snapshots: permission denied, run 'sudo limen list' to see the snapshot entries`.
 
 When the plugin fails, for example because the ESP has no room for a snapshot's kernel and initramfs above the reserve, snapper prints `Server-side plugin '/usr/lib/snapper/plugins/50-limen' failed.` and exits 1, but it still creates or deletes the snapshot. snapper does not show the plugin's output: the reason is in `/var/log/limen.log`, or in `/var/log/snapper.log` when limen could not start at all, for example because `/etc/limen.conf` is invalid. After fixing the cause, `sudo limen capture <N>` adds a missing entry, and `sudo limen sync` drops the entry of a snapshot that is gone.
 

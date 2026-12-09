@@ -95,7 +95,7 @@ fn printListReadFailure(ctx: *const Context, err: anyerror, failure: state.ReadF
     ctx.err.print("limen: could not read {s}: {s}\n", .{ failure.path, reason(failure.err) }) catch {};
 }
 
-// Reading the snapshot data can need more than the ESP and limine.conf, which stay readable without root.
+// The snapshot data can need more access than the kernels do, so without root a permission error there must not hide the kernels.
 fn listCanSkipSnapshots(err: anyerror, privileged: bool) bool {
     return !privileged and (err == error.AccessDenied or err == error.PermissionDenied);
 }

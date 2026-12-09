@@ -781,10 +781,11 @@ an image build chroot) and in snapshot mode. `ROOTDIR` is `.` and the working di
 `--root .` resolves to `/` on a normal update and snapshot support stays active.
 
 When the hook cannot read the snapshot data (a malformed record, an unreadable store), it copies the snapshots
-block through unchanged, still updates the kernel entries and exits 0, so a kernel change reaches the menu.
+block through unchanged and still updates the kernel entries, so a kernel change reaches the menu. The snapshot data
+alone does not make the hook fail; its exit code is whatever the kernel part decides.
 It prints `limen: warning: could not read <path>: <reason>, snapshot entries were left as they are` and appends
 `, snapshot entries left as they are (could not read <path>: <reason>)` to its log line. `sync`, `capture`,
-`eliminate`, `init` and the snapper plugin still fail on the same problem.
+`eliminate` and the snapper plugin still fail on the same problem.
 
 `kernel-hook` accepts and ignores any arguments: xbps passes the package name and version, other
 distributions' hook mechanisms pass other things, and limen rebuilds from state either way. Only the script
@@ -965,7 +966,9 @@ or `no entry` with the reason limen knows (`invalid info.xml`, `skip_types`,
 UTC with a `UTC` suffix when `/etc/localtime` cannot be read. `list` takes no lock and needs no root.
 
 Without root, `list` may be unable to read the snapshot data (a snapshot directory or `info.xml` that only root
-can read). It then prints the rest, and the snapshots section is one line, `  could not read <path>: <reason>,
+can read, or limine.conf itself, in which case it does not know whether the snapshots pair exists). The `could not
+read` line appears whenever `list` without root cannot read what it needs to show the snapshots, and names the file
+it could not read. It then prints the rest, and the snapshots section is one line, `  could not read <path>: <reason>,
 run 'sudo limen list' to see the snapshot entries`, with the esp line's store size left out when the store cannot
 be listed either. Only a permission error without root is handled this way: as root, or for any other read
 failure, `list` fails naming the file as before.

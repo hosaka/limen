@@ -1,5 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
+const fuzz_support = @import("fuzz_support.zig");
 
 const seconds_per_day = 86400;
 
@@ -330,5 +331,116 @@ test "after the last transition, the footer applies, or the last transition's ty
     for (unusable) |footer| {
         zone.footer = footer;
         try testing.expectEqual(@as(i64, 3600), offsetAt(&zone, 2000));
+    }
+}
+
+test "fuzz: snapper dates print back and any zone prints a date" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzTime, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzTime(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var date_buf: [19]u8 = undefined;
+    const structured = smith.value(bool);
+    const text = if (structured) drawStructuredDate(smith, &date_buf) else drawRandomDate(smith, &date_buf);
+    const parsed = parseUtc(text);
+    if (structured) try testing.expect(parsed != null);
+
+    const zone = if (smith.value(bool)) try drawZone(smith, arena) else null;
+
+    // Years before 1970 are clamped to the epoch by formatLocal.
+    const unix = parsed orelse return;
+    if (std.mem.order(u8, text[0..4], "1970") != .lt) {
+        var buf: [64]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        try formatLocal(&w, unix, null);
+        try testing.expectEqualStrings(text[0..16] ++ " UTC", w.buffered());
+    }
+    if (zone) |z| {
+        var buf: [64]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        try formatLocal(&w, unix, &z);
+    }
+}
+
+fn drawStructuredDate(smith: *testing.Smith, buf: *[19]u8) []const u8 {
+    const year = smith.valueRangeAtMost(u16, 0, 9999);
+    const month = smith.valueRangeAtMost(u4, 1, 12);
+    const days = std.time.epoch.getDaysInMonth(year, @fromBackingInt(month));
+    const day = smith.valueRangeAtMost(u8, 1, days);
+    const hour = smith.valueRangeAtMost(u8, 0, 23);
+    const minute = smith.valueRangeAtMost(u8, 0, 59);
+    const second = smith.valueRangeAtMost(u8, 0, 59);
+    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2}", .{
+        year, month, day, hour, minute, second,
+    }) catch unreachable;
+}
+
+fn drawRandomDate(smith: *testing.Smith, buf: *[19]u8) []const u8 {
+    const alphabet = "0123456789-: ";
+    for (buf) |*c| c.* = alphabet[smith.index(alphabet.len)];
+    if (smith.value(bool)) {
+        for ([_]usize{ 4, 7 }) |at| buf[at] = '-';
+        buf[10] = ' ';
+        for ([_]usize{ 13, 16 }) |at| buf[at] = ':';
+    }
+    return buf;
+}
+
+fn drawZone(smith: *testing.Smith, arena: std.mem.Allocator) !std.tz.Tz {
+    const timetypes = try arena.alloc(std.tz.Timetype, smith.valueRangeAtMost(u8, 1, 4));
+    for (timetypes) |*timetype| timetype.* = .{
+        .offset = smith.valueRangeAtMost(i32, std.math.minInt(i32) + 1, std.math.maxInt(i32)),
+        .flags = smith.value(u8),
+        .name_data = "XXX\x00\x00\x00".*,
+    };
+
+    const first_ts = parseUtc("0000-01-01 00:00:00").?;
+    const last_ts = parseUtc("9999-12-31 23:59:59").?;
+    const transitions = try arena.alloc(std.tz.Transition, smith.valueRangeAtMost(u8, 0, 4));
+    for (transitions) |*transition| transition.* = .{
+        .ts = smith.valueRangeAtMost(i64, first_ts, last_ts),
+        .timetype = &timetypes[smith.index(timetypes.len)],
+    };
+    std.mem.sort(std.tz.Transition, transitions, {}, struct {
+        fn lessThan(_: void, a: std.tz.Transition, b: std.tz.Transition) bool {
+            return a.ts < b.ts;
+        }
+    }.lessThan);
+
+    return .{
+        .allocator = arena,
+        .transitions = transitions,
+        .timetypes = timetypes,
+        .leapseconds = &.{},
+        .footer = try drawFooter(smith, arena),
+    };
+}
+
+fn drawFooter(smith: *testing.Smith, arena: std.mem.Allocator) !?[]const u8 {
+    const known = [_][]const u8{
+        "UTC0",
+        "EST5EDT,M3.2.0,M11.1.0",
+        "CET-1CEST,M3.5.0,M10.5.0/3",
+        "<+0330>-3:30",
+        "<-03>3",
+        "IST-2IDT,M3.4.4/26,M10.5.0",
+        "XXX3YYY,J60/2,300/25",
+        "AAA-24BBB,0/0,J365/25",
+    };
+    switch (smith.index(3)) {
+        0 => return null,
+        1 => return known[smith.index(known.len)],
+        else => {
+            const alphabet = "<>+-:,./0123456789ABCDEFGHJMNOPSTUVWXYZ";
+            const footer = try arena.alloc(u8, smith.valueRangeAtMost(u8, 0, 40));
+            for (footer) |*c| c.* = alphabet[smith.index(alphabet.len)];
+            return footer;
+        },
     }
 }

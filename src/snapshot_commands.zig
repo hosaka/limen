@@ -298,7 +298,7 @@ const CaptureJob = struct {
                 .exit => |exit| return .{ .exit = exit },
             }
         }
-        if (reportAlready(ctx, already.items, picked.items.len == 0, outcome)) |exit| return .{ .exit = exit };
+        if (picked.items.len == 0) return .{ .exit = reportAlready(ctx, already.items, outcome) };
 
         const hashed = hashSources(ctx, target, ready.snapshots.store, picked.items, outcome) catch |err| switch (err) {
             error.Reported => return .{ .exit = .failure },
@@ -316,6 +316,7 @@ const CaptureJob = struct {
                 else => return .{ .exit = report.failProblem(ctx, target, conf, self.mode, ready.input, problem, outcome) },
             },
         };
+        printAlready(ctx, already.items);
         const change: Change = .{ .captured = hashed.captured };
         const preface = change.preface(ctx.arena, target, plan) catch return .{ .exit = outOfMemory(ctx, outcome) };
         return .{ .planned = .{ .plan = plan, .preface = preface } };
@@ -349,16 +350,20 @@ const CaptureJob = struct {
         return state.displayPath(ctx.arena, ctx.root_display, dir) catch dir;
     }
 
-    /// Reports the snapshots that already have an entry; returns the exit when that is all there is to do.
-    fn reportAlready(ctx: *const Context, already: []const u32, nothing_else: bool, outcome: *Outcome) ?Exit {
-        const suffix = if (nothing_else) ", nothing was changed" else "";
+    const already_message = "snapshot {d} already has an entry (--force captures it again)";
+
+    fn printAlready(ctx: *const Context, already: []const u32) void {
+        for (already) |num| ctx.out.print("limen: " ++ already_message ++ "\n", .{num}) catch {};
+    }
+
+    /// Ends a run in which every snapshot already has an entry.
+    fn reportAlready(ctx: *const Context, already: []const u32, outcome: *Outcome) Exit {
+        const message = already_message ++ ", nothing was changed";
         var log: Io.Writer.Allocating = .init(ctx.arena);
         for (already, 0..) |num, i| {
-            const message = "snapshot {d} already has an entry (--force captures it again){s}";
-            ctx.out.print("limen: " ++ message ++ "\n", .{ num, suffix }) catch {};
-            log.writer.print("{s}" ++ message, .{ if (i == 0) "" else "; ", num, suffix }) catch {};
+            ctx.out.print("limen: " ++ message ++ "\n", .{num}) catch {};
+            log.writer.print("{s}" ++ message, .{ if (i == 0) "" else "; ", num }) catch {};
         }
-        if (!nothing_else) return null;
         outcome.text = log.written();
         return .ok;
     }

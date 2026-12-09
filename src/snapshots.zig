@@ -101,7 +101,8 @@ pub const Input = struct {
 };
 
 pub const DropReason = enum { snapshot_deleted, no_modules, store_file_missing, max_entries, reserve };
-pub const Drop = struct { num: u32, reason: DropReason };
+/// `had_entry` is false for a record that outlived its entry; only the caller that parsed limine.conf knows.
+pub const Drop = struct { num: u32, reason: DropReason, had_entry: bool = true };
 
 pub const Planned = struct {
     kept: []const store.Stored,

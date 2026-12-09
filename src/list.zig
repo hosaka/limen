@@ -53,9 +53,8 @@ fn divide(dividend: u128, divisor: u128, rounding: Rounding) u128 {
 }
 
 fn formatSizeRounded(w: *std.Io.Writer, bytes: u64, rounding: Rounding) std.Io.Writer.Error!void {
-    if (bytes < gib) {
-        return w.print("{d} MiB", .{divide(bytes, mib, rounding)});
-    }
+    const mebibytes = divide(bytes, mib, rounding);
+    if (mebibytes < gib / mib) return w.print("{d} MiB", .{mebibytes});
     const hundredths = divide(@as(u128, bytes) * 100, gib, rounding);
     try w.print("{d}.{d:0>2} GiB", .{ hundredths / 100, hundredths % 100 });
 }
@@ -214,6 +213,13 @@ test "formatSize" {
     try expectSize(formatSize, "262 MiB", 262 << 20);
     try expectSize(formatSize, "1 MiB", (1 << 20) + (1 << 20) * 4 / 10);
     try expectSize(formatSize, "0 MiB", 0);
+}
+
+test "formatSize moves to GiB when the rounded MiB reaches 1024" {
+    try expectSize(formatSize, "1.00 GiB", (1023 << 20) + (1 << 19));
+    try expectSize(formatSize, "1023 MiB", 1023 << 20);
+    try expectSize(formatSize, "1.00 GiB", 1 << 30);
+    try expectSize(formatSizeRoundedUp, "1.00 GiB", (1 << 30) - 1);
 }
 
 test "formatSizeRoundedUp never shows less than the size" {

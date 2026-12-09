@@ -105,7 +105,7 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
             plan.record_deletes = try recordDeletes(arena, snapshot_input, planned.drops, planned.interim_entries != null);
             plan.store_deletes = planned.delete_store;
             plan.temporary_deletes = input.temporary_files;
-            plan.drops = planned.drops;
+            plan.drops = try withEntryFlags(arena, planned.drops, input.conf_text[parsed.snapshots.?.start..parsed.snapshots.?.end]);
             plan.snapshot_entries = .{
                 .kept = planned.kept,
                 .unrendered = planned.unrendered,
@@ -146,6 +146,22 @@ fn recordWrites(arena: Allocator, input: snapshots.Input) Allocator.Error![]cons
         try writes.append(arena, .{ .num = c.num, .record = c.record });
     }
     return writes.items;
+}
+
+fn withEntryFlags(arena: Allocator, drops: []const snapshots.Drop, block: []const u8) Allocator.Error![]const snapshots.Drop {
+    const flagged = try arena.dupe(snapshots.Drop, drops);
+    for (flagged) |*drop| drop.had_entry = blockHasEntry(block, drop.num);
+    return flagged;
+}
+
+fn blockHasEntry(block: []const u8, num: u32) bool {
+    var prefix_buffer: [16]u8 = undefined;
+    const prefix = std.fmt.bufPrint(&prefix_buffer, "//{d}  ", .{num}) catch unreachable;
+    var lines: limine_conf.LineIterator = .{ .text = block };
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line.content, prefix)) return true;
+    }
+    return false;
 }
 
 fn recordDeletes(arena: Allocator, input: snapshots.Input, drops: []const snapshots.Drop, two_phases: bool) Allocator.Error![]const u32 {

@@ -264,7 +264,10 @@ fn plural(count: usize, one: []const u8, many: []const u8) []const u8 {
 }
 
 fn printDrops(w: *Io.Writer, drops: []const snapshots.Drop) Io.Writer.Error!void {
-    for (drops) |drop| try w.print("limen: dropped the entry of snapshot {d}: {s}\n", .{ drop.num, dropReasonText(drop.reason) });
+    for (drops) |drop| {
+        const what = if (drop.had_entry) "dropped the entry of" else "removed the leftover record of";
+        try w.print("limen: {s} snapshot {d}: {s}\n", .{ what, drop.num, dropReasonText(drop.reason) });
+    }
 }
 
 fn startPart(w: *Io.Writer, first: *bool) Io.Writer.Error!void {
@@ -394,6 +397,20 @@ fn printDefaultKernel(ctx: *const Context, plan: plan_mod.Plan) void {
         ctx.out.print("{s}{s}", .{ if (i == 0) "" else ", ", kernel.version }) catch {};
     }
     ctx.out.writeAll("\n") catch {};
+}
+
+test "printDrops names a record without an entry as a leftover" {
+    var buffer: [256]u8 = undefined;
+    var w: Io.Writer = .fixed(&buffer);
+    try printDrops(&w, &.{
+        .{ .num = 2, .reason = .snapshot_deleted },
+        .{ .num = 3, .reason = .snapshot_deleted, .had_entry = false },
+    });
+    try testing.expectEqualStrings(
+        "limen: dropped the entry of snapshot 2: snapshot deleted\n" ++
+            "limen: removed the leftover record of snapshot 3: snapshot deleted\n",
+        w.buffered(),
+    );
 }
 
 test "a copy that fails after space was freed says limine.conf lacks the new entries" {

@@ -39,7 +39,7 @@ pub const help_text =
     \\  capture <N>...       Store the kernel and initramfs for snapper snapshot N and
     \\                       add its entry. --force captures a snapshot again that
     \\                       already has an entry.
-    \\  eliminate <N>...     Remove the entry of snapshot N; the snapshot itself is
+    \\  eliminate <N>...     Remove the entry of snapshot N. the snapshot itself is
     \\                       kept.
     \\
     \\Integration entry points (run by hooks and plugins, not meant to be typed):
@@ -47,10 +47,10 @@ pub const help_text =
     \\  snapper-plugin <action> <subvolume> <fstype> <number>
     \\
     \\Options:
-    \\  -n, --dry-run        Print the planned file actions and the new limine.conf;
+    \\  -n, --dry-run        Print the planned file actions and the new limine.conf,
     \\                       change nothing.
-    \\  -c, --config <file>  Config file (default /etc/limen.conf; a missing default
-    \\                       file means defaults).
+    \\  -c, --config <file>  Config file (/etc/limen.conf if not given or built-in
+    \\                       defaults).
     \\  -r, --root <dir>     Operate on the system mounted at <dir> (default /).
     \\  -v, --verbose        Explain decisions.
     \\  -h, --help           Show this help.

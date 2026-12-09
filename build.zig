@@ -9,6 +9,7 @@ pub fn build(b: *std.Build) void {
     options.addOption([]const u8, "version", zon.version);
     options.addOptionPathDirectory("dist_dir", b.path("dist"));
     options.addOptionPathDirectory("testdata_dir", b.path("testdata"));
+    options.addOptionPathDirectory("fuzz_corpus_dir", b.path("test/fuzz/corpus"));
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -31,4 +32,15 @@ pub fn build(b: *std.Build) void {
     // The golden cases read testdata/ at run time, which the build cache does not track.
     run_tests.has_side_effects = true;
     b.step("test", "Run unit tests").dependOn(&run_tests.step);
+
+    const fuzz_tests = b.addTest(.{
+        .root_module = mod,
+        .filters = &.{"fuzz: "},
+        // Only the LLVM backend records the coverage the fuzzer steers by.
+        .use_llvm = true,
+    });
+    const run_fuzz_tests = b.addRunArtifact(fuzz_tests);
+    // The saved inputs are read at run time, which the build cache does not track.
+    run_fuzz_tests.has_side_effects = true;
+    b.step("fuzz", "Run the fuzz tests, add --fuzz to fuzz them").dependOn(&run_fuzz_tests.step);
 }

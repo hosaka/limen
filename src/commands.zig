@@ -495,8 +495,15 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
         return failRead(ctx, outcome, err, read_failure);
     };
     input.booted = env.booted;
-    const snapshot_read = readSnapshotInput(ctx, target, input, env, ctx.verbose, &read_failure) catch |err| {
-        return failRead(ctx, outcome, err, read_failure);
+    var preface: Preface = .{};
+    const snapshot_read = readSnapshotInput(ctx, target, input, env, ctx.verbose, &read_failure) catch |err| fallback: {
+        // The hook runs inside a package transaction: a kernel change must still reach the menu, so only the
+        // snapshots block is given up and left as it is.
+        if (mode != .hook or err == error.OutOfMemory) return failRead(ctx, outcome, err, read_failure);
+        const reason_text = reason(err);
+        ctx.err.print("limen: warning: could not read {s}: {s}, snapshot entries were left as they are\n", .{ read_failure.path, reason_text }) catch {};
+        preface.log_suffix = std.fmt.allocPrint(ctx.arena, ", snapshot entries left as they are (could not read {s}: {s})", .{ read_failure.path, reason_text }) catch "";
+        break :fallback SnapshotRead{};
     };
     input.snapshots = snapshot_read.snapshots;
     input.temporary_files = snapshot_read.temporary_files;
@@ -507,7 +514,7 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
         .ok => |plan| plan,
         .problem => |problem| return failProblem(ctx, target, conf, mode, input, problem, outcome),
     };
-    return finish(ctx, target, conf, input, snapshot_read.largest, plan, .{}, outcome);
+    return finish(ctx, target, conf, input, snapshot_read.largest, plan, preface, outcome);
 }
 
 pub fn failProblem(
@@ -571,6 +578,8 @@ pub const Preface = struct {
     done: []const u8 = "",
     /// Put before the sync's outcome in the log line.
     log: []const u8 = "",
+    /// Put after the sync's outcome in the log line.
+    log_suffix: []const u8 = "",
 };
 
 /// Explains, prints (dry run) or executes a plan and reports it, with the command's preface first.
@@ -637,7 +646,7 @@ pub fn finish(
     } else {
         ctx.out.print("limen: {s} unchanged\n", .{conf.display}) catch {};
     }
-    outcome.text = logOutcome(ctx.arena, preface.log, plan, conf_state) catch "";
+    outcome.text = logOutcome(ctx.arena, preface.log, plan, conf_state, preface.log_suffix) catch "";
     return .ok;
 }
 
@@ -774,7 +783,7 @@ fn isDropped(drops: []const snapshots.Drop, num: u32) bool {
     return false;
 }
 
-fn logOutcome(arena: Allocator, prefix: []const u8, plan: plan_mod.Plan, conf_state: []const u8) Allocator.Error![]const u8 {
+fn logOutcome(arena: Allocator, prefix: []const u8, plan: plan_mod.Plan, conf_state: []const u8, suffix: []const u8) Allocator.Error![]const u8 {
     var text: Io.Writer.Allocating = .init(arena);
     const w = &text.writer;
     if (prefix.len > 0) w.print("{s}, ", .{prefix}) catch return error.OutOfMemory;
@@ -790,6 +799,7 @@ fn logOutcome(arena: Allocator, prefix: []const u8, plan: plan_mod.Plan, conf_st
     for (plan.drops, 0..) |drop, i| {
         w.print("{s}{d}", .{ if (i == 0) ", dropped " else ", ", drop.num }) catch return error.OutOfMemory;
     }
+    w.writeAll(suffix) catch return error.OutOfMemory;
     return text.written();
 }
 

@@ -313,7 +313,8 @@ limen owns `<esp>/limen/` and nothing else on the ESP, apart from the marker blo
   ```
 
   `limen 1` is a format version. A record with an unknown version or a malformed line is an error, not
-  something to skip silently. Snapshot titles, dates and descriptions are not stored; they are read from
+  something to skip silently, except that the kernel hook then leaves the snapshots block as it is and updates the
+  kernel entries (section 9.1). Snapshot titles, dates and descriptions are not stored; they are read from
   snapper's metadata at render time, so a changed description shows up at the next sync.
 
 There is no JSON manifest, no machine-id directory and no cache: the record directory is the manifest, and
@@ -778,6 +779,12 @@ The `60-` prefix orders it after `20-initramfs` (dracut) and `50-bootsize`. `ker
 lenient exit codes of an integration entry point: exit 0 when there is no limine.conf (another boot loader, or
 an image build chroot) and in snapshot mode. `ROOTDIR` is `.` and the working directory is the target root, so
 `--root .` resolves to `/` on a normal update and snapshot support stays active.
+
+When the hook cannot read the snapshot data (a malformed record, an unreadable store), it copies the snapshots
+block through unchanged, still updates the kernel entries and exits 0, so a kernel change reaches the menu.
+It prints `limen: warning: could not read <path>: <reason>, snapshot entries were left as they are` and appends
+`, snapshot entries left as they are (could not read <path>: <reason>)` to its log line. `sync`, `capture`,
+`eliminate`, `init` and the snapper plugin still fail on the same problem.
 
 `kernel-hook` accepts and ignores any arguments: xbps passes the package name and version, other
 distributions' hook mechanisms pass other things, and limen rebuilds from state either way. Only the script

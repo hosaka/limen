@@ -34,7 +34,7 @@ fn snapshotNumber(subvol: []const u8, prefix: []const u8) ?u32 {
     const wanted = std.mem.trimStart(u8, prefix, "/");
     if (!std.mem.startsWith(u8, rest, wanted)) return null;
     const below = rest[wanted.len..];
-    if (below.len == 0 or below[0] != '/') return null;
+    if (wanted.len > 0 and (below.len == 0 or below[0] != '/')) return null;
     var parts = std.mem.splitScalar(u8, std.mem.trimStart(u8, below, "/"), '/');
     const number = std.fmt.parseInt(u32, parts.next() orelse return null, 10) catch return null;
     const leaf = parts.next() orelse return null;
@@ -917,4 +917,5 @@ test "environment ignores the trailing newline of /proc/cmdline" {
 test "a subvolume that only starts with the snapshots prefix is not a snapshot" {
     try testing.expectEqual(@as(?u32, null), snapshotNumber("/@snapshots4/snapshot", "/@snapshots"));
     try testing.expectEqual(@as(?u32, 4), snapshotNumber("/@snapshots/4/snapshot", "/@snapshots"));
+    try testing.expectEqual(@as(?u32, 4), snapshotNumber("/4/snapshot", "/"));
 }

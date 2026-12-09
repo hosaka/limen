@@ -2,7 +2,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
-const rootflags_prefix = "rootflags=";
+const rootflags_name = "rootflags";
+const rootflags_prefix = rootflags_name ++ "=";
 const subvol_prefix = "subvol=";
 const subvolid_prefix = "subvolid=";
 
@@ -29,13 +30,45 @@ pub fn tokenize(arena: Allocator, text: []const u8) Allocator.Error![]const []co
     return list.items;
 }
 
+/// A `rootflags` parameter cut around the flags dracut reads from it. dracut-getarg drops the quotes that open the
+/// parameter and its value, and with them one quote at the parameter's end. A rewrite puts the new flags between
+/// `head` and `tail`, so the quotes stay where dracut looks for them.
+const Rootflags = struct { head: []const u8, flags: []const u8, tail: []const u8 };
+
+const no_rootflags: Rootflags = .{ .head = rootflags_prefix, .flags = "", .tail = "" };
+
+fn parseRootflags(token: []const u8) ?Rootflags {
+    const quoted = std.mem.startsWith(u8, token, "\"");
+    const unquoted = token[@intFromBool(quoted)..];
+    if (!std.mem.startsWith(u8, unquoted, rootflags_name)) return null;
+    const after = unquoted[rootflags_name.len..];
+    if (after.len == 0 or (quoted and std.mem.eql(u8, after, "\""))) {
+        return .{ .head = if (quoted) "\"" ++ rootflags_prefix else rootflags_prefix, .flags = "", .tail = after };
+    }
+    if (after[0] != '=') return null;
+    var head_len = token.len - after.len + 1;
+    const value_quoted = head_len < token.len and token[head_len] == '"';
+    if (value_quoted) head_len += 1;
+    const value = token[head_len..];
+    const closed = (quoted or value_quoted) and std.mem.endsWith(u8, value, "\"");
+    return .{
+        .head = token[0..head_len],
+        .flags = if (closed) value[0 .. value.len - 1] else value,
+        .tail = if (closed) "\"" else "",
+    };
+}
+
 fn lastRootflags(text: []const u8) ?[]const u8 {
     var found: ?[]const u8 = null;
     var it: Tokens = .{ .text = text };
     while (it.next()) |token| {
-        if (std.mem.startsWith(u8, token, rootflags_prefix)) found = token[rootflags_prefix.len..];
+        if (parseRootflags(token)) |rootflags| found = rootflags.flags;
     }
     return found;
+}
+
+pub fn hasRootflags(text: []const u8) bool {
+    return lastRootflags(text) != null;
 }
 
 pub fn rootflagsSubvol(text: []const u8) ?[]const u8 {
@@ -59,10 +92,10 @@ pub fn hasTokens(text: []const u8, wanted: []const []const u8) bool {
     return true;
 }
 
-fn rewriteRootflags(arena: Allocator, flags: []const u8, subvol: []const u8) Allocator.Error![]const u8 {
+fn rewriteRootflags(arena: Allocator, rootflags: Rootflags, subvol: []const u8) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(arena, rootflags_prefix);
-    var options = std.mem.splitScalar(u8, flags, ',');
+    try out.appendSlice(arena, rootflags.head);
+    var options = std.mem.splitScalar(u8, rootflags.flags, ',');
     while (options.next()) |option| {
         if (std.mem.startsWith(u8, option, subvol_prefix)) continue;
         if (std.mem.startsWith(u8, option, subvolid_prefix)) continue;
@@ -72,7 +105,17 @@ fn rewriteRootflags(arena: Allocator, flags: []const u8, subvol: []const u8) All
     }
     try out.appendSlice(arena, subvol_prefix);
     try out.appendSlice(arena, subvol);
+    try out.appendSlice(arena, rootflags.tail);
     return out.items;
+}
+
+/// The subvolume goes into `rootflags` unquoted. Quoting would keep whitespace in one parameter, but dracut's
+/// mount-root.sh copies `rootflags` unescaped into an fstab line and remounts from it.
+pub fn fitsRootflags(subvol: []const u8) bool {
+    for (subvol) |c| {
+        if (std.ascii.isWhitespace(c) or std.ascii.isControl(c) or c == ',' or c == '"') return false;
+    }
+    return true;
 }
 
 fn contains(tokens: []const []const u8, token: []const u8) bool {
@@ -93,13 +136,13 @@ pub fn snapshotCmdline(
     var tokens: std.ArrayList([]const u8) = .empty;
     var last_rootflags: ?usize = null;
     for (base_tokens) |token| {
-        if (std.mem.startsWith(u8, token, rootflags_prefix)) last_rootflags = tokens.items.len;
+        if (parseRootflags(token) != null) last_rootflags = tokens.items.len;
         try tokens.append(arena, token);
     }
     if (last_rootflags) |index| {
-        tokens.items[index] = try rewriteRootflags(arena, tokens.items[index][rootflags_prefix.len..], subvol);
+        tokens.items[index] = try rewriteRootflags(arena, parseRootflags(tokens.items[index]).?, subvol);
     } else {
-        try tokens.append(arena, try rewriteRootflags(arena, "", subvol));
+        try tokens.append(arena, try rewriteRootflags(arena, no_rootflags, subvol));
     }
     for (overlay) |token| {
         if (!contains(tokens.items, token)) try tokens.append(arena, token);
@@ -177,4 +220,47 @@ test "token lookup" {
     try testing.expect(!hasTokens("root=UUID=x rd.overlay=10", &.{"rd.overlay=1"}));
     try testing.expect(!hasTokens("acpi_osi=\"rd.overlay=1 x\"", &.{"rd.overlay=1"}));
     try testing.expect(hasTokens("root=UUID=x", &.{}));
+}
+
+test "a quoted rootflags value is rewritten inside its quotes" {
+    try expectCmdline(
+        "root=UUID=x rootflags=\"subvol=@,compress=zstd\" rw",
+        "",
+        "root=UUID=x rootflags=\"compress=zstd,subvol=/@snapshots/4/snapshot\" rw rd.overlay=1",
+    );
+}
+
+test "a quoted rootflags parameter is rewritten inside its quotes" {
+    try expectCmdline(
+        "root=UUID=x \"rootflags=subvol=@,compress=zstd\" rw",
+        "",
+        "root=UUID=x \"rootflags=compress=zstd,subvol=/@snapshots/4/snapshot\" rw rd.overlay=1",
+    );
+}
+
+test "a bare rootflags after the others is the one rewritten" {
+    try expectCmdline(
+        "root=UUID=x rootflags=compress=zstd rootflags rw",
+        "",
+        "root=UUID=x rootflags=compress=zstd rootflags=subvol=/@snapshots/4/snapshot rw rd.overlay=1",
+    );
+}
+
+test "the subvolume dracut reads from a quoted or bare rootflags" {
+    try testing.expectEqualStrings("@", rootflagsSubvol("rootflags=\"subvol=@,compress=zstd\"").?);
+    try testing.expectEqualStrings(
+        "/@snapshots/4/snapshot",
+        rootflagsSubvol("\"rootflags=compress=zstd,subvol=/@snapshots/4/snapshot\"").?,
+    );
+    try testing.expectEqual(@as(?[]const u8, null), rootflagsSubvol("rootflags=subvol=@ rootflags"));
+}
+
+test "subvolume paths a rootflags value can carry" {
+    for ([_][]const u8{ "/@snapshots", "@snapshots/4/snapshot", "/\xc3\xbc" }) |ok| try testing.expect(fitsRootflags(ok));
+    for ([_][]const u8{ "/a b", "/a,b", "/a\"b", "/a\tb", "/a\nb", "/a\x7fb" }) |bad| try testing.expect(!fitsRootflags(bad));
+}
+
+test "a rootflags parameter is found in any form" {
+    for ([_][]const u8{ "quiet rootflags=x", "\"rootflags=x\"", "rootflags", "a \"rootflags\"" }) |t| try testing.expect(hasRootflags(t));
+    for ([_][]const u8{ "quiet", "myrootflags=x", "rootflagsx=1", "\"quiet\"" }) |t| try testing.expect(!hasRootflags(t));
 }

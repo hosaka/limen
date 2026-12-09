@@ -175,7 +175,7 @@ With the limine.conf from above and snapper's snapshots in an `@snapshots` subvo
 # END limen snapshots
 ```
 
-Entries are listed newest first, with the snapshot's number, local time and description. The command line is the macro's value with the snapshot's subvolume in `rootflags=` and with `rd.overlay=1`, which tells dracut to set up the overlay, `snapshot_cmdline_append` in `/etc/limen.conf` adds more parameters.
+Entries are listed newest first, with the snapshot's number, local time and description. The command line is the macro's value with the snapshot's subvolume in `rootflags=` and with `rd.overlay=1`, which tells dracut to set up the overlay, `snapshot_cmdline_append` in `/etc/limen.conf` adds more parameters, but may not set `rootflags`, which limen sets itself.
 
 Three settings in `/etc/limen.conf` decide which snapshots keep an entry:
 

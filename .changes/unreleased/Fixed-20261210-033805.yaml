@@ -1,0 +1,3 @@
+kind: Fixed
+body: A snapshots subvolume path with whitespace, a comma, a quote or a control character leaves snapshot support inactive, and snapshot_cmdline_append may not set rootflags, instead of writing entries that mount the wrong subvolume
+time: 2026-12-10T03:38:05.093705761+09:00

@@ -1,5 +1,6 @@
 const std = @import("std");
 const build_options = @import("build_options");
+const cmdline = @import("cmdline.zig");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
@@ -121,6 +122,7 @@ fn applyLine(arena: Allocator, config: *Config, seen: *std.EnumSet(Key), line: [
             break :blk null;
         },
         .snapshot_cmdline_append => blk: {
+            if (cmdline.hasRootflags(value)) break :blk "parameters other than rootflags, which limen sets";
             config.snapshot_cmdline_append = value;
             break :blk null;
         },
@@ -211,6 +213,18 @@ test "invalid lines name the line and the problem" {
         try testing.expectEqual(c.line, invalid.line);
         try testing.expectEqualStrings(c.message, invalid.message);
     }
+}
+
+test "snapshot_cmdline_append may not set rootflags" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const invalid = (try parse(arena, "snapshot_cmdline_append = quiet rootflags=compress=zstd\n")).invalid;
+    try testing.expectEqual(@as(usize, 1), invalid.line);
+    try testing.expectEqualStrings(
+        "invalid value 'quiet rootflags=compress=zstd' for 'snapshot_cmdline_append', expected parameters other than rootflags, which limen sets",
+        invalid.message,
+    );
 }
 
 test "dist/limen.conf with every key line uncommented parses to the defaults" {

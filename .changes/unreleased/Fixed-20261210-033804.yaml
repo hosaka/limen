@@ -1,0 +1,3 @@
+kind: Fixed
+body: Snapshot entries rewrite a quoted rootflags= value inside its quotes and replace a bare rootflags, so the snapshot's subvolume is the one mounted
+time: 2026-12-10T03:38:04.087431064+09:00

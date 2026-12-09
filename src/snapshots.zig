@@ -22,7 +22,7 @@ pub const Snapshot = struct {
 
 pub const Live = struct { mountinfo: []const u8, cmdline: []const u8 };
 
-pub const Inactive = enum { not_live_root, no_snapshots_dir, not_btrfs, other_filesystem };
+pub const Inactive = enum { not_live_root, no_snapshots_dir, not_btrfs, other_filesystem, unusable_subvolume_path };
 pub const Support = union(enum) { active: struct { subvol_prefix: []const u8 }, off, inactive: Inactive };
 pub const Booted = union(enum) { normal, snapshot: ?u32 };
 pub const Environment = struct { support: Support, booted: Booted };
@@ -72,6 +72,7 @@ pub fn environment(arena: Allocator, config: Config, live: ?Live, snapshots_dir_
     // file system.
     if (!snapshots_dir_exists) return .{ .support = .{ .inactive = .no_snapshots_dir }, .booted = booted };
     const active_prefix = prefix orelse return .{ .support = .{ .inactive = .not_btrfs }, .booted = booted };
+    if (!cmdline.fitsRootflags(active_prefix)) return .{ .support = .{ .inactive = .unusable_subvolume_path }, .booted = booted };
     if (booted == .normal) {
         const same = if (root_mount) |r| std.mem.eql(u8, r.dev, snapshots_mount.?.dev) else false;
         if (!same) return .{ .support = .{ .inactive = .other_filesystem }, .booted = booted };
@@ -862,6 +863,28 @@ test "environment reports why support is inactive" {
     const not_live = try environment(arena, .{}, null, true);
     try testing.expectEqual(Support{ .inactive = .not_live_root }, not_live.support);
     try testing.expectEqual(Booted.normal, not_live.booted);
+}
+
+test "a snapshots subvolume path a boot entry can't carry leaves support inactive" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const spaced_mountinfo =
+        \\28 1 0:26 /@ / rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=256,subvol=/@
+        \\33 28 259:6 / /boot rw,relatime - vfat /dev/nvme1n1p1 rw,utf8
+        \\35 28 0:26 /@snap\040shots /.snapshots rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=259,subvol=/@snapshots
+        \\
+    ;
+    const comma_mountinfo =
+        \\28 1 0:26 /@ / rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=256,subvol=/@
+        \\33 28 259:6 / /boot rw,relatime - vfat /dev/nvme1n1p1 rw,utf8
+        \\35 28 0:26 /@snap,shots /.snapshots rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=259,subvol=/@snapshots
+        \\
+    ;
+    for ([_][]const u8{ spaced_mountinfo, comma_mountinfo }) |m| {
+        const env = try environment(arena, .{}, .{ .mountinfo = m, .cmdline = normal_cmdline }, true);
+        try testing.expectEqual(Support{ .inactive = .unusable_subvolume_path }, env.support);
+    }
 }
 
 test "environment without the snapshots directory leaves support inactive" {

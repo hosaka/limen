@@ -162,6 +162,11 @@ fn inactiveReason(ctx: *const Context, why: snapshots.Inactive) []const u8 {
         .no_snapshots_dir => std.fmt.allocPrint(ctx.arena, "{s} does not exist", .{snapshots_dir}) catch "out of memory",
         .not_btrfs => std.fmt.allocPrint(ctx.arena, "{s} is not on btrfs", .{snapshots_dir}) catch "out of memory",
         .other_filesystem => std.fmt.allocPrint(ctx.arena, "{s} is not on the same btrfs file system as /", .{snapshots_dir}) catch "out of memory",
+        .unusable_subvolume_path => std.fmt.allocPrint(
+            ctx.arena,
+            "the subvolume path of {s} has whitespace, a comma, a quote or a control character, which a boot entry cannot carry",
+            .{snapshots_dir},
+        ) catch "out of memory",
     };
 }
 

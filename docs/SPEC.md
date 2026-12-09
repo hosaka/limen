@@ -511,6 +511,7 @@ With `snapshots = auto` (the default), snapshot support is active when all of th
 - `snapshots_dir` (default `/.snapshots`) exists; without snapper there is none, and on a btrfs root its path
   would still resolve to the root's file system,
 - `snapshots_dir` is on btrfs according to `/proc/self/mountinfo`,
+- the subvolume path of `snapshots_dir` holds no whitespace, comma, double quote or control character,
 - in normal mode, `/` is on the same btrfs filesystem (same `major:minor` in mountinfo).
 
 limen reads `/proc/self/mountinfo` and `/proc/cmdline` only when `--root` resolves to `/`, so any other root
@@ -518,12 +519,14 @@ leaves support inactive.
 
 Inactive is not off. `snapshots = off` disables support: the snapshots block, if present, is rendered empty
 (the marker lines only), and the records and the store are kept. When support is inactive for another reason
-(another `--root`, no `snapshots_dir`, `snapshots_dir` not on btrfs or on another filesystem than `/`), the block
-is copied through unchanged and the records and the store are left alone, so a kernel installed into a chroot
-(`xbps-install -r`) cannot wipe the running system's snapshot entries. `capture` and `eliminate` refuse in both cases with
-`snapshot support is not active (<reason>), nothing was changed`, where the reason is `snapshots = off`,
-`the root is not the running system`, `/.snapshots does not exist`, `/.snapshots is not on btrfs` or
-`/.snapshots is not on the same btrfs file system as /`.
+(another `--root`, no `snapshots_dir`, `snapshots_dir` not on btrfs, with a subvolume path a boot entry can't carry
+or on another filesystem than `/`), the block is copied through unchanged and the records and the store are left
+alone, so a kernel installed into a chroot (`xbps-install -r`) cannot wipe the running system's snapshot entries.
+`capture` and `eliminate` refuse in both cases with `snapshot support is not active (<reason>), nothing was changed`,
+where the reason is `snapshots = off`, `the root is not the running system`, `/.snapshots does not exist`,
+`/.snapshots is not on btrfs`,
+`the subvolume path of /.snapshots has whitespace, a comma, a quote or a control character, which a boot entry cannot carry`
+or `/.snapshots is not on the same btrfs file system as /`.
 
 Active support alone adds no entries: limine.conf must also have the snapshots pair
 ([section 6.2](#62-what-limen-reads-and-writes)).
@@ -675,12 +678,14 @@ Limine macros are plain text substitution, so the snapshot command line is compu
 literally. Start from the value of the `${CMDLINE}` macro and:
 
 1. tokenize on spaces, keeping double-quoted parts together (`acpi_osi="Windows 2020"` is one token),
-2. in the last `rootflags=` token, remove every `subvol=` and `subvolid=` option and append
-   `subvol=<snapshot N path>`, keeping the other options; if there is no `rootflags=` token, append
+2. in the last `rootflags` parameter as dracut reads it, quoted or bare, remove every `subvol=` and `subvolid=`
+   option and append `subvol=<snapshot N path>`, keeping the other options. A quoted value (`rootflags="…"`) or
+   parameter (`"rootflags=…"`) is rewritten inside its quotes. Without a `rootflags` parameter, append
    `rootflags=subvol=<snapshot N path>`,
 3. append the initramfs generator's overlay parameters (dracut: `rd.overlay=1`, see
    [section 5.5](#55-distribution-specific-parts)), then each token of `snapshot_cmdline_append` (default
-   empty), skipping tokens that are already present.
+   empty), skipping tokens that are already present. `snapshot_cmdline_append` may not set `rootflags`: dracut
+   reads the last one, which would replace the snapshot's.
 
 For this system: `root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rootflags=subvol=/@snapshots/4/snapshot rw loglevel=4 rd.overlay=1`.
 
@@ -727,7 +732,7 @@ after the capture stops the boot with a panic about the hash mismatch, which
 
 ### 8.8 Booted into a snapshot
 
-limen is in **snapshot mode** when the `subvol=` in the last `rootflags=` of `/proc/cmdline` (leading `/`
+limen is in **snapshot mode** when the `subvol=` in the last `rootflags` parameter of `/proc/cmdline` (leading `/`
 normalized) matches `<snapshot subvolume prefix>/<N>/snapshot`. As a second signal, `/` is an `overlay` mount
 in mountinfo and `/proc/cmdline` carries every overlay parameter of the initramfs generator (dracut:
 `rd.overlay=1`, [section 8.6](#86-snapshot-command-line)); then N is unknown. An overlay root without them is a
@@ -1034,7 +1039,7 @@ line, surrounding whitespace is trimmed, an unknown key is an error (exit 2), so
 # skip_types =                        # snapper types capture leaves out: any of single, pre, post
 # max_entries = 10                    # 0 = no limit
 # reserve = auto                      # auto | MiB
-# snapshot_cmdline_append =           # extra parameters for snapshot entries, after the overlay ones
+# snapshot_cmdline_append =           # extra parameters for snapshot entries, after the overlay ones, no rootflags
 ```
 
 No default names a distribution. The target system names its macro `CMDLINE`, so its `/etc/limen.conf` only

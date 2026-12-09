@@ -87,6 +87,18 @@ t_eq 1 "$status" "a run stopped with Ctrl-C still fails on its crash"
 entries_of "$out/crashes/record"
 t_eq 1 "${#entries[@]}" "a run stopped with Ctrl-C keeps its crash"
 
+# run.sh runs from a stand-in repository in $tmp, so that a FUZZ_OUT taken from the wrong directory lands in $tmp too.
+fresh
+mkdir -p "$tmp/repo/test/fuzz" "$tmp/repo/test/vm" "$tmp/caller"
+ln -s "$PWD/test/fuzz/run.sh" "$tmp/repo/test/fuzz/run.sh"
+ln -s "$PWD/test/vm/log.sh" "$tmp/repo/test/vm/log.sh"
+caller=$(realpath "$tmp/caller")
+status=0
+(cd "$caller" && STUB_ARGS=$args ZIG=$stub FUZZ_OUT=relative "$tmp/repo/test/fuzz/run.sh" 5K >/dev/null 2>&1) || status=$?
+t_eq 0 "$status" "a run with a relative FUZZ_OUT exits 0"
+t_eq "$caller/relative/cache" "$(sed -n 5p "$args")" "a relative FUZZ_OUT is taken from the caller's directory"
+t_ok "the log of a relative FUZZ_OUT is in the caller's directory" test -d "$caller/relative/runs"
+
 fresh
 status=0
 STUB_EXIT=2 fuzz 5K || status=$?

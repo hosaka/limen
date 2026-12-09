@@ -1,12 +1,12 @@
 #!/bin/bash
 set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=test/vm/log.sh
-. "$(dirname "$0")/../vm/log.sh"
-
-cd "$(dirname "$0")/../.."
+. "$repo/test/vm/log.sh"
 
 limit=${1:-}
-out=${FUZZ_OUT:-$PWD/out/fuzz}
+out=$(realpath -m "${FUZZ_OUT:-$repo/out/fuzz}")
+cd "$repo"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 crash=$out/cache/f/crash
 

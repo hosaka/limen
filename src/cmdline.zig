@@ -363,6 +363,29 @@ test "dracut's reading of a command line" {
     try testing.expectEqual(@as(?[]const u8, null), dracutRootflags(try dracutParams(arena, "=rootflags=a")));
 }
 
+test "a rootflags parameter quoted twice ends in the snapshot's subvolume as dracut reads it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        .{
+            "\"rootflags=\"a,b\"\" rw",
+            "\"rootflags=\"a,b\",subvol=/@snapshots/4/snapshot\" rw rd.overlay=1",
+            "a,b\",subvol=/@snapshots/4/snapshot",
+        },
+        .{
+            "\"rootflags=\" rw",
+            "\"rootflags=\"subvol=/@snapshots/4/snapshot rw rd.overlay=1",
+            "subvol=/@snapshots/4/snapshot",
+        },
+    };
+    for (cases) |case| {
+        const base, const expected, const dracut_reads = case;
+        try expectCmdline(base, "", expected);
+        try testing.expectEqualStrings(dracut_reads, dracutRootflags(try dracutParams(arena, expected)).?);
+    }
+}
+
 test "fuzz: a snapshot command line mounts the snapshot and keeps the rest" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

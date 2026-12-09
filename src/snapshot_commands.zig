@@ -427,7 +427,13 @@ fn removeStaleRecord(ctx: *const Context, target: state.Target, conf: state.Conf
     ready.snapshots.captures = &.{};
     ready.snapshots.eliminated = &numbers;
     const exit = planAndFinish(ctx, .plugin, target, conf, ready, .{ .eliminated = &numbers }, outcome);
-    if (exit != .ok) return exit;
+    if (exit != .ok) {
+        const message = std.fmt.allocPrint(ctx.arena, "{s}, the old entry of snapshot {d} could not be removed", .{ why, num }) catch "out of memory";
+        ctx.err.print("limen: {s}\n", .{message}) catch {};
+        const cause = if (std.mem.startsWith(u8, outcome.text, "error: ")) outcome.text["error: ".len..] else outcome.text;
+        outcome.text = std.fmt.allocPrint(ctx.arena, "error: {s}: {s}", .{ message, cause }) catch "error: out of memory";
+        return exit;
+    }
     const removed = if (ctx.dry_run) "would remove" else "removed";
     return outcome.fail(ctx, "{s}, {s} the old entry of snapshot {d}", .{ why, removed, num });
 }

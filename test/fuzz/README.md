@@ -12,6 +12,8 @@ just fuzz run 1M
 
 The limit is the number of runs per fuzz test, as Zig takes it (`200K`, `1M`). With no limit, the fuzzer runs until Ctrl-C and serves Zig's web UI. The exit status is 0 when no fuzz test crashed, 1 after keeping a crash, and non-zero when the build fails.
 
+With a limit, Zig's closing FUZZING REPORT names one fuzz test. Its run and coverage counts cover every fuzz test in the build, because Zig prints one entry per run step and all fuzz tests run in one test binary.
+
 `out/fuzz/` holds:
 - `cache/`: Zig's cache for the fuzz build, including the fuzzer's own corpus;
 - `runs/`: the output of every run, `<UTC time>.log`;

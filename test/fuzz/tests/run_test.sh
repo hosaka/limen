@@ -18,7 +18,8 @@ done
 mkdir -p "$cache/f"
 if [ -n "${STUB_CRASH:-}" ]; then printf '%s' "$STUB_CRASH" >"$cache/f/crash"; fi
 if [ -n "${STUB_NAME:-}" ]; then
-  echo "error: test '$STUB_NAME' exited with code 1; input saved to '$cache/f/crash'" >&2
+  how=${STUB_HOW:-exited with code 1}
+  echo "error: test '$STUB_NAME' $how; input saved to '$cache/f/crash'" >&2
 fi
 exit "${STUB_EXIT:-0}"
 STUB
@@ -54,6 +55,15 @@ t_ok "the next step names the corpus directory" grep -q 'test/fuzz/corpus/layout
 logs=("$out"/runs/*)
 t_eq 1 "${#logs[@]}" "each run keeps one log"
 t_ok "the log holds the output of zig" grep -q "^error: test 'layout.versioned.test.fuzz: x'" "${logs[0]}"
+
+fresh
+status=0
+STUB_CRASH=abc STUB_NAME='mountinfo.test.fuzz: z' STUB_HOW='terminated with signal ABRT' fuzz 5K || status=$?
+t_eq 1 "$status" "a crash that panicked fails the run"
+kept=("$out"/crashes/mountinfo/*)
+t_eq 1 "${#kept[@]}" "a crash that panicked is kept under its file too"
+t_eq abc "$(cat "${kept[0]}" 2>/dev/null || true)" "a crash that panicked keeps its input"
+t_ok "a crash that panicked names its test" grep -q "fuzz test 'mountinfo.test.fuzz: z' crashed" "$tmp/stderr"
 
 fresh
 mkdir -p "$out/cache/f"

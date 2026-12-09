@@ -98,7 +98,8 @@ Verified with Zig 0.17.1 on a toy project.
 - **Limits.** `--fuzz=<limit>` limits each fuzz test to that many runs, and accepts K, M and G suffixes.
   Without a limit, the fuzzer runs until it is stopped and serves Zig's web UI.
 - **A crash.** The build prints `error: test '<qualified name>' exited with code 1; input saved to '<cache>/f/crash'`
-  and then exits with status 0. The fuzzer keeps its corpus and that crash file under `f/` in the cache directory
+  and then exits with status 0. A fuzz test that panics prints `terminated with signal ABRT` in place of
+  `exited with code 1`. The fuzzer keeps its corpus and that crash file under `f/` in the cache directory
   given by `--cache-dir`. The qualified name starts with the file's path from `src/`, without `.zig` and with
   `.` for `/`. For example `record.test.fuzz: ...`, or `sub.nested.test.fuzz: ...` for `src/sub/nested.zig`.
 - **Saved inputs depend on draw order.** A saved input encodes each value the test drew, in order. It replays the

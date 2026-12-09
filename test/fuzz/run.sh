@@ -22,7 +22,7 @@ status=0
   tee -i "$out/runs/$stamp.log" >&2 || status=$?
 
 if [ -e "$crash" ]; then
-  name=$(sed -n "s/^error: test '\(.*\)' exited.*/\1/p" "$out/runs/$stamp.log" | head -n 1)
+  name=$(sed -n "s/^error: test '\(.*\)' [a-z].*; input saved to .*/\1/p" "$out/runs/$stamp.log" | head -n 1)
   file=unknown
   if [ -n "$name" ]; then
     file=${name%%.test.*}

@@ -214,7 +214,7 @@ Snapshot 10's entry boots the kernel from before the update, which is no longer 
 
 Don't install, update or reconfigure kernels while booted into a snapshot. limen's message that the ESP was not changed covers only limen's own writes: the kernel package still writes its files to the ESP, and the initramfs generator rebuilds the initramfs there from the snapshot. If it happened, boot the normal entry, then reinstall or reconfigure the kernel package.
 
-Without root, `list` may not be able to read the snapshots. It then still shows the kernels, and the snapshots section reads `could not read /.snapshots: permission denied, run 'sudo limen list' to see the snapshot entries`.
+Without root, `list` may not be able to read the snapshots. It then still shows the kernels, and the snapshots section reads `could not read /.snapshots: permission denied, re-run as root to see the snapshot entries`; `sudo limen list` shows them.
 
 When the plugin fails, for example because the ESP has no room for a snapshot's kernel and initramfs above the reserve, snapper prints `Server-side plugin '/usr/lib/snapper/plugins/50-limen' failed.` and exits 1, but it still creates or deletes the snapshot. snapper does not show the plugin's output: the reason is in `/var/log/limen.log`, or in `/var/log/snapper.log` when limen could not start at all, for example because `/etc/limen.conf` is invalid. After fixing the cause, `sudo limen capture <N>` adds a missing entry, and `sudo limen sync` drops the entry of a snapshot that is gone.
 

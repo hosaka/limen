@@ -969,7 +969,7 @@ Without root, `list` may be unable to read the snapshot data (a snapshot directo
 can read, or limine.conf itself, in which case it does not know whether the snapshots pair exists). The `could not
 read` line appears whenever `list` without root cannot read what it needs to show the snapshots, and names the file
 it could not read. It then prints the rest, and the snapshots section is one line, `  could not read <path>: <reason>,
-run 'sudo limen list' to see the snapshot entries`, with the esp line's store size left out when the store cannot
+re-run as root to see the snapshot entries`, with the esp line's store size left out when the store cannot
 be listed either. Only a permission error without root is handled this way: as root, or for any other read
 failure, `list` fails naming the file as before.
 

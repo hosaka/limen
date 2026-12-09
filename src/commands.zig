@@ -132,7 +132,7 @@ pub fn list(ctx: *const Context) Exit {
             printListReadFailure(ctx, err, read_failure);
             return .failure;
         }
-        const line = std.fmt.allocPrint(ctx.arena, "could not read {s}: {s}, run 'sudo limen list' to see the snapshot entries", .{ read_failure.path, reason(read_failure.err) }) catch {
+        const line = std.fmt.allocPrint(ctx.arena, "could not read {s}: {s}, re-run as root to see the snapshot entries", .{ read_failure.path, reason(read_failure.err) }) catch {
             printListReadFailure(ctx, error.OutOfMemory, read_failure);
             return .failure;
         };

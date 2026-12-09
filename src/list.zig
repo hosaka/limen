@@ -340,9 +340,9 @@ test "render without a booted line for a foreign root" {
 test "an unreadable snapshot directory is one line under snapshots" {
     var input = full_input;
     input.snapshots = null;
-    input.snapshots_unreadable = "could not read /boot/limen/records: permission denied, run 'sudo limen list' to see the snapshot entries";
+    input.snapshots_unreadable = "could not read /boot/limen/records: permission denied, re-run as root to see the snapshot entries";
     var buffer: [2048]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buffer);
     try render(&w, input);
-    try testing.expect(std.mem.endsWith(u8, w.buffered(), "\nsnapshots\n  could not read /boot/limen/records: permission denied, run 'sudo limen list' to see the snapshot entries\n"));
+    try testing.expect(std.mem.endsWith(u8, w.buffered(), "\nsnapshots\n  could not read /boot/limen/records: permission denied, re-run as root to see the snapshot entries\n"));
 }

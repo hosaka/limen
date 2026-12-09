@@ -85,7 +85,7 @@ unreadable=$(vm_ok --as tester "limen list")
 vm_ok "chmod 755 /.snapshots"
 assert_contains "$unreadable" "kernels" "list without read access still shows the kernels"
 assert_eq "snapshots
-  could not read /.snapshots: permission denied, run 'sudo limen list' to see the snapshot entries" \
+  could not read /.snapshots: permission denied, re-run as root to see the snapshot entries" \
   "${unreadable##*$'\n'$'\n'}" "list without read access to the snapshot data"
 
 # snapperd runs the plugin as root for a user's snapshot too.

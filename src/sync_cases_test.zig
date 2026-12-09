@@ -17,7 +17,6 @@ const snapshots = @import("snapshots.zig");
 const test_support = @import("test_support.zig");
 
 const cases_dir = build_options.testdata_dir ++ "/sync";
-const conf_path = "boot/EFI/limine/limine.conf";
 const limen_path = "boot/limen";
 const store_path = "boot/limen/store";
 const section_prefix = "--- ";
@@ -266,7 +265,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     try buildTree(root, case.tree);
     for (case.files) |file| try test_support.writeFile(root, file.path, file.content);
     const input = case.limine_conf orelse return error.MissingLimineConf;
-    try test_support.writeFile(root, conf_path, input);
+    try test_support.writeFile(root, test_support.conf_path, input);
 
     if ((case.mountinfo == null) != (case.cmdline == null)) return error.MountinfoWithoutCmdline;
     var setup: Setup = .{
@@ -283,7 +282,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     const initial_tree = try snapshotTree(arena, root);
     const initial_store_bytes = (try listTree(arena, root, store_path, false)).file_bytes;
     const first = try run(arena, root, setup);
-    const final_conf = try readAll(arena, root, conf_path);
+    const final_conf = try readAll(arena, root, test_support.conf_path);
 
     if (case.@"error") |expected_error| {
         try testing.expectEqual(context.Exit.failure, first.exit);
@@ -312,7 +311,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     try testing.expectEqualStrings(expected, final_conf);
     if (dry_run) try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
     if (!std.mem.eql(u8, expected, input)) {
-        try testing.expectEqualStrings(input, try readAll(arena, root, conf_path ++ ".old"));
+        try testing.expectEqualStrings(input, try readAll(arena, root, test_support.conf_path ++ ".old"));
     }
     if (case.stdout) |stdout| try testing.expectEqualStrings(stdout, first.out);
     for (case.expected_files) |file| try testing.expectEqualStrings(file.content, try readAll(arena, root, file.path));

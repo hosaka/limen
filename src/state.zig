@@ -15,6 +15,8 @@ const test_support = @import("test_support.zig");
 
 const conf_limit: Io.Limit = .limited(1024 * 1024);
 const efi_limit: Io.Limit = .limited(16 * 1024 * 1024);
+// readFileAlloc fails once the limit is reached, and an info.xml of exactly 64 KiB is valid.
+const info_limit: Io.Limit = .limited(64 * 1024 + 1);
 const package_efi_dir = "usr/share/limine";
 const os_release_paths = [_][]const u8{ "etc/os-release", "usr/lib/os-release" };
 const default_title = "Linux";
@@ -230,7 +232,7 @@ pub fn readSnapshots(io: Io, arena: Allocator, target: Target, config: Config, w
         const info_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ display, info_path });
         // A directory or an oversized file is damaged metadata. Any other error, a permission error above all,
         // fails the read: the caller tells the user to retry with more privileges.
-        const text = dir.readFileAlloc(io, info_path, arena, .limited(64 * 1024 + 1)) catch |err| switch (err) {
+        const text = dir.readFileAlloc(io, info_path, arena, info_limit) catch |err| switch (err) {
             error.FileNotFound => continue,
             error.IsDir, error.StreamTooLong => null,
             else => return noteFailure(failure, arena, &.{info_display}, err),

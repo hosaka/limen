@@ -106,7 +106,7 @@ fn storePath(arena: Allocator, name: []const u8, failure: *Failure) error{Failed
 }
 
 fn copyIntoStore(io: Io, arena: Allocator, target: state.Target, copies: []const plan.StoreCopy, failure: *Failure) error{Failed}!void {
-    target.esp.createDirPath(io, store.store_dir) catch |err| return failAt(failure, arena, target, store.store_dir, err);
+    store.ensureDir(io, target.esp, store.store_dir) catch |err| return failAt(failure, arena, target, store.store_dir, err);
     var store_dir = target.esp.openDir(io, store.store_dir, .{ .iterate = true }) catch |err|
         return failAt(failure, arena, target, store.store_dir, err);
     defer store_dir.close(io);

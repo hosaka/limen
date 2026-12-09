@@ -160,13 +160,32 @@ pub fn readRecords(io: Io, arena: Allocator, esp_dir: Dir, malformed: *u32) !Rec
 
 const max_record_len = 64 * 1024;
 
+/// Creates `path` below `esp_dir` and makes the new directory entries durable. A directory that already exists
+/// costs one open and no fsync.
+pub fn ensureDir(io: Io, esp_dir: Dir, path: []const u8) !void {
+    if (esp_dir.openDir(io, path, .{})) |existing| {
+        existing.close(io);
+        return;
+    } else |err| if (err != error.FileNotFound) return err;
+    try esp_dir.createDirPath(io, path);
+    // Each parent holds the entry of the directory below it: the ESP root holds limen/, limen/ holds store/.
+    var parent_len: usize = 0;
+    while (true) {
+        const parent = try esp_dir.openDir(io, if (parent_len == 0) "." else path[0..parent_len], .{ .iterate = true });
+        defer parent.close(io);
+        try esp.syncDir(io, parent);
+        const next = std.mem.indexOfScalarPos(u8, path, parent_len + @intFromBool(parent_len != 0), '/') orelse return;
+        parent_len = next;
+    }
+}
+
 pub fn writeRecord(io: Io, esp_dir: Dir, num: u32, r: record.Record) !void {
     var text_buf: [4096]u8 = undefined;
     var w: Io.Writer = .fixed(&text_buf);
     try record.format(&w, r);
     var name_buf: [10]u8 = undefined;
     const name = try std.fmt.bufPrint(&name_buf, "{d}", .{num});
-    try esp_dir.createDirPath(io, records_dir);
+    try ensureDir(io, esp_dir, records_dir);
     // fsync on a directory handle needs it opened as a real directory, not an O_PATH one.
     var dir = try esp_dir.openDir(io, records_dir, .{ .iterate = true });
     defer dir.close(io);
@@ -284,4 +303,16 @@ test "a malformed record reports its number" {
     var malformed: u32 = 0;
     try testing.expectError(error.Malformed, readRecords(testing.io, arena_state.allocator(), tmp.dir, &malformed));
     try testing.expectEqual(@as(u32, 4), malformed);
+}
+
+test "ensureDir creates missing parents and accepts an existing directory" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try ensureDir(testing.io, tmp.dir, store_dir);
+    try ensureDir(testing.io, tmp.dir, store_dir);
+    try ensureDir(testing.io, tmp.dir, records_dir);
+    var store = try tmp.dir.openDir(testing.io, store_dir, .{});
+    store.close(testing.io);
+    var records = try tmp.dir.openDir(testing.io, records_dir, .{});
+    records.close(testing.io);
 }

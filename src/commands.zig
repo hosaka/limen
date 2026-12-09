@@ -146,7 +146,7 @@ pub fn readSnapshotInput(
     };
     if (parsed.snapshots == null) return .{};
 
-    const read = try state.readSnapshotState(ctx.io, ctx.arena, target, ctx.config, with_modules, ctx.err, failure);
+    const read = try state.readSnapshotState(ctx.io, ctx.arena, target, ctx.config, with_modules, ctx.err, ctx.quiet_invalid, failure);
     const space = ctx.space_override orelse esp_files.space(target.esp) catch |err| {
         failure.* = .{ .path = target.esp_display, .err = err };
         return err;

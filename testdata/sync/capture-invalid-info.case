@@ -49,5 +49,4 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- error
-limen: warning: /.snapshots/7/info.xml is not valid snapshot metadata, ignoring snapshot 7
 limen: /.snapshots/7/info.xml is not valid, nothing was changed

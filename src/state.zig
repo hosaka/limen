@@ -214,7 +214,7 @@ fn readVersionsInSnapshot(io: Io, arena: Allocator, snapshots_dir: Dir, num_name
     return versions.items;
 }
 
-pub fn readSnapshots(io: Io, arena: Allocator, target: Target, config: Config, with_modules: bool, warn: *Io.Writer, failure: *ReadFailure) ![]const snapshots.Snapshot {
+pub fn readSnapshots(io: Io, arena: Allocator, target: Target, config: Config, with_modules: bool, warn: *Io.Writer, quiet_invalid: []const u32, failure: *ReadFailure) ![]const snapshots.Snapshot {
     const display = try displayPath(arena, target.root_display, config.snapshots_dir);
     const maybe_dir = openDirIfPresent(io, target.root, relative(config.snapshots_dir)) catch |err|
         return noteFailure(failure, arena, &.{display}, err);
@@ -227,14 +227,20 @@ pub fn readSnapshots(io: Io, arena: Allocator, target: Target, config: Config, w
         const num = store.canonicalNumber(entry.name) orelse continue;
         const info_path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ entry.name, info_file });
         const info_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ display, info_path });
-        const text = try readIfPresent(io, arena, dir, info_path, info_display, .limited(64 * 1024), failure) orelse continue;
-        var info = try snapper.parseInfo(arena, text);
+        // A directory or an oversized file is damaged metadata. Any other error, a permission error above all,
+        // fails the read: the caller tells the user to retry with more privileges.
+        const text = dir.readFileAlloc(io, info_path, arena, .limited(64 * 1024)) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            error.IsDir, error.StreamTooLong => null,
+            else => return noteFailure(failure, arena, &.{info_display}, err),
+        };
+        var info = if (text) |bytes| try snapper.parseInfo(arena, bytes) else null;
         if (info) |parsed| {
             if (parsed.num != num) {
                 warn.print("limen: warning: {s} describes snapshot {d}, ignoring snapshot {d}\n", .{ info_display, parsed.num, num }) catch {};
                 info = null;
             }
-        } else {
+        } else if (std.mem.indexOfScalar(u32, quiet_invalid, num) == null) {
             warn.print("limen: warning: {s} is not valid snapshot metadata, ignoring snapshot {d}\n", .{ info_display, num }) catch {};
         }
         try found.append(arena, .{
@@ -317,7 +323,7 @@ fn recordsMissingModules(
     return missing.items;
 }
 
-pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Config, with_modules: bool, warn: *Io.Writer, failure: *ReadFailure) !SnapshotState {
+pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Config, with_modules: bool, warn: *Io.Writer, quiet_invalid: []const u32, failure: *ReadFailure) !SnapshotState {
     const records = try readRecords(io, arena, target, failure);
     const listing = store.listStore(io, arena, target.esp) catch |err|
         return noteFailure(failure, arena, &.{try espDisplayPath(arena, target, store.store_dir)}, err);
@@ -335,7 +341,7 @@ pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Confi
         stored.* = zone;
         break :blk stored;
     } else null;
-    const found = try readSnapshots(io, arena, target, config, with_modules, warn, failure);
+    const found = try readSnapshots(io, arena, target, config, with_modules, warn, quiet_invalid, failure);
     return .{
         .snapshots = found,
         .records = records.records,
@@ -523,7 +529,7 @@ test "readSnapshots skips what is not a snapshot" {
     const target: Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = null };
     var warn: Io.Writer.Allocating = .init(arena);
     var failure: ReadFailure = undefined;
-    const found = try readSnapshots(testing.io, arena, target, .{}, true, &warn.writer, &failure);
+    const found = try readSnapshots(testing.io, arena, target, .{}, true, &warn.writer, &.{}, &failure);
     try testing.expectEqual(@as(usize, 2), found.len);
     try testing.expectEqual(@as(u32, 3), found[0].num);
     try testing.expect(found[0].info != null);
@@ -536,8 +542,31 @@ test "readSnapshots skips what is not a snapshot" {
         warn.written(),
     );
 
-    const without = try readSnapshots(testing.io, arena, target, .{}, false, &warn.writer, &failure);
+    const without = try readSnapshots(testing.io, arena, target, .{}, false, &warn.writer, &.{}, &failure);
     try testing.expectEqual(@as(usize, 0), without[0].versions_with_modules.len);
+}
+
+test "an info.xml that is a directory or too large is ignored with a warning" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, ".snapshots/4/info.xml");
+    try put(tmp.dir, ".snapshots/5/info.xml", try arena.alloc(u8, 64 * 1024 + 1));
+    try put(tmp.dir, ".snapshots/6/info.xml", "<snapshot><type>single</type><num>6</num><date>2026-12-08 11:37:00</date></snapshot>");
+    const target: Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = null };
+    var warn: Io.Writer.Allocating = .init(arena);
+    var failure: ReadFailure = undefined;
+    const found = try readSnapshots(testing.io, arena, target, .{}, false, &warn.writer, &.{}, &failure);
+    try testing.expectEqual(@as(usize, 3), found.len);
+    try testing.expect(found[0].info == null and found[1].info == null);
+    try testing.expect(found[2].info != null);
+    try testing.expectEqualStrings(
+        "limen: warning: /.snapshots/4/info.xml is not valid snapshot metadata, ignoring snapshot 4\n" ++
+            "limen: warning: /.snapshots/5/info.xml is not valid snapshot metadata, ignoring snapshot 5\n",
+        warn.written(),
+    );
 }
 
 test "a warning that cannot be written does not fail the read" {
@@ -551,7 +580,7 @@ test "a warning that cannot be written does not fail the read" {
     const target: Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = null };
     var full: Io.Writer = .fixed(&.{});
     var failure: ReadFailure = undefined;
-    const found = try readSnapshots(testing.io, arena, target, .{}, false, &full, &failure);
+    const found = try readSnapshots(testing.io, arena, target, .{}, false, &full, &.{}, &failure);
     try testing.expectEqual(@as(usize, 2), found.len);
     try testing.expect(found[0].info == null and found[1].info == null);
 }
@@ -565,7 +594,7 @@ test "readSnapshots without a snapshots directory finds none" {
     const target: Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = null };
     var warn: Io.Writer.Allocating = .init(arena);
     var failure: ReadFailure = undefined;
-    try testing.expectEqual(@as(usize, 0), (try readSnapshots(testing.io, arena, target, .{}, true, &warn.writer, &failure)).len);
+    try testing.expectEqual(@as(usize, 0), (try readSnapshots(testing.io, arena, target, .{}, true, &warn.writer, &.{}, &failure)).len);
 }
 
 test "readTimeZone is null without a usable etc/localtime" {
@@ -600,7 +629,7 @@ test "readSnapshotState lists records, store files and leftovers" {
     defer target.conf.?.dir.close(testing.io);
     var warn: Io.Writer.Allocating = .init(arena);
     var failure: ReadFailure = undefined;
-    const read = try readSnapshotState(testing.io, arena, target, .{}, false, &warn.writer, &failure);
+    const read = try readSnapshotState(testing.io, arena, target, .{}, false, &warn.writer, &.{}, &failure);
     try testing.expectEqual(@as(usize, 1), read.records.len);
     try testing.expectEqual(@as(u32, 4), read.records[0].num);
     try testing.expectEqual(@as(usize, 2), read.store_files.len);
@@ -633,7 +662,7 @@ test "readSnapshotState finds the records whose snapshot lacks their kernel's mo
     defer target.conf.?.dir.close(testing.io);
     var warn: Io.Writer.Allocating = .init(arena);
     var failure: ReadFailure = undefined;
-    const read = try readSnapshotState(testing.io, arena, target, .{}, false, &warn.writer, &failure);
+    const read = try readSnapshotState(testing.io, arena, target, .{}, false, &warn.writer, &.{}, &failure);
     // Record 6 has no snapshot: it is dropped as deleted, so its modules are not looked for.
     try testing.expectEqualSlices(u32, &.{ 4, 5 }, read.missing_modules);
 }
@@ -651,7 +680,7 @@ test "a malformed record is named" {
     defer target.conf.?.dir.close(testing.io);
     var warn: Io.Writer.Allocating = .init(arena);
     var failure: ReadFailure = undefined;
-    try testing.expectError(error.UnknownFormat, readSnapshotState(testing.io, arena, target, .{}, false, &warn.writer, &failure));
+    try testing.expectError(error.UnknownFormat, readSnapshotState(testing.io, arena, target, .{}, false, &warn.writer, &.{}, &failure));
     try testing.expectEqualStrings("/boot/limen/records/3", failure.path);
 }
 

@@ -257,7 +257,11 @@ const CaptureJob = struct {
     /// so that the menu never keeps an entry that boots the new snapshot with the old one's kernel.
     stale_record: ?u32 = null,
 
-    pub fn run(self: CaptureJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+    pub fn run(self: CaptureJob, base: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+        // The refusal for a captured snapshot's invalid info.xml says it already, so the read stays quiet about it.
+        var quiet = base.*;
+        quiet.quiet_invalid = self.numbers;
+        const ctx = &quiet;
         var ready = switch (prepare(ctx, self.mode, target, conf, env, true, outcome)) {
             .ready => |ready| ready,
             .exit => |exit| return exit,

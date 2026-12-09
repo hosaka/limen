@@ -461,7 +461,7 @@ const EliminateJob = struct {
     }
 };
 
-const writeFile = commands.writeFile;
+const test_support = @import("test_support.zig");
 
 fn expectRefusal(config: @import("config.zig").Config, expected_err: []const u8) !void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -469,7 +469,7 @@ fn expectRefusal(config: @import("config.zig").Config, expected_err: []const u8)
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try writeFile(tmp.dir, "boot/EFI/limine/limine.conf", "${CMDLINE}=root=x\n# BEGIN limen kernels\n# END limen kernels\n");
+    try test_support.writeFile(tmp.dir, "boot/EFI/limine/limine.conf", "${CMDLINE}=root=x\n# BEGIN limen kernels\n# END limen kernels\n");
     try tmp.dir.createDirPath(testing.io, "run");
     try tmp.dir.createDirPath(testing.io, "var/log");
     var out: Io.Writer.Allocating = .init(arena);
@@ -540,7 +540,7 @@ test "the plugin does nothing without root" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const conf_text = "${CMDLINE}=root=x\n# BEGIN limen kernels\n# END limen kernels\n# BEGIN limen snapshots\n# END limen snapshots\n";
-    try writeFile(tmp.dir, "boot/EFI/limine/limine.conf", conf_text);
+    try test_support.writeFile(tmp.dir, "boot/EFI/limine/limine.conf", conf_text);
     try tmp.dir.createDirPath(testing.io, "run");
     try tmp.dir.createDirPath(testing.io, "var/log");
     var out: Io.Writer.Allocating = .init(arena);

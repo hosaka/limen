@@ -11,6 +11,7 @@ const plan = @import("plan.zig");
 const snapper = @import("snapper.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
+const test_support = @import("test_support.zig");
 
 const conf_limit: Io.Limit = .limited(1024 * 1024);
 const efi_limit: Io.Limit = .limited(16 * 1024 * 1024);
@@ -346,21 +347,16 @@ pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Confi
     };
 }
 
-fn put(dir: Dir, path: []const u8, data: []const u8) !void {
-    if (std.fs.path.dirname(path)) |parent| try dir.createDirPath(testing.io, parent);
-    try dir.writeFile(testing.io, .{ .sub_path = path, .data = data });
-}
-
 fn populate(root: Dir, esp_efi_name: []const u8) !void {
-    try put(root, "boot/vmlinuz-6.18.67_1", "k");
-    try put(root, "boot/initramfs-6.18.67_1.img", "i");
-    try put(root, "usr/lib/modules/6.18.67_1/modules.builtin", "");
+    try test_support.writeFile(root, "boot/vmlinuz-6.18.67_1", "k");
+    try test_support.writeFile(root, "boot/initramfs-6.18.67_1.img", "i");
+    try test_support.writeFile(root, "usr/lib/modules/6.18.67_1/modules.builtin", "");
     try root.createDirPath(testing.io, "usr/lib/modules/6.18.25_1/build");
-    try put(root, "etc/os-release", "PRETTY_NAME=\"Test Linux\"\n");
-    try put(root, "boot/EFI/limine/limine.conf", "");
+    try test_support.writeFile(root, "etc/os-release", "PRETTY_NAME=\"Test Linux\"\n");
+    try test_support.writeFile(root, "boot/EFI/limine/limine.conf", "");
     var buf: [64]u8 = undefined;
-    try put(root, try std.fmt.bufPrint(&buf, "boot/EFI/limine/{s}", .{esp_efi_name}), "old");
-    try put(root, "usr/share/limine/BOOTX64.EFI", "new");
+    try test_support.writeFile(root, try std.fmt.bufPrint(&buf, "boot/EFI/limine/{s}", .{esp_efi_name}), "old");
+    try test_support.writeFile(root, "usr/share/limine/BOOTX64.EFI", "new");
 }
 
 fn openFixture(arena: Allocator, root: Dir, config: Config) !Target {
@@ -392,7 +388,7 @@ test "openTarget" {
     try testing.expect(bare.conf == null);
     try testing.expectEqualStrings("/boot", bare.esp_display);
 
-    try put(tmp.dir, "boot/EFI/limine/limine.conf", "");
+    try test_support.writeFile(tmp.dir, "boot/EFI/limine/limine.conf", "");
     const full = (try openTarget(io, arena, tmp.dir, "", .{}, &failure)).?;
     defer full.esp.close(io);
     defer full.conf.?.dir.close(io);
@@ -466,13 +462,13 @@ test "title falls back to usr/lib/os-release, then Linux, and config wins" {
     const io = testing.io;
     var failure: ReadFailure = undefined;
     try testing.expectEqualStrings("Linux", try readTitle(io, arena, tmp.dir, "", .{}, &failure));
-    try put(tmp.dir, "usr/lib/os-release", "NAME=Other\n");
+    try test_support.writeFile(tmp.dir, "usr/lib/os-release", "NAME=Other\n");
     try testing.expectEqualStrings("Other", try readTitle(io, arena, tmp.dir, "", .{}, &failure));
     try testing.expectEqualStrings("Mine", try readTitle(io, arena, tmp.dir, "", .{ .title = "Mine" }, &failure));
     try testing.expectEqualStrings("Other", try readTitle(io, arena, tmp.dir, "", .{ .title = " \t " }, &failure));
-    try put(tmp.dir, "etc/os-release", "PRETTY_NAME=\"  \"\nNAME=\"/First\"\n");
+    try test_support.writeFile(tmp.dir, "etc/os-release", "PRETTY_NAME=\"  \"\nNAME=\"/First\"\n");
     try testing.expectEqualStrings("First", try readTitle(io, arena, tmp.dir, "", .{}, &failure));
-    try put(tmp.dir, "etc/os-release", "PRETTY_NAME=\"/\"\n");
+    try test_support.writeFile(tmp.dir, "etc/os-release", "PRETTY_NAME=\"/\"\n");
     try testing.expectEqualStrings("Other", try readTitle(io, arena, tmp.dir, "", .{}, &failure));
 }
 
@@ -509,14 +505,14 @@ test "readSnapshots skips what is not a snapshot" {
     defer tmp.cleanup();
     const xml = "<snapshot><type>single</type><num>{d}</num><date>2026-12-08 11:37:00</date></snapshot>";
     try tmp.dir.createDirPath(testing.io, ".snapshots/lost+found");
-    try put(tmp.dir, ".snapshots/4.tmp/info.xml", try std.fmt.allocPrint(arena, xml, .{4}));
+    try test_support.writeFile(tmp.dir, ".snapshots/4.tmp/info.xml", try std.fmt.allocPrint(arena, xml, .{4}));
     try tmp.dir.createDirPath(testing.io, ".snapshots/5");
     for ([_][]const u8{ "05", "+5", "0_5" }) |lookalike| {
-        try put(tmp.dir, try std.fmt.allocPrint(arena, ".snapshots/{s}/info.xml", .{lookalike}), try std.fmt.allocPrint(arena, xml, .{5}));
+        try test_support.writeFile(tmp.dir, try std.fmt.allocPrint(arena, ".snapshots/{s}/info.xml", .{lookalike}), try std.fmt.allocPrint(arena, xml, .{5}));
     }
-    try put(tmp.dir, ".snapshots/6/info.xml", try std.fmt.allocPrint(arena, xml, .{7}));
-    try put(tmp.dir, ".snapshots/3/info.xml", try std.fmt.allocPrint(arena, xml, .{3}));
-    try put(tmp.dir, ".snapshots/3/snapshot/usr/lib/modules/6.18.67_1/modules.builtin", "");
+    try test_support.writeFile(tmp.dir, ".snapshots/6/info.xml", try std.fmt.allocPrint(arena, xml, .{7}));
+    try test_support.writeFile(tmp.dir, ".snapshots/3/info.xml", try std.fmt.allocPrint(arena, xml, .{3}));
+    try test_support.writeFile(tmp.dir, ".snapshots/3/snapshot/usr/lib/modules/6.18.67_1/modules.builtin", "");
     try tmp.dir.createDirPath(testing.io, ".snapshots/3/snapshot/usr/lib/modules/6.18.25_1/build");
 
     const target: Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = null };
@@ -546,8 +542,8 @@ test "an info.xml that is a directory or too large is ignored with a warning" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try tmp.dir.createDirPath(testing.io, ".snapshots/4/info.xml");
-    try put(tmp.dir, ".snapshots/5/info.xml", try arena.alloc(u8, 64 * 1024 + 1));
-    try put(tmp.dir, ".snapshots/6/info.xml", "<snapshot><type>single</type><num>6</num><date>2026-12-08 11:37:00</date></snapshot>");
+    try test_support.writeFile(tmp.dir, ".snapshots/5/info.xml", try arena.alloc(u8, 64 * 1024 + 1));
+    try test_support.writeFile(tmp.dir, ".snapshots/6/info.xml", "<snapshot><type>single</type><num>6</num><date>2026-12-08 11:37:00</date></snapshot>");
     const target: Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = null };
     var warn: Io.Writer.Allocating = .init(arena);
     var failure: ReadFailure = undefined;
@@ -583,8 +579,8 @@ test "a warning that cannot be written does not fail the read" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try put(tmp.dir, ".snapshots/3/info.xml", "not metadata");
-    try put(tmp.dir, ".snapshots/6/info.xml", "<snapshot><type>single</type><num>7</num><date>2026-12-08 11:37:00</date></snapshot>");
+    try test_support.writeFile(tmp.dir, ".snapshots/3/info.xml", "not metadata");
+    try test_support.writeFile(tmp.dir, ".snapshots/6/info.xml", "<snapshot><type>single</type><num>7</num><date>2026-12-08 11:37:00</date></snapshot>");
     const target: Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = null };
     var full: Io.Writer = .fixed(&.{});
     var failure: ReadFailure = undefined;
@@ -612,7 +608,7 @@ test "readTimeZone is null without a usable etc/localtime" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try testing.expect(readTimeZone(testing.io, arena, tmp.dir) == null);
-    try put(tmp.dir, "etc/localtime", "not a zone");
+    try test_support.writeFile(tmp.dir, "etc/localtime", "not a zone");
     try testing.expect(readTimeZone(testing.io, arena, tmp.dir) == null);
 }
 
@@ -627,11 +623,11 @@ test "readSnapshotState lists records, store files and leftovers" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try populate(tmp.dir, "BOOTX64.EFI");
-    try put(tmp.dir, "boot/limen/records/4", record_text);
-    try put(tmp.dir, "boot/limen/records/8d2e4f6a1c3b5e7f", "partial");
-    try put(tmp.dir, "boot/limen/store/" ++ hex_b[0..32], "bb");
-    try put(tmp.dir, "boot/limen/store/" ++ hex_a[0..32], "a");
-    try put(tmp.dir, "boot/limen/store/5f3c9a0e1b2d4c6f", "partial");
+    try test_support.writeFile(tmp.dir, "boot/limen/records/4", record_text);
+    try test_support.writeFile(tmp.dir, "boot/limen/records/8d2e4f6a1c3b5e7f", "partial");
+    try test_support.writeFile(tmp.dir, "boot/limen/store/" ++ hex_b[0..32], "bb");
+    try test_support.writeFile(tmp.dir, "boot/limen/store/" ++ hex_a[0..32], "a");
+    try test_support.writeFile(tmp.dir, "boot/limen/store/5f3c9a0e1b2d4c6f", "partial");
     const target = try openFixture(arena, tmp.dir, .{});
     defer target.esp.close(testing.io);
     defer target.conf.?.dir.close(testing.io);
@@ -659,12 +655,12 @@ test "readSnapshotState finds the records whose snapshot lacks their kernel's mo
     try populate(tmp.dir, "BOOTX64.EFI");
     const xml = "<snapshot><type>single</type><num>{d}</num><date>2026-12-08 11:37:00</date></snapshot>";
     for ([_]u32{ 3, 4, 5 }) |num| {
-        try put(tmp.dir, try std.fmt.allocPrint(arena, "boot/limen/records/{d}", .{num}), record_text);
-        try put(tmp.dir, try std.fmt.allocPrint(arena, ".snapshots/{d}/info.xml", .{num}), try std.fmt.allocPrint(arena, xml, .{num}));
+        try test_support.writeFile(tmp.dir, try std.fmt.allocPrint(arena, "boot/limen/records/{d}", .{num}), record_text);
+        try test_support.writeFile(tmp.dir, try std.fmt.allocPrint(arena, ".snapshots/{d}/info.xml", .{num}), try std.fmt.allocPrint(arena, xml, .{num}));
     }
-    try put(tmp.dir, "boot/limen/records/6", record_text);
-    try put(tmp.dir, ".snapshots/3/snapshot/usr/lib/modules/6.18.67_1/modules.builtin", "");
-    try put(tmp.dir, ".snapshots/4/snapshot/usr/lib/modules/6.12.68_1/modules.builtin", "");
+    try test_support.writeFile(tmp.dir, "boot/limen/records/6", record_text);
+    try test_support.writeFile(tmp.dir, ".snapshots/3/snapshot/usr/lib/modules/6.18.67_1/modules.builtin", "");
+    try test_support.writeFile(tmp.dir, ".snapshots/4/snapshot/usr/lib/modules/6.12.68_1/modules.builtin", "");
     const target = try openFixture(arena, tmp.dir, .{});
     defer target.esp.close(testing.io);
     defer target.conf.?.dir.close(testing.io);
@@ -682,7 +678,7 @@ test "a malformed record is named" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try populate(tmp.dir, "BOOTX64.EFI");
-    try put(tmp.dir, "boot/limen/records/3", "limen 2\n");
+    try test_support.writeFile(tmp.dir, "boot/limen/records/3", "limen 2\n");
     const target = try openFixture(arena, tmp.dir, .{});
     defer target.esp.close(testing.io);
     defer target.conf.?.dir.close(testing.io);

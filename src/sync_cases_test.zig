@@ -14,6 +14,7 @@ const esp_files = @import("esp.zig");
 const lock = @import("lock.zig");
 const log = @import("log.zig");
 const snapshots = @import("snapshots.zig");
+const test_support = @import("test_support.zig");
 
 const cases_dir = build_options.testdata_dir ++ "/sync";
 const conf_path = "boot/EFI/limine/limine.conf";
@@ -137,18 +138,13 @@ fn buildTree(dir: Dir, tree: []const u8) !void {
             const path = line[0..marker];
             const content = try std.fmt.allocPrint(testing.allocator, "{s}\n", .{line[marker + " <<< ".len ..]});
             defer testing.allocator.free(content);
-            try writeFile(dir, path, content);
+            try test_support.writeFile(dir, path, content);
         } else if (std.mem.endsWith(u8, line, "/")) {
             try dir.createDirPath(testing.io, line);
         } else {
-            try writeFile(dir, line, "");
+            try test_support.writeFile(dir, line, "");
         }
     }
-}
-
-fn writeFile(dir: Dir, path: []const u8, data: []const u8) !void {
-    if (std.fs.path.dirname(path)) |parent| try dir.createDirPath(testing.io, parent);
-    try dir.writeFile(testing.io, .{ .sub_path = path, .data = data });
 }
 
 fn readAll(arena: Allocator, dir: Dir, path: []const u8) ![]const u8 {
@@ -268,9 +264,9 @@ fn runCase(arena: Allocator, case: Case) !void {
     defer tmp.cleanup();
     const root = tmp.dir;
     try buildTree(root, case.tree);
-    for (case.files) |file| try writeFile(root, file.path, file.content);
+    for (case.files) |file| try test_support.writeFile(root, file.path, file.content);
     const input = case.limine_conf orelse return error.MissingLimineConf;
-    try writeFile(root, conf_path, input);
+    try test_support.writeFile(root, conf_path, input);
 
     if ((case.mountinfo == null) != (case.cmdline == null)) return error.MountinfoWithoutCmdline;
     var setup: Setup = .{

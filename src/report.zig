@@ -18,7 +18,7 @@ const layout = @import("layout.zig");
 const list_mod = @import("list.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
-const commands = @import("commands.zig");
+const test_support = @import("test_support.zig");
 const reason = @import("reason.zig").reason;
 
 pub const read_out_of_memory = "could not read the system state: out of memory";
@@ -424,7 +424,7 @@ test "a copy that fails after space was freed says limine.conf lacks the new ent
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try commands.populate(tmp.dir, true, true);
+    try test_support.populate(tmp.dir, true, true);
     var read_failure: state.ReadFailure = undefined;
     const target = (try state.openTarget(testing.io, arena, tmp.dir, "", .{}, &read_failure)).?;
     defer target.esp.close(testing.io);
@@ -445,7 +445,7 @@ test "a copy that fails after space was freed says limine.conf lacks the new ent
         .err = &err.writer,
     };
     const input: plan_mod.SyncInput = .{
-        .conf_text = commands.stale_conf,
+        .conf_text = test_support.stale_conf,
         .macro_name = "CMDLINE",
         .title = "Linux",
         .discovery = .{ .kernels = &.{}, .skipped = &.{} },
@@ -454,8 +454,8 @@ test "a copy that fails after space was freed says limine.conf lacks the new ent
     // The source's digest is not this one, so the copy fails after the interim limine.conf was written.
     const plan: plan_mod.Plan = .{
         .efi_updates = &.{},
-        .current_conf = commands.stale_conf,
-        .new_conf = commands.synced_conf,
+        .current_conf = test_support.stale_conf,
+        .new_conf = test_support.synced_conf,
         .interim_conf = "interim\n",
         .kernels = &.{},
         .skipped = &.{},
@@ -472,7 +472,7 @@ test "a copy that fails after space was freed says limine.conf lacks the new ent
     );
     try testing.expectEqualStrings("limen: dropped the entry of snapshot 3: below the space reserve\n", out.written());
     var buf: [64]u8 = undefined;
-    try testing.expectEqualStrings("interim\n", try tmp.dir.readFile(testing.io, commands.conf_path, &buf));
+    try testing.expectEqualStrings("interim\n", try tmp.dir.readFile(testing.io, test_support.conf_path, &buf));
 }
 
 test "a deletion that fails before the copies says limine.conf lacks the new entries" {
@@ -481,7 +481,7 @@ test "a deletion that fails before the copies says limine.conf lacks the new ent
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try commands.populate(tmp.dir, true, true);
+    try test_support.populate(tmp.dir, true, true);
     try tmp.dir.createDirPath(testing.io, "boot/limen/records/3/x");
     var read_failure: state.ReadFailure = undefined;
     const target = (try state.openTarget(testing.io, arena, tmp.dir, "", .{}, &read_failure)).?;
@@ -503,7 +503,7 @@ test "a deletion that fails before the copies says limine.conf lacks the new ent
         .err = &err.writer,
     };
     const input: plan_mod.SyncInput = .{
-        .conf_text = commands.stale_conf,
+        .conf_text = test_support.stale_conf,
         .macro_name = "CMDLINE",
         .title = "Linux",
         .discovery = .{ .kernels = &.{}, .skipped = &.{} },
@@ -512,8 +512,8 @@ test "a deletion that fails before the copies says limine.conf lacks the new ent
     // records/3 is a directory with an entry, so deleting it fails in the first phase, after the interim text.
     const plan: plan_mod.Plan = .{
         .efi_updates = &.{},
-        .current_conf = commands.stale_conf,
-        .new_conf = commands.synced_conf,
+        .current_conf = test_support.stale_conf,
+        .new_conf = test_support.synced_conf,
         .interim_conf = "interim\n",
         .kernels = &.{},
         .skipped = &.{},
@@ -528,5 +528,5 @@ test "a deletion that fails before the copies says limine.conf lacks the new ent
         err.written(),
     );
     var buf: [64]u8 = undefined;
-    try testing.expectEqualStrings("interim\n", try tmp.dir.readFile(testing.io, commands.conf_path, &buf));
+    try testing.expectEqualStrings("interim\n", try tmp.dir.readFile(testing.io, test_support.conf_path, &buf));
 }

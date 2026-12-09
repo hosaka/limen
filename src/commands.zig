@@ -17,6 +17,7 @@ const esp_files = @import("esp.zig");
 const layout = @import("layout.zig");
 const reserve = @import("reserve.zig");
 const snapshots = @import("snapshots.zig");
+const test_support = @import("test_support.zig");
 const initramfs = @import("initramfs.zig");
 const report = @import("report.zig");
 const reason = @import("reason.zig").reason;
@@ -217,30 +218,6 @@ fn withLogSuffix(ctx: *const Context, outcome: *Outcome, preface: report.Preface
     return exit;
 }
 
-pub const stale_conf =
-    "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n\n# BEGIN limen kernels\n" ++
-    "/Old Title\n    comment: kernel 6.18.67_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.67_1\n" ++
-    "    module_path: boot():/initramfs-6.18.67_1.img\n    cmdline: ${CMDLINE}\n# END limen kernels\n\n/Windows\n    protocol: efi\n";
-pub const synced_conf =
-    "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n\n# BEGIN limen kernels\n" ++
-    "/Linux\n    comment: kernel 6.18.67_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.67_1\n" ++
-    "    module_path: boot():/initramfs-6.18.67_1.img\n    cmdline: ${CMDLINE}\n# END limen kernels\n\n/Windows\n    protocol: efi\n";
-pub const conf_path = "boot/EFI/limine/limine.conf";
-
-pub fn writeFile(dir: Dir, path: []const u8, data: []const u8) !void {
-    if (std.fs.path.dirname(path)) |parent| try dir.createDirPath(testing.io, parent);
-    try dir.writeFile(testing.io, .{ .sub_path = path, .data = data });
-}
-
-pub fn populate(dir: Dir, with_run: bool, with_log: bool) !void {
-    try writeFile(dir, "boot/vmlinuz-6.18.67_1", "k");
-    try writeFile(dir, "boot/initramfs-6.18.67_1.img", "i");
-    try writeFile(dir, "usr/lib/modules/6.18.67_1/modules.builtin", "");
-    try writeFile(dir, conf_path, stale_conf);
-    if (with_run) try dir.createDirPath(testing.io, "run");
-    if (with_log) try dir.createDirPath(testing.io, "var/log");
-}
-
 pub const Captured = struct { exit: Exit, out: []const u8, err: []const u8 };
 
 pub fn runSync(arena: Allocator, root: Dir, mode: Mode, dry_run: bool, lock_timeout: Io.Duration, running_cmdline: ?[]const u8) !Captured {
@@ -318,7 +295,7 @@ test "kernel-hook needs root only where it applies" {
     try testing.expectEqualStrings("", out.written());
     try testing.expectEqualStrings("", err.written());
 
-    try populate(tmp.dir, true, true);
+    try test_support.populate(tmp.dir, true, true);
     try testing.expectEqual(Exit.failure, sync(&ctx, .hook));
     try testing.expectEqualStrings("limen: kernel-hook changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", err.written());
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, lock.path, .{}));
@@ -331,7 +308,7 @@ test "kernel-hook with a missing explicit limine_conf fails like sync" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, true, true);
+    try test_support.populate(tmp.dir, true, true);
     var out: Io.Writer.Allocating = .init(arena);
     var err: Io.Writer.Allocating = .init(arena);
     const ctx: Context = .{
@@ -355,9 +332,9 @@ test "an unreadable limine.conf names the file and logs the outcome" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, true, true);
-    try tmp.dir.deleteFile(testing.io, conf_path);
-    try tmp.dir.createDirPath(testing.io, conf_path);
+    try test_support.populate(tmp.dir, true, true);
+    try tmp.dir.deleteFile(testing.io, test_support.conf_path);
+    try tmp.dir.createDirPath(testing.io, test_support.conf_path);
 
     const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), null);
     try testing.expectEqual(Exit.failure, result.exit);
@@ -373,8 +350,8 @@ test "the missing-block hint uses the running command line" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, true, true);
-    try writeFile(tmp.dir, conf_path, "timeout: 3\n/Windows\n");
+    try test_support.populate(tmp.dir, true, true);
+    try test_support.writeFile(tmp.dir, test_support.conf_path, "timeout: 3\n/Windows\n");
 
     const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), "root=UUID=y rw");
     try testing.expectEqual(Exit.failure, result.exit);
@@ -387,18 +364,18 @@ test "dry-run changes nothing and prints the new limine.conf" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, false, false);
+    try test_support.populate(tmp.dir, false, false);
 
     const result = try runSync(arena, tmp.dir, .interactive, true, .fromSeconds(1), null);
     try testing.expectEqual(Exit.ok, result.exit);
     try testing.expectEqualStrings(
-        "limen: kernel 6.18.67_1 is the default, no older kernels\nlimen: /boot/EFI/limine/limine.conf would change to:\n" ++ synced_conf,
+        "limen: kernel 6.18.67_1 is the default, no older kernels\nlimen: /boot/EFI/limine/limine.conf would change to:\n" ++ test_support.synced_conf,
         result.out,
     );
     try testing.expectEqualStrings("", result.err);
     var buf: [1024]u8 = undefined;
-    try testing.expectEqualStrings(stale_conf, try tmp.dir.readFile(testing.io, conf_path, &buf));
-    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, conf_path ++ ".old", .{}));
+    try testing.expectEqualStrings(test_support.stale_conf, try tmp.dir.readFile(testing.io, test_support.conf_path, &buf));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, test_support.conf_path ++ ".old", .{}));
 }
 
 test "a missing log directory is only a warning" {
@@ -407,7 +384,7 @@ test "a missing log directory is only a warning" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, true, false);
+    try test_support.populate(tmp.dir, true, false);
 
     const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), null);
     try testing.expectEqual(Exit.ok, result.exit);
@@ -420,7 +397,7 @@ test "a held lock fails the run" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, true, true);
+    try test_support.populate(tmp.dir, true, true);
     const held = try lock.acquire(testing.io, tmp.dir, .fromSeconds(1));
     defer held.close(testing.io);
 
@@ -435,17 +412,12 @@ test "a root without run/ fails clearly" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, false, true);
+    try test_support.populate(tmp.dir, false, true);
 
     const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), null);
     try testing.expectEqual(Exit.failure, result.exit);
     try testing.expectEqualStrings("limen: could not lock /run/limen.lock: no such file or directory, nothing was changed\n", result.err);
 }
-
-pub const active_live: snapshots.Live = .{
-    .mountinfo = "28 1 0:26 /@ / rw - btrfs /dev/sda3 rw,subvol=/@\n35 28 0:26 /@snapshots /.snapshots rw - btrfs /dev/sda3 rw,subvol=/@snapshots\n",
-    .cmdline = "root=UUID=x rw\n",
-};
 
 test "kernel-hook in a snapshot boot only warns, also without root" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -453,7 +425,7 @@ test "kernel-hook in a snapshot boot only warns, also without root" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, true, true);
+    try test_support.populate(tmp.dir, true, true);
     var out: Io.Writer.Allocating = .init(arena);
     var err: Io.Writer.Allocating = .init(arena);
     const ctx: Context = .{
@@ -466,7 +438,7 @@ test "kernel-hook in a snapshot boot only warns, also without root" {
         .verbose = false,
         .out = &out.writer,
         .err = &err.writer,
-        .live = .{ .mountinfo = active_live.mountinfo, .cmdline = "root=UUID=x rw rootflags=subvol=/@snapshots/4/snapshot\n" },
+        .live = .{ .mountinfo = test_support.active_live.mountinfo, .cmdline = "root=UUID=x rw rootflags=subvol=/@snapshots/4/snapshot\n" },
         .privileged = false,
     };
     try testing.expectEqual(Exit.ok, sync(&ctx, .hook));
@@ -482,7 +454,7 @@ test "a snapshot boot with the lock held prints only the refusal" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, true, true);
+    try test_support.populate(tmp.dir, true, true);
     const held = try lock.acquire(testing.io, tmp.dir, .fromSeconds(1));
     defer held.close(testing.io);
     var out: Io.Writer.Allocating = .init(arena);
@@ -498,7 +470,7 @@ test "a snapshot boot with the lock held prints only the refusal" {
         .out = &out.writer,
         .err = &err.writer,
         .lock_timeout = .fromMilliseconds(200),
-        .live = .{ .mountinfo = active_live.mountinfo, .cmdline = "root=UUID=x rw rootflags=subvol=/@snapshots/3/snapshot\n" },
+        .live = .{ .mountinfo = test_support.active_live.mountinfo, .cmdline = "root=UUID=x rw rootflags=subvol=/@snapshots/3/snapshot\n" },
     };
     try testing.expectEqual(Exit.ok, sync(&ctx, .hook));
     try testing.expectEqualStrings("limen: warning: booted into snapshot 3, the ESP was not changed\n", err.written());

@@ -13,6 +13,7 @@ const init_mod = @import("init.zig");
 const execute_mod = @import("execute.zig");
 const snapshots = @import("snapshots.zig");
 const commands = @import("commands.zig");
+const test_support = @import("test_support.zig");
 const report = @import("report.zig");
 const lock = @import("lock.zig");
 const log = @import("log.zig");
@@ -110,8 +111,8 @@ fn runInitLive(arena: Allocator, root: Dir, dry_run: bool, cmdline_arg: ?[]const
 const bare_conf = "timeout: 3\n\n/Windows\n    protocol: efi\n";
 
 fn populateBare(dir: Dir) !void {
-    try commands.populate(dir, true, true);
-    try commands.writeFile(dir, commands.conf_path, bare_conf);
+    try test_support.populate(dir, true, true);
+    try test_support.writeFile(dir, test_support.conf_path, bare_conf);
 }
 
 test "init adds the macro and the block" {
@@ -127,9 +128,9 @@ test "init adds the macro and the block" {
     var buf: [1024]u8 = undefined;
     try testing.expectEqualStrings(
         "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n    protocol: efi\n",
-        try tmp.dir.readFile(testing.io, commands.conf_path, &buf),
+        try tmp.dir.readFile(testing.io, test_support.conf_path, &buf),
     );
-    try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, commands.conf_path ++ ".old", &buf));
+    try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, test_support.conf_path ++ ".old", &buf));
     try testing.expectEqualStrings(
         "limen: added the ${CMDLINE}= line and the limen kernels block to /boot/EFI/limine/limine.conf, previous version in limine.conf.old\n" ++
             "limen: next, run 'limen sync --dry-run' to see the entries, then 'limen sync'\n",
@@ -148,12 +149,12 @@ test "init adds the snapshots pair when snapshot support is active" {
     try populateBare(tmp.dir);
     try tmp.dir.createDirPath(testing.io, ".snapshots");
 
-    const result = try runInitLive(arena, tmp.dir, false, null, "root=UUID=x rw", commands.active_live);
+    const result = try runInitLive(arena, tmp.dir, false, null, "root=UUID=x rw", test_support.active_live);
     try testing.expectEqual(Exit.ok, result.exit);
     var buf: [1024]u8 = undefined;
     try testing.expectEqualStrings(
         "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n# END limen kernels\n# BEGIN limen snapshots\n# END limen snapshots\n\n/Windows\n    protocol: efi\n",
-        try tmp.dir.readFile(testing.io, commands.conf_path, &buf),
+        try tmp.dir.readFile(testing.io, test_support.conf_path, &buf),
     );
     try testing.expectEqualStrings(
         "limen: added the ${CMDLINE}= line and the limen kernels and snapshots blocks to /boot/EFI/limine/limine.conf, previous version in limine.conf.old\n" ++
@@ -170,12 +171,12 @@ test "init leaves out the snapshots pair without the snapshots directory" {
     defer tmp.cleanup();
     try populateBare(tmp.dir);
 
-    const result = try runInitLive(arena, tmp.dir, false, null, "root=UUID=x rw", commands.active_live);
+    const result = try runInitLive(arena, tmp.dir, false, null, "root=UUID=x rw", test_support.active_live);
     try testing.expectEqual(Exit.ok, result.exit);
     var buf: [1024]u8 = undefined;
     try testing.expectEqualStrings(
         "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n    protocol: efi\n",
-        try tmp.dir.readFile(testing.io, commands.conf_path, &buf),
+        try tmp.dir.readFile(testing.io, test_support.conf_path, &buf),
     );
 }
 
@@ -185,12 +186,12 @@ test "init leaves a file with the kernels pair unchanged when snapshot support i
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try commands.populate(tmp.dir, true, true);
+    try test_support.populate(tmp.dir, true, true);
 
-    const result = try runInitLive(arena, tmp.dir, false, null, null, commands.active_live);
+    const result = try runInitLive(arena, tmp.dir, false, null, null, test_support.active_live);
     try testing.expectEqual(Exit.ok, result.exit);
     try testing.expectEqualStrings("limen: /boot/EFI/limine/limine.conf is already set up, nothing was changed\n", result.out);
-    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, commands.conf_path ++ ".old", .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, test_support.conf_path ++ ".old", .{}));
 }
 
 test "init refuses in a snapshot boot" {
@@ -201,14 +202,14 @@ test "init refuses in a snapshot boot" {
     defer tmp.cleanup();
     try populateBare(tmp.dir);
 
-    var live = commands.active_live;
+    var live = test_support.active_live;
     live.cmdline = "root=UUID=x rw rootflags=subvol=/@snapshots/4/snapshot\n";
     const result = try runInitLive(arena, tmp.dir, false, null, "root=UUID=x rw", live);
     try testing.expectEqual(Exit.failure, result.exit);
     try testing.expectEqualStrings("limen: booted into snapshot 4, the ESP was not changed\n", result.err);
     var buf: [1024]u8 = undefined;
-    try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, commands.conf_path, &buf));
-    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, commands.conf_path ++ ".old", .{}));
+    try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, test_support.conf_path, &buf));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, test_support.conf_path ++ ".old", .{}));
 }
 
 test "init refuses in a snapshot boot before it reads limine.conf" {
@@ -218,10 +219,10 @@ test "init refuses in a snapshot boot before it reads limine.conf" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try populateBare(tmp.dir);
-    try tmp.dir.deleteFile(testing.io, commands.conf_path);
-    try tmp.dir.createDirPath(testing.io, commands.conf_path);
+    try tmp.dir.deleteFile(testing.io, test_support.conf_path);
+    try tmp.dir.createDirPath(testing.io, test_support.conf_path);
 
-    var live = commands.active_live;
+    var live = test_support.active_live;
     live.cmdline = "root=UUID=x rw rootflags=subvol=/@snapshots/4/snapshot\n";
     const result = try runInitLive(arena, tmp.dir, false, null, "root=UUID=x rw", live);
     try testing.expectEqual(Exit.failure, result.exit);
@@ -239,7 +240,7 @@ test "--cmdline wins over the running command line" {
     const result = try runInit(arena, tmp.dir, false, "root=UUID=y ro", "root=UUID=x rw");
     try testing.expectEqual(Exit.ok, result.exit);
     var buf: [1024]u8 = undefined;
-    try testing.expect(std.mem.find(u8, try tmp.dir.readFile(testing.io, commands.conf_path, &buf), "\n${CMDLINE}=root=UUID=y ro\n") != null);
+    try testing.expect(std.mem.find(u8, try tmp.dir.readFile(testing.io, test_support.conf_path, &buf), "\n${CMDLINE}=root=UUID=y ro\n") != null);
 }
 
 test "init, then sync fills the block" {
@@ -254,7 +255,7 @@ test "init, then sync fills the block" {
     const synced = try commands.runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), null);
     try testing.expectEqual(Exit.ok, synced.exit);
     var buf: [2048]u8 = undefined;
-    try testing.expect(std.mem.find(u8, try tmp.dir.readFile(testing.io, commands.conf_path, &buf), "    path: boot():/vmlinuz-6.18.67_1\n") != null);
+    try testing.expect(std.mem.find(u8, try tmp.dir.readFile(testing.io, test_support.conf_path, &buf), "    path: boot():/vmlinuz-6.18.67_1\n") != null);
 }
 
 test "init on a set-up file" {
@@ -263,12 +264,12 @@ test "init on a set-up file" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try commands.populate(tmp.dir, true, true);
+    try test_support.populate(tmp.dir, true, true);
 
     const result = try runInit(arena, tmp.dir, false, null, null);
     try testing.expectEqual(Exit.ok, result.exit);
     try testing.expectEqualStrings("limen: /boot/EFI/limine/limine.conf is already set up, nothing was changed\n", result.out);
-    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, commands.conf_path ++ ".old", .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, test_support.conf_path ++ ".old", .{}));
 }
 
 test "init dry run" {
@@ -283,8 +284,8 @@ test "init dry run" {
     try testing.expectEqual(Exit.ok, result.exit);
     try testing.expect(std.mem.startsWith(u8, result.out, "limen: /boot/EFI/limine/limine.conf would change to:\n"));
     var buf: [1024]u8 = undefined;
-    try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, commands.conf_path, &buf));
-    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, commands.conf_path ++ ".old", .{}));
+    try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, test_support.conf_path, &buf));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, test_support.conf_path ++ ".old", .{}));
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, lock.path, .{}));
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, log.path, .{}));
 }
@@ -304,7 +305,7 @@ test "init without a command line" {
         result.err,
     );
     var buf: [1024]u8 = undefined;
-    try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, commands.conf_path, &buf));
+    try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, test_support.conf_path, &buf));
 }
 
 test "init warns about default_entry" {
@@ -313,8 +314,8 @@ test "init warns about default_entry" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try commands.populate(tmp.dir, true, true);
-    try commands.writeFile(tmp.dir, commands.conf_path, "timeout: 3\ndefault_entry: 2\n\n/Windows\n");
+    try test_support.populate(tmp.dir, true, true);
+    try test_support.writeFile(tmp.dir, test_support.conf_path, "timeout: 3\ndefault_entry: 2\n\n/Windows\n");
 
     const result = try runInit(arena, tmp.dir, false, null, "root=UUID=x rw");
     try testing.expectEqual(Exit.ok, result.exit);
@@ -330,8 +331,8 @@ test "init without limine.conf" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try commands.populate(tmp.dir, true, true);
-    try tmp.dir.deleteFile(testing.io, commands.conf_path);
+    try test_support.populate(tmp.dir, true, true);
+    try tmp.dir.deleteFile(testing.io, test_support.conf_path);
 
     const result = try runInit(arena, tmp.dir, false, null, "root=UUID=x rw");
     try testing.expectEqual(Exit.failure, result.exit);
@@ -344,8 +345,8 @@ fn expectInitWarnings(conf_text: []const u8, expected_err: []const u8) !void {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try commands.populate(tmp.dir, true, true);
-    try commands.writeFile(tmp.dir, commands.conf_path, conf_text);
+    try test_support.populate(tmp.dir, true, true);
+    try test_support.writeFile(tmp.dir, test_support.conf_path, conf_text);
 
     const result = try runInit(arena, tmp.dir, false, null, "root=UUID=x rw");
     try testing.expectEqual(Exit.ok, result.exit);
@@ -378,8 +379,8 @@ fn expectInitAdded(conf_text: []const u8, added: []const u8) !void {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try commands.populate(tmp.dir, true, true);
-    try commands.writeFile(tmp.dir, commands.conf_path, conf_text);
+    try test_support.populate(tmp.dir, true, true);
+    try test_support.writeFile(tmp.dir, test_support.conf_path, conf_text);
 
     const result = try runInit(arena, tmp.dir, false, null, "root=UUID=x rw");
     try testing.expectEqual(Exit.ok, result.exit);

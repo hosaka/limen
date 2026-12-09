@@ -5,6 +5,7 @@ const Dir = Io.Dir;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const layout = @import("layout.zig");
+const test_support = @import("test_support.zig");
 
 pub const conf_search = [_][]const u8{ "EFI/limine/limine.conf", "EFI/BOOT/limine.conf", "limine/limine.conf", "limine.conf" };
 
@@ -95,21 +96,16 @@ pub fn writeAtomic(io: Io, dir: Dir, name: []const u8, bytes: []const u8) !void 
     try syncDir(io, dir);
 }
 
-fn put(dir: Dir, path: []const u8, data: []const u8) !void {
-    if (std.fs.path.dirname(path)) |parent| try dir.createDirPath(testing.io, parent);
-    try dir.writeFile(testing.io, .{ .sub_path = path, .data = data });
-}
-
 test "limine.conf search order and override" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const io = testing.io;
     var failed: []const u8 = "";
     try testing.expectEqual(@as(?[]const u8, null), try findLimineConf(io, tmp.dir, null, &failed));
-    try put(tmp.dir, "limine.conf", "");
-    try put(tmp.dir, "EFI/BOOT/limine.conf", "");
+    try test_support.writeFile(tmp.dir, "limine.conf", "");
+    try test_support.writeFile(tmp.dir, "EFI/BOOT/limine.conf", "");
     try testing.expectEqualStrings("EFI/BOOT/limine.conf", (try findLimineConf(io, tmp.dir, null, &failed)).?);
-    try put(tmp.dir, "EFI/limine/limine.conf", "");
+    try test_support.writeFile(tmp.dir, "EFI/limine/limine.conf", "");
     try testing.expectEqualStrings("EFI/limine/limine.conf", (try findLimineConf(io, tmp.dir, null, &failed)).?);
     try testing.expectEqualStrings("limine.conf", (try findLimineConf(io, tmp.dir, "limine.conf", &failed)).?);
     try testing.expectEqual(@as(?[]const u8, null), try findLimineConf(io, tmp.dir, "nope.conf", &failed));
@@ -120,7 +116,7 @@ test "listFiles returns regular files with sizes" {
     defer arena_state.deinit();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try put(tmp.dir, "a", "abc");
+    try test_support.writeFile(tmp.dir, "a", "abc");
     try tmp.dir.createDirPath(testing.io, "vmlinuz-x");
     const files = try listFiles(testing.io, arena_state.allocator(), tmp.dir);
     try testing.expectEqual(@as(usize, 1), files.len);

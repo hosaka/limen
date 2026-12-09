@@ -13,6 +13,7 @@ const list_mod = @import("list.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
 const commands = @import("commands.zig");
+const test_support = @import("test_support.zig");
 const report = @import("report.zig");
 const lock = @import("lock.zig");
 const reason = @import("reason.zig").reason;
@@ -170,7 +171,7 @@ test "list on a tree" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try commands.populate(tmp.dir, true, true);
+    try test_support.populate(tmp.dir, true, true);
 
     var out: Io.Writer.Allocating = .init(arena);
     var err: Io.Writer.Allocating = .init(arena);
@@ -213,7 +214,7 @@ test "list names the file it could not read" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try commands.populate(tmp.dir, true, true);
+    try test_support.populate(tmp.dir, true, true);
     try tmp.dir.deleteTree(testing.io, "boot");
     try tmp.dir.symLink(testing.io, "boot", "boot", .{});
 

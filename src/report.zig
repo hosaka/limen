@@ -193,7 +193,7 @@ pub fn finish(
             ctx.out.print("limen: would update {s}/{s} from the limine package\n", .{ conf_dir_display, binary.name }) catch {};
         }
         printDefaultKernel(ctx, plan);
-        printPlannedRemovals(ctx.out, target, plan) catch {};
+        printPlannedRemovals(ctx.arena, ctx.out, target, plan) catch {};
         if (plan.new_conf) |new_conf| {
             ctx.out.print("limen: {s} would change to:\n{s}", .{ conf.display, new_conf }) catch {};
         } else {
@@ -303,12 +303,20 @@ fn printSnapshotSummary(w: *Io.Writer, plan: plan_mod.Plan) Io.Writer.Error!void
     if (!first) try w.writeAll("\n");
 }
 
-fn printPlannedRemovals(w: *Io.Writer, target: state.Target, plan: plan_mod.Plan) Io.Writer.Error!void {
-    const esp_display = std.mem.trimEnd(u8, target.esp_display, "/");
-    for (plan.drops) |drop| try w.print("limen: would drop the entry of snapshot {d}: {s}\n", .{ drop.num, dropReasonText(drop.reason) });
-    for (plan.record_deletes) |num| try w.print("limen: would delete {s}/{s}/{d}\n", .{ esp_display, store.records_dir, num });
-    for (plan.store_deletes) |name| try w.print("limen: would delete {s}/{s}/{s}\n", .{ esp_display, store.store_dir, name });
-    for (plan.temporary_deletes) |path| try w.print("limen: would delete {s}/{s}\n", .{ esp_display, path });
+fn printPlannedRemovals(arena: Allocator, w: *Io.Writer, target: state.Target, plan: plan_mod.Plan) (Io.Writer.Error || Allocator.Error)!void {
+    for (plan.drops) |drop| {
+        const what = if (drop.had_entry) "drop the entry of" else "remove the leftover record of";
+        try w.print("limen: would {s} snapshot {d}: {s}\n", .{ what, drop.num, dropReasonText(drop.reason) });
+    }
+    for (plan.record_deletes) |num| {
+        const path = try std.fmt.allocPrint(arena, "{s}/{d}", .{ store.records_dir, num });
+        try w.print("limen: would delete {s}\n", .{try state.espDisplayPath(arena, target, path)});
+    }
+    for (plan.store_deletes) |name| {
+        const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ store.store_dir, name });
+        try w.print("limen: would delete {s}\n", .{try state.espDisplayPath(arena, target, path)});
+    }
+    for (plan.temporary_deletes) |path| try w.print("limen: would delete {s}\n", .{try state.espDisplayPath(arena, target, path)});
 }
 
 fn printSnapshotDecisions(

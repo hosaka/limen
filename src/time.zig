@@ -267,6 +267,9 @@ test "footer rules" {
     try testing.expectEqual(@as(?i64, 36000), footerOffset(aus, at("2026-07-01 00:00:00")));
     try testing.expectEqual(@as(?i64, 32400), footerOffset("JST-9", at("2026-07-01 00:00:00")));
     try testing.expectEqual(@as(?i64, -3600), footerOffset("<-02>2<-01>,M3.5.0/-1,M10.5.0/0", at("2026-07-01 00:00:00")));
+    const dublin = "IST-1GMT0,M10.5.0,M3.5.0/1";
+    try testing.expectEqual(@as(?i64, 3600), footerOffset(dublin, at("2026-07-01 00:00:00")));
+    try testing.expectEqual(@as(?i64, 0), footerOffset(dublin, at("2026-12-01 00:00:00")));
     const julian = "XST-1XDT,J60/0,J300/0";
     try testing.expectEqual(@as(?i64, 3600), footerOffset(julian, at("2028-02-29 22:59:59")));
     try testing.expectEqual(@as(?i64, 7200), footerOffset(julian, at("2028-02-29 23:00:00")));

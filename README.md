@@ -1,4 +1,7 @@
-# Limen
+<div align="center">
+  <h1>Limen</h1>
+  <img src="assets/limen-icon.svg" alt="The limen icon: three stacked L shapes in lime green" width="140">
+</div>
 
 [![AI:W WRITE](https://img.shields.io/badge/AI-WRITE-grey?style=flat&logoSize=auto&labelColor=13171f)](https://0rwx.com)
 

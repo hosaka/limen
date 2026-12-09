@@ -144,7 +144,7 @@
 
 - [ ] **Step 1: Write the failing tests** (`time.zig`)
   - "a slim zone follows its footer": with `Europe-Berlin-slim`, `formatLocal` of `2026-07-01 12:00:00` UTC → `2026-07-01 14:00`; `2026-12-08 02:37:00` → `2026-12-08 03:37`; `2026-03-29 00:59:00` → `2026-03-29 01:59`; `2026-03-29 01:00:00` → `2026-03-29 03:00`; `2026-10-25 00:59:00` → `2026-10-25 02:59`; `2026-10-25 01:00:00` → `2026-10-25 02:00`.
-  - "footer rules": `footerOffset("AEST-10AEDT,M10.1.0,M4.1.0/3", 2026-01-15 00:00 UTC)` → `39600`, at `2026-07-01 00:00 UTC` → `36000`; `footerOffset("JST-9", …)` → `32400`; `footerOffset("<-02>2<-01>,M3.5.0/-1,M10.5.0/0", 2026-07-01 00:00 UTC)` → `-3600`; a `Jn` and a zero-based `n` rule each produce the expected switch day; `footerOffset("garbage", …)` → `null`; `footerOffset("CET-1CEST,M3.5", …)` → `null`.
+  - "footer rules": `footerOffset("AEST-10AEDT,M10.1.0,M4.1.0/3", 2026-01-15 00:00 UTC)` → `39600`, at `2026-07-01 00:00 UTC` → `36000`; `footerOffset("JST-9", …)` → `32400`; `footerOffset("<-02>2<-01>,M3.5.0/-1,M10.5.0/0", 2026-07-01 00:00 UTC)` → `-3600`; in leap year 2028, `footerOffset("XST-1XDT,J60/0,J300/0", 2028-02-29 22:59:59 UTC)` → `3600` and at `2028-02-29 23:00:00 UTC` → `7200` (J60 is 1 March, leap day not counted), while `footerOffset("XST-1XDT,59/0,299/0", 2028-02-28 22:59:59 UTC)` → `3600` and at `2028-02-28 23:00:00 UTC` → `7200` (zero-based 59 is 29 February); `footerOffset("garbage", …)` → `null`; `footerOffset("CET-1CEST,M3.5", …)` → `null`.
   - "before the first transition, time type 0 applies": an in-memory `std.tz.Tz` with one transition and type 0 marked DST; a time before the transition gets type 0's offset.
   - The existing Asia-Tokyo tests stay unchanged.
 - [ ] **Step 2:** Run → fail.

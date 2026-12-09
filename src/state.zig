@@ -230,7 +230,7 @@ pub fn readSnapshots(io: Io, arena: Allocator, target: Target, config: Config, w
         const info_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ display, info_path });
         // A directory or an oversized file is damaged metadata. Any other error, a permission error above all,
         // fails the read: the caller tells the user to retry with more privileges.
-        const text = dir.readFileAlloc(io, info_path, arena, .limited(64 * 1024)) catch |err| switch (err) {
+        const text = dir.readFileAlloc(io, info_path, arena, .limited(64 * 1024 + 1)) catch |err| switch (err) {
             error.FileNotFound => continue,
             error.IsDir, error.StreamTooLong => null,
             else => return noteFailure(failure, arena, &.{info_display}, err),
@@ -535,7 +535,7 @@ test "readSnapshots skips what is not a snapshot" {
     try testing.expectEqual(@as(usize, 0), without[0].versions_with_modules.len);
 }
 
-test "an info.xml that is a directory or too large is ignored with a warning" {
+test "an info.xml that is a directory or larger than 64 KiB is ignored with a warning" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -544,13 +544,19 @@ test "an info.xml that is a directory or too large is ignored with a warning" {
     try tmp.dir.createDirPath(testing.io, ".snapshots/4/info.xml");
     try test_support.writeFile(tmp.dir, ".snapshots/5/info.xml", try arena.alloc(u8, 64 * 1024 + 1));
     try test_support.writeFile(tmp.dir, ".snapshots/6/info.xml", "<snapshot><type>single</type><num>6</num><date>2026-12-08 11:37:00</date></snapshot>");
+    const exact = try arena.alloc(u8, 64 * 1024);
+    @memset(exact, '\n');
+    const head = "<snapshot><type>single</type><num>7</num><date>2026-12-08 11:37:00</date></snapshot>";
+    @memcpy(exact[0..head.len], head);
+    try test_support.writeFile(tmp.dir, ".snapshots/7/info.xml", exact);
     const target: Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = null };
     var warn: Io.Writer.Allocating = .init(arena);
     var failure: ReadFailure = undefined;
     const found = try readSnapshots(testing.io, arena, target, .{}, false, &warn.writer, &.{}, &failure);
-    try testing.expectEqual(@as(usize, 3), found.len);
+    try testing.expectEqual(@as(usize, 4), found.len);
     try testing.expect(found[0].info == null and found[1].info == null);
     try testing.expect(found[2].info != null);
+    try testing.expect(found[3].info != null);
     try testing.expectEqualStrings(
         "limen: warning: /.snapshots/4/info.xml is not valid snapshot metadata, ignoring snapshot 4\n" ++
             "limen: warning: /.snapshots/5/info.xml is not valid snapshot metadata, ignoring snapshot 5\n",

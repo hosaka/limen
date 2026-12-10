@@ -259,7 +259,8 @@ Rules that must hold for every input:
 
 - The exact wording of messages, output lines and the log line, within the sketches above.
 - How `runLocked` takes the opt-in for a snapshot boot. The snapshot-boot refusal sits in both `runLocked` and
-  `planSync`. `restore-kernels` passes through the runner and never calls `planSync`.
+  `planSync`. `restore-kernels` passes through the runner and calls `planSync` with `booted = .normal` and
+  `snapshots = .copy`, so the refusal there never applies and the snapshots block stays as it is.
 - The planning function's result type, and whether it reuses `plan.Plan` or has its own.
 - Generalizing `store.copyVerified` so that a copy staged in the store can be published under a name in the ESP
   root.

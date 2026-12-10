@@ -803,18 +803,21 @@ Then it checks, in this order, and the first check that fails ends the run with 
    new file, because the old one is only replaced by the final rename.
 
 The kernels block is rendered from the ESP root as it will be after the copies and from N's versions instead of
-the live root's, so the default entry boots a kernel that the rolled-back root has modules for. Kernels on the
-ESP that N has modules for stay as older entries, the others are skipped with a warning. The snapshots block,
-everything outside the blocks, the EFI binary, the records and the store stay as they are, and nothing is
-deleted.
+the live root's, so the default entry boots a kernel that the rolled-back root has modules for: the newest kernel
+on the ESP that N has modules for, normally N's own. The others that N has modules for stay as older entries, the
+rest are skipped with a warning. The snapshots block, everything outside the blocks, the EFI binary, the records
+and the store stay as they are, and nothing is deleted.
 
 Each copy is staged in `<esp>/limen/store/` and verified like a store copy
 ([section 8.4](#84-capture-and-eliminate)): it is written under a temporary name while it is hashed, synced, read
 back and hashed again, and renamed into the ESP root only when both digests equal the record's, after which the
-ESP root is synced. A store file that no longer matches its digest fails the copy, and nothing appears under the
-final name. Staging in the store keeps a copy cut short by a power loss out of the ESP root: the store listing
-treats its temporary file as a leftover, which the next run that renders the snapshots block deletes
-([invariant 10](#121-safety-invariants)). limine.conf is written after the copies, and only when its text changes.
+store directory and then the ESP root are synced. The store directory comes first: on FAT the rename writes both
+directory entries, and a temporary entry that outlived a power cut next to the published one would name the same
+clusters, which the next run frees when it deletes the leftover. A store file that no longer matches its digest
+fails the copy, and nothing appears under the final name. Staging in the store keeps a copy cut short by a power
+loss out of the ESP root: the store listing treats its temporary file as a leftover, which the next run that
+renders the snapshots block deletes ([invariant 10](#121-safety-invariants)). limine.conf is written after the
+copies, and only when its text changes.
 
 On success it prints `restored <files> from snapshot N` and `<files> already match snapshot N`, as they apply,
 then the lines of `sync`. A run that has nothing to copy and finds the kernels block matching reports that and
@@ -1232,7 +1235,8 @@ README, tested end to end in the test VM with a scratch snapshot. Acceptance, in
 
 - after snapshot N, a kernel change that removes N's kernel from the ESP and its modules from `/`, a boot of N's
   entry and the swap of [appendix 17.5](#175-manual-rollback-replace-method), `limen restore-kernels N` restores
-  N's kernel and initramfs and makes the kernel the default (`test/vm/void/scenarios/rollback.sh`);
+  N's kernel and initramfs and makes the newest kernel N has modules for the default, normally N's own
+  (`test/vm/void/scenarios/rollback.sh`);
 - the next boot runs N's kernel on the new `@` with N's files, and `limen sync` changes nothing;
 - after the initramfs is regenerated, the system boots again.
 
@@ -1363,7 +1367,12 @@ N's copy.
 
 The new `@` has a new subvolume id. That is fine as long as every boot entry passes `rootflags=subvol=/@`
 (through `${CMDLINE}`), because the initramfs's baked `subvolid=256` is then overridden (appendix 17.3).
-After the reboot, `doas xbps-reconfigure -f linux6.18` regenerates the initramfs with the new id, and
+
+After the reboot, the kernels installed after N still have their files in the ESP root. No package of the new `@`
+owns them, so nothing removes them: every `sync` and kernel hook warns
+`skipped /boot/vmlinuz-<ver>: no modules for <ver>`, and the space they hold can make the next sync drop old
+snapshot entries. Once the rollback works, delete `/boot/vmlinuz-<ver>` and `/boot/initramfs-<ver>.img` of each
+skipped kernel. Then `doas xbps-reconfigure -f linux6.18` regenerates the initramfs with the new id, and
 `/mnt/@.broken` can be deleted with `btrfs subvolume delete` once everything works. This corresponds to
 upstream's `RESTORE_METHOD=replace`. The README's section
 [Rolling back to a snapshot](../README.md#rolling-back-to-a-snapshot) gives users this procedure, with

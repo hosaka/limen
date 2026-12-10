@@ -12,6 +12,8 @@ pub const Sizes = struct { vmlinuz: u64, initramfs: u64 };
 pub const Kernel = struct { version: []const u8, vmlinuz: EspFile, initramfs: ?EspFile };
 pub const Discovery = struct { kernels: []const Kernel, skipped: []const Kernel };
 pub const KernelFiles = struct { vmlinuz: []const u8, initramfs: []const u8 };
+pub const FileRole = enum { vmlinuz, initramfs };
+pub const KernelFileName = struct { version: []const u8, role: FileRole };
 
 const Variant = enum { versioned };
 const active: Variant = .versioned;
@@ -40,6 +42,12 @@ pub fn modulesMarker(arena: Allocator, ver: []const u8) Allocator.Error![]const 
 pub fn kernelFiles(arena: Allocator, ver: []const u8) Allocator.Error!KernelFiles {
     return switch (active) {
         .versioned => try versioned.kernelFiles(arena, ver),
+    };
+}
+
+pub fn kernelFileName(name: []const u8) ?KernelFileName {
+    return switch (active) {
+        .versioned => versioned.kernelFileName(name),
     };
 }
 
@@ -142,6 +150,18 @@ test "capture picks the newest kernel the snapshot has modules for" {
     try testing.expectEqualStrings("6.12.68_1", picked.version);
     try testing.expect(newestCapturable(&kernels, &.{}) == null);
     try testing.expect(newestCapturable(&kernels, &.{"6.6.1_1"}) == null);
+}
+
+test "kernel file names give their version and role" {
+    const vmlinuz = kernelFileName("vmlinuz-6.18.67_1").?;
+    try testing.expectEqualStrings("6.18.67_1", vmlinuz.version);
+    try testing.expectEqual(FileRole.vmlinuz, vmlinuz.role);
+    const initramfs = kernelFileName("initramfs-6.18.67_1.img").?;
+    try testing.expectEqualStrings("6.18.67_1", initramfs.version);
+    try testing.expectEqual(FileRole.initramfs, initramfs.role);
+    for ([_][]const u8{ "vmlinuz-", "initramfs-.img", "initramfs-6.18.67_1.img.old", "System.map-6.18.67_1" }) |name| {
+        try testing.expect(kernelFileName(name) == null);
+    }
 }
 
 test {

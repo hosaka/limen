@@ -191,4 +191,5 @@ test {
     _ = @import("fuzz_support.zig");
     _ = @import("restore.zig");
     _ = @import("restore_command.zig");
+    _ = @import("verify.zig");
 }

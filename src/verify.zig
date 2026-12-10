@@ -1,0 +1,412 @@
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
+const record = @import("record.zig");
+const store = @import("store.zig");
+const layout = @import("layout.zig");
+const snapshots = @import("snapshots.zig");
+const list = @import("list.zig");
+
+pub const StoreState = enum { intact, damaged, missing };
+
+pub const Named = struct {
+    name: []const u8,
+    digest: record.Digest,
+    role: layout.FileRole,
+    nums: []const u32,
+    kernels: []const []const u8,
+};
+
+pub const Source = struct { name: []const u8, size: u64 };
+pub const StoreCheck = struct { file: Named, state: StoreState, size: u64, source: ?Source = null };
+pub const EmptyFile = struct { name: []const u8, role: layout.FileRole };
+pub const EfiCheck = struct { name: []const u8, differs: bool };
+pub const Findings = struct { store: []const StoreCheck, empty: []const EmptyFile, kernels: usize, efi: []const EfiCheck };
+pub const Paths = struct { esp: []const u8, conf_dir: []const u8, package: []const u8 };
+pub const Repair = struct { damaged: []const []const u8, restorable: []const snapshots.NewFile };
+
+const Building = struct {
+    name: []const u8,
+    digest: record.Digest,
+    role: layout.FileRole,
+    nums: std.ArrayList(u32) = .empty,
+    kernels: std.ArrayList([]const u8) = .empty,
+};
+
+fn byNumber(_: void, a: store.Stored, b: store.Stored) bool {
+    return a.num < b.num;
+}
+
+fn containsString(haystack: []const []const u8, needle: []const u8) bool {
+    for (haystack) |item| {
+        if (std.mem.eql(u8, item, needle)) return true;
+    }
+    return false;
+}
+
+fn note(arena: Allocator, building: *std.ArrayList(Building), stored: store.Stored, role: layout.FileRole, digest: record.Digest) Allocator.Error!void {
+    const entry = for (building.items) |*item| {
+        if (std.mem.eql(u8, &item.digest, &digest)) break item;
+    } else blk: {
+        try building.append(arena, .{ .name = try arena.dupe(u8, digest[0..store.name_len]), .digest = digest, .role = role });
+        break :blk &building.items[building.items.len - 1];
+    };
+    if (std.mem.indexOfScalar(u32, entry.nums.items, stored.num) == null) try entry.nums.append(arena, stored.num);
+    if (!containsString(entry.kernels.items, stored.record.kernel)) try entry.kernels.append(arena, stored.record.kernel);
+}
+
+pub fn namedFiles(arena: Allocator, records: []const store.Stored) Allocator.Error![]const Named {
+    const sorted = try arena.dupe(store.Stored, records);
+    std.mem.sort(store.Stored, sorted, {}, byNumber);
+    var building: std.ArrayList(Building) = .empty;
+    for (sorted) |stored| {
+        try note(arena, &building, stored, .vmlinuz, stored.record.vmlinuz);
+        try note(arena, &building, stored, .initramfs, stored.record.initramfs);
+    }
+    const files = try arena.alloc(Named, building.items.len);
+    for (building.items, files) |item, *file| file.* = .{
+        .name = item.name,
+        .digest = item.digest,
+        .role = item.role,
+        .nums = item.nums.items,
+        .kernels = item.kernels.items,
+    };
+    return files;
+}
+
+pub fn readErrorState(err: anyerror) ?StoreState {
+    return switch (err) {
+        error.InputOutput => .damaged,
+        error.FileNotFound => .missing,
+        else => null,
+    };
+}
+
+fn isStoreProblem(check: StoreCheck) bool {
+    return check.state != .intact;
+}
+
+fn storeProblems(findings: Findings) usize {
+    var count: usize = 0;
+    for (findings.store) |check| {
+        if (isStoreProblem(check)) count += 1;
+    }
+    return count;
+}
+
+fn efiProblems(findings: Findings) usize {
+    var count: usize = 0;
+    for (findings.efi) |check| {
+        if (check.differs) count += 1;
+    }
+    return count;
+}
+
+pub fn problemCount(findings: Findings) usize {
+    return storeProblems(findings) + findings.empty.len + efiProblems(findings);
+}
+
+fn plural(count: usize, singular: []const u8, many: []const u8) []const u8 {
+    return if (count == 1) singular else many;
+}
+
+fn writeJoined(w: *Io.Writer, items: anytype, comptime fmt: []const u8) Io.Writer.Error!void {
+    for (items, 0..) |item, index| {
+        if (index > 0) try w.writeAll(if (index == items.len - 1) " and " else ", ");
+        try w.print(fmt, .{item});
+    }
+}
+
+fn writeStoreLine(w: *Io.Writer, check: StoreCheck, paths: Paths) Io.Writer.Error!void {
+    const file = check.file;
+    try w.print("limen: {s}/{s}/{s} is {s} ({s} of {s} ", .{
+        paths.esp,
+        store.store_dir,
+        file.name,
+        @tagName(check.state),
+        @tagName(file.role),
+        plural(file.nums.len, "snapshot", "snapshots"),
+    });
+    try writeJoined(w, file.nums, "{d}");
+    try w.print(", {s} ", .{plural(file.kernels.len, "kernel", "kernels")});
+    try writeJoined(w, file.kernels, "{s}");
+    if (check.source) |source| {
+        try w.print("), {s}/{s} can restore it\n", .{ paths.esp, source.name });
+    } else {
+        try w.writeAll("), no file on the ESP can restore it\n");
+    }
+}
+
+fn writeStoreLines(w: *Io.Writer, findings: Findings, paths: Paths) Io.Writer.Error!void {
+    for (findings.store) |check| {
+        if (isStoreProblem(check)) try writeStoreLine(w, check, paths);
+    }
+}
+
+fn writeEmptyLines(w: *Io.Writer, findings: Findings, paths: Paths) Io.Writer.Error!void {
+    for (findings.empty) |file| {
+        const advice = switch (file.role) {
+            .initramfs => "regenerate it",
+            .vmlinuz => "reinstall its kernel",
+        };
+        try w.print("limen: {s}/{s} is empty, {s}\n", .{ paths.esp, file.name, advice });
+    }
+}
+
+fn writeEfiLines(w: *Io.Writer, findings: Findings, paths: Paths) Io.Writer.Error!void {
+    for (findings.efi) |check| {
+        if (!check.differs) continue;
+        try w.print("limen: {s}/{s} differs from {s}/{s}, the next sync replaces it\n", .{ paths.conf_dir, check.name, paths.package, check.name });
+    }
+}
+
+fn storeBytes(findings: Findings) u64 {
+    var total: u64 = 0;
+    for (findings.store) |check| total += check.size;
+    return total;
+}
+
+fn writeSummary(w: *Io.Writer, findings: Findings, repair_possible: bool) Io.Writer.Error!void {
+    const parts = [_]usize{ findings.store.len, findings.kernels, findings.efi.len };
+    var present: usize = 0;
+    for (parts) |count| {
+        if (count > 0) present += 1;
+    }
+    if (present == 0) return w.writeAll("limen: nothing to check\n");
+
+    try w.writeAll("limen: checked ");
+    var written: usize = 0;
+    for (parts, 0..) |count, which| {
+        if (count == 0) continue;
+        if (written > 0) try w.writeAll(if (written == present - 1) " and " else ", ");
+        written += 1;
+        switch (which) {
+            0 => {
+                try w.print("{d} {s} (", .{ count, plural(count, "store file", "store files") });
+                try list.formatSize(w, storeBytes(findings));
+                try w.writeByte(')');
+            },
+            1 => try w.print("{d} {s}", .{ count, plural(count, "kernel", "kernels") }),
+            else => try w.print("{d} {s}", .{ count, plural(count, "EFI binary", "EFI binaries") }),
+        }
+    }
+
+    const problems = problemCount(findings);
+    if (problems == 0) return w.writeAll(": no problems\n");
+    try w.print(": {d} {s}", .{ problems, plural(problems, "problem", "problems") });
+    if (repair_possible and storeProblems(findings) + efiProblems(findings) > 0) try w.writeAll(", re-run with --repair");
+    try w.writeByte('\n');
+}
+
+pub fn writeReport(w: *Io.Writer, findings: Findings, paths: Paths, repair_possible: bool) Io.Writer.Error!void {
+    try writeStoreLines(w, findings, paths);
+    try writeEmptyLines(w, findings, paths);
+    try writeEfiLines(w, findings, paths);
+    try writeSummary(w, findings, repair_possible);
+}
+
+pub fn leftProblemCount(findings: Findings, records_planned: bool) usize {
+    return findings.empty.len + if (records_planned) 0 else storeProblems(findings);
+}
+
+pub fn writeLeftProblems(w: *Io.Writer, findings: Findings, paths: Paths, records_planned: bool) Io.Writer.Error!void {
+    if (!records_planned) try writeStoreLines(w, findings, paths);
+    try writeEmptyLines(w, findings, paths);
+}
+
+pub fn repairInput(arena: Allocator, findings: Findings) Allocator.Error!Repair {
+    var damaged: std.ArrayList([]const u8) = .empty;
+    var restorable: std.ArrayList(snapshots.NewFile) = .empty;
+    for (findings.store) |check| {
+        if (check.state == .damaged) try damaged.append(arena, check.file.name);
+        if (!isStoreProblem(check)) continue;
+        const source = check.source orelse continue;
+        try restorable.append(arena, .{ .digest = check.file.digest, .size = source.size, .source = source.name });
+    }
+    return .{ .damaged = damaged.items, .restorable = restorable.items };
+}
+
+fn digestOf(c: u8) record.Digest {
+    return @splat(c);
+}
+
+fn snapshotRecord(num: u32, kernel: []const u8, vmlinuz: u8, initramfs: u8) store.Stored {
+    return .{ .num = num, .record = .{ .kernel = kernel, .vmlinuz = digestOf(vmlinuz), .initramfs = digestOf(initramfs) } };
+}
+
+fn named(role: layout.FileRole, nums: []const u32, kernels: []const []const u8) Named {
+    return .{ .name = "0123456789abcdef0123456789abcdef", .digest = digestOf('a'), .role = role, .nums = nums, .kernels = kernels };
+}
+
+fn render(findings: Findings, repair_possible: bool) ![]const u8 {
+    var aw: Io.Writer.Allocating = .init(testing.allocator);
+    errdefer aw.deinit();
+    try writeReport(&aw.writer, findings, test_paths, repair_possible);
+    return aw.toOwnedSlice();
+}
+
+const test_paths: Paths = .{ .esp = "/boot", .conf_dir = "/boot/EFI/limine", .package = "/usr/share/limine" };
+const store_name = "0123456789abcdef0123456789abcdef";
+
+test "a store file several records share is listed once with all their snapshots" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const files = try namedFiles(arena, &.{
+        snapshotRecord(3, "6.18.67_1", 'a', 'b'),
+        snapshotRecord(2, "6.12.68_1", 'a', 'c'),
+    });
+    try testing.expectEqual(@as(usize, 3), files.len);
+    try testing.expectEqualSlices(u8, &digestOf('a'), &files[0].digest);
+    try testing.expectEqualStrings("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", files[0].name);
+    try testing.expectEqual(layout.FileRole.vmlinuz, files[0].role);
+    try testing.expectEqualSlices(u32, &.{ 2, 3 }, files[0].nums);
+    try testing.expectEqual(@as(usize, 2), files[0].kernels.len);
+    try testing.expectEqualStrings("6.12.68_1", files[0].kernels[0]);
+    try testing.expectEqualStrings("6.18.67_1", files[0].kernels[1]);
+    try testing.expectEqualSlices(u8, &digestOf('c'), &files[1].digest);
+    try testing.expectEqual(layout.FileRole.initramfs, files[1].role);
+    try testing.expectEqualSlices(u8, &digestOf('b'), &files[2].digest);
+}
+
+test "an I/O error makes a store file damaged, other errors fail the run" {
+    try testing.expectEqual(StoreState.damaged, readErrorState(error.InputOutput).?);
+    try testing.expectEqual(StoreState.missing, readErrorState(error.FileNotFound).?);
+    try testing.expect(readErrorState(error.AccessDenied) == null);
+    try testing.expect(readErrorState(error.PermissionDenied) == null);
+}
+
+test "the report names each problem and what can restore it" {
+    const findings: Findings = .{
+        .store = &.{
+            .{
+                .file = named(.initramfs, &.{4}, &.{"6.18.67_1"}),
+                .state = .damaged,
+                .size = 0,
+                .source = .{ .name = "initramfs-6.18.67_1.img", .size = 1 },
+            },
+            .{ .file = named(.vmlinuz, &.{ 2, 3 }, &.{"6.12.68_1"}), .state = .damaged, .size = 0 },
+            .{
+                .file = named(.vmlinuz, &.{5}, &.{"6.18.67_1"}),
+                .state = .missing,
+                .size = 0,
+                .source = .{ .name = "vmlinuz-6.18.67_1", .size = 1 },
+            },
+        },
+        .empty = &.{
+            .{ .name = "initramfs-6.18.66_1.img", .role = .initramfs },
+            .{ .name = "vmlinuz-6.18.66_1", .role = .vmlinuz },
+        },
+        .kernels = 2,
+        .efi = &.{.{ .name = "BOOTX64.EFI", .differs = true }},
+    };
+    const out = try render(findings, true);
+    defer testing.allocator.free(out);
+    try testing.expectEqualStrings(
+        "limen: /boot/limen/store/" ++ store_name ++ " is damaged (initramfs of snapshot 4, kernel 6.18.67_1), /boot/initramfs-6.18.67_1.img can restore it\n" ++
+            "limen: /boot/limen/store/" ++ store_name ++ " is damaged (vmlinuz of snapshots 2 and 3, kernel 6.12.68_1), no file on the ESP can restore it\n" ++
+            "limen: /boot/limen/store/" ++ store_name ++ " is missing (vmlinuz of snapshot 5, kernel 6.18.67_1), /boot/vmlinuz-6.18.67_1 can restore it\n" ++
+            "limen: /boot/initramfs-6.18.66_1.img is empty, regenerate it\n" ++
+            "limen: /boot/vmlinuz-6.18.66_1 is empty, reinstall its kernel\n" ++
+            "limen: /boot/EFI/limine/BOOTX64.EFI differs from /usr/share/limine/BOOTX64.EFI, the next sync replaces it\n" ++
+            "limen: checked 3 store files (0 MiB), 2 kernels and 1 EFI binary: 6 problems, re-run with --repair\n",
+        out,
+    );
+}
+
+test "the report lists several snapshots and kernels of one store file" {
+    const findings: Findings = .{
+        .store = &.{.{
+            .file = named(.vmlinuz, &.{ 2, 3, 5 }, &.{ "6.12.68_1", "6.18.67_1", "6.6.1_1" }),
+            .state = .damaged,
+            .size = 0,
+        }},
+        .empty = &.{},
+        .kernels = 0,
+        .efi = &.{},
+    };
+    const out = try render(findings, true);
+    defer testing.allocator.free(out);
+    try testing.expectStringStartsWith(out, "limen: /boot/limen/store/" ++ store_name ++ " is damaged (vmlinuz of snapshots 2, 3 and 5, kernels 6.12.68_1, 6.18.67_1 and 6.6.1_1), no file");
+}
+
+test "the summary leaves out what was not checked" {
+    const kernel_only: Findings = .{ .store = &.{}, .empty = &.{}, .kernels = 1, .efi = &.{} };
+    const out = try render(kernel_only, true);
+    defer testing.allocator.free(out);
+    try testing.expectEqualStrings("limen: checked 1 kernel: no problems\n", out);
+
+    const nothing: Findings = .{ .store = &.{}, .empty = &.{}, .kernels = 0, .efi = &.{} };
+    const none = try render(nothing, true);
+    defer testing.allocator.free(none);
+    try testing.expectEqualStrings("limen: nothing to check\n", none);
+}
+
+test "only problems that --repair can fix suggest it" {
+    const empty_only: Findings = .{
+        .store = &.{},
+        .empty = &.{.{ .name = "initramfs-6.18.66_1.img", .role = .initramfs }},
+        .kernels = 1,
+        .efi = &.{},
+    };
+    const out = try render(empty_only, true);
+    defer testing.allocator.free(out);
+    try testing.expectEqualStrings(
+        "limen: /boot/initramfs-6.18.66_1.img is empty, regenerate it\n" ++
+            "limen: checked 1 kernel: 1 problem\n",
+        out,
+    );
+
+    const damaged: Findings = .{
+        .store = &.{.{ .file = named(.vmlinuz, &.{1}, &.{"6.18.67_1"}), .state = .damaged, .size = 0 }},
+        .empty = &.{},
+        .kernels = 0,
+        .efi = &.{},
+    };
+    const without = try render(damaged, false);
+    defer testing.allocator.free(without);
+    try testing.expectStringEndsWith(without, "limen: checked 1 store file (0 MiB): 1 problem\n");
+}
+
+test "the repair's input holds the damaged files and every file a source can restore" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const findings: Findings = .{
+        .store = &.{
+            .{ .file = named(.vmlinuz, &.{1}, &.{"k"}), .state = .damaged, .size = 0, .source = .{ .name = "vmlinuz-k", .size = 10 } },
+            .{ .file = .{ .name = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", .digest = digestOf('b'), .role = .vmlinuz, .nums = &.{2}, .kernels = &.{"k"} }, .state = .damaged, .size = 0 },
+            .{ .file = .{ .name = "cccccccccccccccccccccccccccccccc", .digest = digestOf('c'), .role = .initramfs, .nums = &.{3}, .kernels = &.{"k"} }, .state = .missing, .size = 0, .source = .{ .name = "initramfs-k.img", .size = 20 } },
+            .{ .file = .{ .name = "dddddddddddddddddddddddddddddddd", .digest = digestOf('d'), .role = .initramfs, .nums = &.{4}, .kernels = &.{"k"} }, .state = .intact, .size = 5, .source = .{ .name = "initramfs-k.img", .size = 20 } },
+        },
+        .empty = &.{},
+        .kernels = 1,
+        .efi = &.{},
+    };
+    const repair = try repairInput(arena_state.allocator(), findings);
+    try testing.expectEqual(@as(usize, 2), repair.damaged.len);
+    try testing.expectEqualStrings(store_name, repair.damaged[0]);
+    try testing.expectEqualStrings("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", repair.damaged[1]);
+    try testing.expectEqual(@as(usize, 2), repair.restorable.len);
+    try testing.expectEqualStrings("vmlinuz-k", repair.restorable[0].source);
+    try testing.expectEqual(@as(u64, 10), repair.restorable[0].size);
+    try testing.expectEqualSlices(u8, &digestOf('a'), &repair.restorable[0].digest);
+    try testing.expectEqualStrings("initramfs-k.img", repair.restorable[1].source);
+    try testing.expectEqual(@as(u64, 20), repair.restorable[1].size);
+}
+
+test "after a repair, store problems are left only when the records were not planned" {
+    const findings: Findings = .{
+        .store = &.{.{ .file = named(.vmlinuz, &.{1}, &.{"k"}), .state = .damaged, .size = 0 }},
+        .empty = &.{.{ .name = "vmlinuz-6.18.66_1", .role = .vmlinuz }},
+        .kernels = 1,
+        .efi = &.{},
+    };
+    try testing.expectEqual(@as(usize, 1), leftProblemCount(findings, true));
+    try testing.expectEqual(@as(usize, 2), leftProblemCount(findings, false));
+
+    var aw: Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try writeLeftProblems(&aw.writer, findings, test_paths, true);
+    try testing.expectEqualStrings("limen: /boot/vmlinuz-6.18.66_1 is empty, reinstall its kernel\n", aw.written());
+}

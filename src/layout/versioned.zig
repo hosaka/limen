@@ -25,6 +25,19 @@ pub fn kernelFiles(arena: Allocator, ver: []const u8) Allocator.Error!layout.Ker
     };
 }
 
+pub fn kernelFileName(name: []const u8) ?layout.KernelFileName {
+    if (std.mem.startsWith(u8, name, vmlinuz_prefix)) {
+        const ver = name[vmlinuz_prefix.len..];
+        if (ver.len > 0) return .{ .version = ver, .role = .vmlinuz };
+    }
+    if (std.mem.startsWith(u8, name, initramfs_prefix) and std.mem.endsWith(u8, name, initramfs_suffix)) {
+        if (name.len > initramfs_prefix.len + initramfs_suffix.len) {
+            return .{ .version = name[initramfs_prefix.len .. name.len - initramfs_suffix.len], .role = .initramfs };
+        }
+    }
+    return null;
+}
+
 pub fn modulesMarker(arena: Allocator, ver: []const u8) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(arena, "{s}/{s}/modules.builtin", .{ layout.modules_dir, ver });
 }

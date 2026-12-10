@@ -1,0 +1,23 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+boot/EFI/limine/BOOTX64.EFI <<< efi installed
+usr/share/limine/BOOTX64.EFI <<< efi packaged
+--- config
+update_efi = no
+--- command
+verify
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+--- stdout
+limen: checked 1 kernel: no problems

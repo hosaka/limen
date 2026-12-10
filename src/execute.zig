@@ -16,6 +16,8 @@ pub const Failure = struct {
     efi_written: usize,
     /// The failure came after limine.conf, while deleting what it no longer names.
     deleting: bool,
+    /// The failure came after the deletions, while syncing the directories that held them.
+    syncing: bool,
     /// limine.conf holds the plan's interim text: without the dropped entries and without the new ones.
     interim: bool,
     /// Copies that landed in the ESP root before a restore failed.
@@ -26,6 +28,7 @@ pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf,
     failure.conf_replaced = false;
     failure.efi_written = 0;
     failure.deleting = false;
+    failure.syncing = false;
     failure.interim = false;
     failure.restored = 0;
     if (p.interim_conf) |interim| return executeFreeingFirst(io, arena, target, conf, p, interim, failure);
@@ -110,6 +113,7 @@ fn deleteUnreferenced(io: Io, arena: Allocator, target: state.Target, p: plan.Pl
 }
 
 fn syncDeletions(io: Io, arena: Allocator, target: state.Target, failure: *Failure) error{Failed}!void {
+    failure.syncing = true;
     for ([_][]const u8{ store.store_dir, store.records_dir }) |path| {
         // A directory fsync needs a real handle, which on this platform means opening it with iterate.
         var dir = target.esp.openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
@@ -119,6 +123,7 @@ fn syncDeletions(io: Io, arena: Allocator, target: state.Target, failure: *Failu
         defer dir.close(io);
         esp.syncDir(io, dir) catch |err| return failAt(failure, arena, target, path, err);
     }
+    failure.syncing = false;
 }
 
 fn recordPath(arena: Allocator, num: u32, failure: *Failure) error{Failed}![]const u8 {

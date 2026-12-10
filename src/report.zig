@@ -102,7 +102,8 @@ pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failu
             "was updated"
         else
             "is unchanged";
-        return outcome.fail(ctx, "could not delete {s}: {s}, {s} {s}{s}", .{ failure.path, reason(failure.err), conf.display, conf_state, suffix });
+        const action = if (failure.syncing) "sync" else "delete";
+        return outcome.fail(ctx, "could not {s} {s}: {s}, {s} {s}{s}", .{ action, failure.path, reason(failure.err), conf.display, conf_state, suffix });
     }
     if (failure.interim) {
         return outcome.fail(ctx, "could not write {s}: {s}, {s} was updated without {s}{s}", .{ failure.path, reason(failure.err), conf.display, preface.withheld, suffix });
@@ -602,4 +603,42 @@ test "a deletion that fails before the copies says limine.conf lacks the new ent
     );
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings("interim\n", try tmp.dir.readFile(testing.io, test_support.conf_path, &buf));
+}
+
+test "a failed directory sync is worded as a sync, not a deletion" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const failure: execute_mod.Failure = .{
+        .path = "/boot/limen/store",
+        .err = error.ReadOnlyFileSystem,
+        .conf_replaced = true,
+        .efi_written = 0,
+        .deleting = true,
+        .syncing = true,
+        .interim = true,
+        .restored = 0,
+    };
+    var outcome: Outcome = .{};
+    try testing.expectEqual(Exit.failure, failWrite(&ctx, &outcome, conf, failure, .{ .withheld = "the new entries", .failure_suffix = ", run limen sync again" }));
+    try testing.expectEqualStrings(
+        "limen: could not sync /boot/limen/store: read-only file system, /boot/EFI/limine/limine.conf was updated without the new entries, run limen sync again\n",
+        err.written(),
+    );
 }

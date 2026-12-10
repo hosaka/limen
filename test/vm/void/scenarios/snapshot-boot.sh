@@ -9,13 +9,6 @@ esp_digests() {
   vm_ok "find /boot -type f -exec b2sum {} + | awk '\$2 != \"/boot/initramfs-$V.img\"' | LC_ALL=C sort -k 2"
 }
 
-# mount_field <mountinfo> <mount point> <field>: the field of the topmost mount at the mount point, counted from the
-# start of the line or, when negative, from the end of the line.
-mount_field() {
-  awk -v point="$2" -v field="$3" '$5 == point { line = $0; n = field > 0 ? field : NF + 1 + field }
-    END { if (line != "") { $0 = line; print $n } }' <<<"$1"
-}
-
 void_install_snapshot_support
 N=$(vm_ok "snapper -c root create -p -d test")
 entry=$(void_snapshot_entry "$N")
@@ -25,14 +18,7 @@ void_set_default_entry "$title"
 esp_before=$(esp_digests)
 
 vm_reboot || fail "the entry of snapshot $N did not boot, the console ends with:"$'\n'"$(console_tail)"
-mounts=$(vm_ok "cat /proc/self/mountinfo")
-assert_eq overlay "$(mount_field "$mounts" / -3)" "the file system type of / in a boot of snapshot $N"
-options=,$(mount_field "$mounts" / -1),
-lower=${options#*,lowerdir=}
-lower=${lower%%,*}
-[ -n "$lower" ] || fail "the overlay at / has no lowerdir option in a boot of snapshot $N"
-assert_eq "/@snapshots/$N/snapshot" "$(mount_field "$mounts" "$lower" 4)" \
-  "the btrfs subvolume of the overlay's lower layer $lower in a boot of snapshot $N"
+void_assert_snapshot_root "$N"
 
 vm_run "limen sync"
 assert_eq 1 "$VM_STATUS" "the status of limen sync in a boot of snapshot $N"

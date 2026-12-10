@@ -128,17 +128,47 @@ void_fill_block() {
   printf '%s%s%s' "${before#$'\n'}" "$(void_expected_block "$@")" "${text#*$'\n# END limen kernels'}"
 }
 
+# mount_field <mountinfo> <mount point> <field>: the field of the topmost mount at the mount point, counted from the
+# start of the line or, when negative, from the end of the line.
+mount_field() {
+  awk -v point="$2" -v field="$3" '$5 == point { line = $0; n = field > 0 ? field : NF + 1 + field }
+    END { if (line != "") { $0 = line; print $n } }' <<<"$1"
+}
+
+# void_assert_snapshot_root <number>: / is the overlay over the snapshot's subvolume, as in a boot of its entry.
+void_assert_snapshot_root() {
+  local mounts options lower
+  mounts=$(vm_ok "cat /proc/self/mountinfo") || return
+  assert_eq overlay "$(mount_field "$mounts" / -3)" "the file system type of / in a boot of snapshot $1" || return
+  options=,$(mount_field "$mounts" / -1),
+  lower=${options#*,lowerdir=}
+  lower=${lower%%,*}
+  [ -n "$lower" ] || fail "the overlay at / has no lowerdir option in a boot of snapshot $1" || return
+  assert_eq "/@snapshots/$1/snapshot" "$(mount_field "$mounts" "$lower" 4)" \
+    "the btrfs subvolume of the overlay's lower layer $lower in a boot of snapshot $1"
+}
+
 # The end of the guest's console as text: the firmware and Limine draw their screens with escape sequences and
 # padding, which bury their messages, such as Limine's panic on a hash mismatch.
 console_tail() {
   sed 's/\x1b\[[0-9;?=]*[A-Za-z]//g' "$RUN_DIR/serial.log" | LC_ALL=C tr -cd '[:print:]\n' | tr -s ' ' | tail -c 1000
 }
 
-# void_set_default_entry <title>: makes the snapshot entry with this title the one Limine boots. Limine names a
-# sub-entry by the titles of its directory and itself, and global options precede every entry.
+# void_set_default_path <path>: makes the entry at this Limine entry path the one Limine boots. Limine names a
+# sub-entry by the titles of its directory and itself, as in `Void Linux snapshots/<title>`, and global options
+# precede every entry.
+void_set_default_path() {
+  vm_ok "{ printf 'default_entry: %s\\n' $(printf %q "$1") && cat /boot/EFI/limine/limine.conf; } >/root/limine.conf.new &&
+    cat /root/limine.conf.new >/boot/EFI/limine/limine.conf"
+}
+
+# void_set_default_entry <title>: makes the snapshot entry with this title the one Limine boots.
 void_set_default_entry() {
   local name=${1#//}
   [[ $name != */* ]] || fail "the title '$1' contains a slash, which Limine's entry path cannot name" || return
-  vm_ok "{ printf 'default_entry: Void Linux snapshots/%s\\n' $(printf %q "$name") && cat /boot/EFI/limine/limine.conf; } >/root/limine.conf.new &&
-    cat /root/limine.conf.new >/boot/EFI/limine/limine.conf"
+  void_set_default_path "Void Linux snapshots/$name"
+}
+
+void_clear_default_entry() {
+  vm_ok "sed -i '/^default_entry: /d' /boot/EFI/limine/limine.conf"
 }

@@ -66,6 +66,15 @@ t_same_bytes "fill_block replaces a filled block and keeps what follows" \
   "timeout: 3"$'\n\n'"$(void_expected_block 6.18.67_1)"$'\n\n'"$entry"$'\n' \
   "timeout: 3"$'\n\n'"$(void_expected_block 6.18.67_1 6.12.121_1)"$'\n\n'"$entry"$'\n' void_fill_block 6.18.67_1
 
+mountinfo='24 1 0:22 /@snapshots/5/snapshot /run/rootfsbase ro,noatime shared:1 - btrfs /dev/vda2 ro,subvol=/@snapshots/5/snapshot
+26 1 0:31 / / rw,noatime shared:2 - overlay LiveOS_rootfs rw,lowerdir=/run/rootfsbase,upperdir=/run/overlayfs/rootfs
+30 26 0:22 /@snapshots /.snapshots rw,noatime shared:3 - btrfs /dev/vda2 rw,subvol=/@snapshots'
+t_eq overlay "$(mount_field "$mountinfo" / -3)" "mount_field counts from the end of the line"
+t_eq /@snapshots/5/snapshot "$(mount_field "$mountinfo" /run/rootfsbase 4)" "mount_field counts from the start of the line"
+t_eq "" "$(mount_field "$mountinfo" /home 4)" "mount_field prints nothing for a mount point without a mount"
+t_eq /@ "$(mount_field "$mountinfo"$'\n''31 26 0:22 /@ / rw shared:4 - btrfs /dev/vda2 rw,subvol=/@' / 4)" \
+  "mount_field takes the topmost mount at the mount point"
+
 snapshots_conf=$'# BEGIN limen snapshots\n/Void Linux snapshots\n    comment: overlay\n//12  2026-12-08 20:40 UTC  twelve\n    protocol: linux\n//1  2026-12-08 20:39 UTC  one\n    protocol: linux\n# END limen snapshots\n\n/Void Linux (hand-written)\n    protocol: linux'
 vm_ok() {
   printf '%s\n' "$snapshots_conf"

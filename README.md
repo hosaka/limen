@@ -226,6 +226,33 @@ When the plugin fails, for example because the ESP has no room for a snapshot's 
 
 To stop using snapshot entries, remove the two marker lines of the snapshots block along with the entries between them, or set `snapshots = off` in `/etc/limen.conf`, which keeps the marker lines and empties the block. The plugin then only logs that it has nothing to do. Either way, the records and the store in `<esp>/limen/` stay until you remove them: run `sudo limen eliminate <N>` for each snapshot with an entry first, while the block is still in use, or delete `<esp>/limen` afterwards.
 
+## Rolling back to a snapshot
+
+When the system is broken but a snapshot entry from before the breakage boots and works, the snapshot can become the system again. The root subvolume is replaced by a writable copy of the snapshot, by hand, as limen does not touch subvolumes. `limen restore-kernels` then does the boot side: it copies the snapshot's kernel and initramfs from limen's store back to the ESP root and renders the kernel entries for the snapshot's modules, so that the normal entry boots a kernel the restored root has modules for.
+
+It needs:
+
+- `${CMDLINE}` naming the root subvolume by path, for example `rootflags=subvol=/@`. The copy of the snapshot is a new subvolume with a new id, and the snapshot's initramfs may have the old root's id built in, which only a path on the command line overrides. `restore-kernels` refuses without it, and `sync` warns about it.
+- The snapshots in a subvolume of their own, such as `@snapshots` mounted at `/.snapshots` next to `@`, as in the example under [Snapshot entries](#snapshot-entries). With snapper's default layout, `/.snapshots` is nested in the root subvolume, and a snapshot boot sees only the snapshot's empty copy of it, where limen cannot read the snapshot's modules.
+
+Boot the entry of snapshot N, check that the system works, and run these commands in that boot. `/dev/<device>` is the partition of the btrfs file system, which `findmnt -n -v -o SOURCE /.snapshots` shows, and `@` and `@snapshots` are the root and snapshots subvolumes:
+
+```sh
+sudo limen --dry-run restore-kernels N     # check first, nothing is moved yet
+sudo mount -o subvolid=5 /dev/<device> /mnt
+sudo mv /mnt/@ /mnt/@.broken               # keep the old root until the rollback works
+sudo btrfs subvolume snapshot /mnt/@snapshots/N/snapshot /mnt/@
+sudo limen restore-kernels N
+sudo umount /mnt
+sudo reboot
+```
+
+The kernel the snapshot boots becomes the default entry, and kernels on the ESP without modules in the snapshot are left out of the menu. The snapshot entries stay as they are.
+
+- When the snapshot's kernel version is still on the ESP, its initramfs has usually been rebuilt since the snapshot, and `restore-kernels` stops with `/boot/initramfs-<version>.img differs from snapshot N's, re-run with --force to replace it`. `sudo limen restore-kernels --force N` replaces it with the snapshot's copy.
+- The restore only needs room on the ESP for the two files, the reserve does not apply to it. So the next `sync` may drop the oldest snapshot entries to get back above the reserve.
+- After the reboot into the normal entry, regenerate the initramfs, which was built for the old root, on Void with `sudo xbps-reconfigure -f linux6.18` (the package of the restored kernel). Once everything works, mount the top level again (`sudo mount -o subvolid=5 /dev/<device> /mnt`) and remove the old root with `sudo btrfs subvolume delete /mnt/@.broken`.
+
 ## Development
 
 `zig build test` runs the unit and golden tests, and `just test` adds the self-test of the shell harness. `just fuzz run [limit]` fuzzes the readers of limen with Zig's built-in fuzzer, see `test/fuzz/README.md`. The acceptance tests boot a virtual machine under QEMU and run limen in it, they are described in `test/vm/README.md`.

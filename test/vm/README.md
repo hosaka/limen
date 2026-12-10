@@ -133,6 +133,10 @@ The scenarios are in `test/vm/void/scenarios/`:
 - `snapshot-day`: the snapper setup of the target system through a day: pre/post pairs around updates, one of them
   installing a kernel, the hourly timeline job, and a number cleanup that deletes the older pairs. Then the menu has
   an entry for every snapshot but the `post` ones, and the limen log has no errors.
+- `rollback`: the README's rollback procedure. After a snapshot, the VM boots linux6.12 and removes linux6.18, the
+  snapshot's kernel. In a boot of the snapshot's entry, the snapshot becomes the new `@` and `limen restore-kernels`
+  puts its kernel back. The VM then boots that kernel on the new `@` with the snapshot's files, `limen sync` changes
+  nothing, and after the initramfs is regenerated it boots again.
 
 A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/void/lib.sh`, which provide the helpers
 (`vm_ok`, `vm_run`, `vm_copy_out`, `vm_reboot`, the `assert_*` functions and the Void-specific ones).

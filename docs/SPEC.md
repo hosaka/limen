@@ -1228,7 +1228,13 @@ snapshot command line, records, the config file, arguments, os-release, info.xml
 Acceptance: `just fuzz run 1M` finds no crash. From M3 on, new pure code comes with its fuzz test.
 
 **M3: recovery.** `restore-kernels`, the `rootflags` warning (section 7), and the rollback procedure in the
-README, tested end to end in the test VM with a scratch snapshot.
+README, tested end to end in the test VM with a scratch snapshot. Acceptance, in the test VM:
+
+- after snapshot N, a kernel change that removes N's kernel from the ESP and its modules from `/`, a boot of N's
+  entry and the swap of [appendix 17.5](#175-manual-rollback-replace-method), `limen restore-kernels N` restores
+  N's kernel and initramfs and makes the kernel the default (`test/vm/void/scenarios/rollback.sh`);
+- the next boot runs N's kernel on the new `@` with N's files, and `limen sync` changes nothing;
+- after the initramfs is regenerated, the system boots again.
 
 ## 15. Later
 
@@ -1341,6 +1347,7 @@ has to verify.
 To make snapshot N the live root again, from a snapshot boot of N (the live `@` is not mounted then):
 
 ```sh
+doas limen --dry-run restore-kernels N  # check first, nothing is moved yet
 doas mount -o subvolid=5 /dev/nvme1n1p3 /mnt
 doas mv /mnt/@ /mnt/@.broken            # keep the old root until the rollback is confirmed
 doas btrfs subvolume snapshot /mnt/@snapshots/N/snapshot /mnt/@
@@ -1349,11 +1356,18 @@ doas umount /mnt
 doas reboot
 ```
 
+The dry run comes first, so that a refusal of `restore-kernels` ([section 8.9](#89-restoring-kernels)) shows
+while `@` is still in place. When N's kernel version is still on the ESP, its initramfs has usually been rebuilt
+since, and the dry run already stops at the different file. Both runs then take `--force`, which replaces it with
+N's copy.
+
 The new `@` has a new subvolume id. That is fine as long as every boot entry passes `rootflags=subvol=/@`
 (through `${CMDLINE}`), because the initramfs's baked `subvolid=256` is then overridden (appendix 17.3).
 After the reboot, `doas xbps-reconfigure -f linux6.18` regenerates the initramfs with the new id, and
 `/mnt/@.broken` can be deleted with `btrfs subvolume delete` once everything works. This corresponds to
-upstream's `RESTORE_METHOD=replace`.
+upstream's `RESTORE_METHOD=replace`. The README's section
+[Rolling back to a snapshot](../README.md#rolling-back-to-a-snapshot) gives users this procedure, with
+placeholders for the device and N.
 
 ### 17.6 Snapper setup on the target system
 

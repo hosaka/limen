@@ -64,7 +64,16 @@ pub fn inactiveReason(ctx: *const Context, why: snapshots.Inactive) []const u8 {
 }
 
 pub fn printNeedsRoot(w: *Io.Writer, command: []const u8) void {
-    w.print("limen: {s} changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", .{command}) catch {};
+    // Only the repair of verify writes, so a plain verify never gets here.
+    const shown = if (std.mem.eql(u8, command, "verify")) "verify --repair" else command;
+    w.print("limen: {s} changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", .{shown}) catch {};
+}
+
+test "the root message names verify --repair, as plain verify needs no root" {
+    var aw: Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    printNeedsRoot(&aw.writer, "verify");
+    try testing.expectEqualStrings("limen: verify --repair changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", aw.written());
 }
 
 fn readFailureMessage(ctx: *const Context, err: anyerror, failure: state.ReadFailure) []const u8 {

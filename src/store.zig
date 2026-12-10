@@ -76,10 +76,12 @@ pub fn copyVerifiedTo(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest
     defer copy.close(io);
     const read_back = try hashStream(io, copy);
     if (!std.mem.eql(u8, &read_back, &expected)) return error.CopyCorrupt;
-    // fsync on a directory needs a real handle, not the O_PATH one a caller may pass. Opening it before the rename
+    // fsync on a directory needs a real handle, not the O_PATH one a caller may pass. Opening them before the rename
     // keeps a failure here from leaving a published file behind.
-    var syncable = try dest.openDir(io, ".", .{ .iterate = true });
-    defer syncable.close(io);
+    var dest_syncable = try dest.openDir(io, ".", .{ .iterate = true });
+    defer dest_syncable.close(io);
+    const staging_syncable: ?Dir = if (staging.handle == dest.handle) null else try staging.openDir(io, ".", .{ .iterate = true });
+    defer if (staging_syncable) |dir| dir.close(io);
     // Atomic.replace only renames within one directory. A failed rename leaves the flags set so deinit removes the
     // temporary file.
     if (af.file_open) {
@@ -88,7 +90,11 @@ pub fn copyVerifiedTo(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest
     }
     try Dir.rename(staging, &temp_name, dest, dest_name, io);
     af.file_exists = false;
-    try esp.syncDir(io, syncable);
+    // On FAT a rename across directories writes both entries. The staging one is synced first: a staging entry that
+    // outlives a power cut next to the published one names the same clusters, and the next run deletes it as a
+    // leftover.
+    if (staging_syncable) |dir| try esp.syncDir(io, dir);
+    try esp.syncDir(io, dest_syncable);
     return written;
 }
 

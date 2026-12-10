@@ -129,7 +129,7 @@ fn deleteFromEsp(io: Io, arena: Allocator, target: state.Target, path: []const u
 
 pub fn restoreFiles(io: Io, arena: Allocator, target: state.Target, copies: []const restore.Copy, failure: *Failure) error{Failed}!void {
     failure.restored = 0;
-    var store_dir = target.esp.openDir(io, store.store_dir, .{ .iterate = true }) catch |err|
+    var store_dir = target.esp.openDir(io, store.store_dir, .{}) catch |err|
         return failAt(failure, arena, target, store.store_dir, err);
     defer store_dir.close(io);
     for (copies) |copy| {

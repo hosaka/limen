@@ -10,6 +10,7 @@ const Outcome = context.Outcome;
 const state = @import("state.zig");
 const plan_mod = @import("plan.zig");
 const init_mod = @import("init.zig");
+const limine_conf = @import("limine_conf.zig");
 const execute_mod = @import("execute.zig");
 const snapshots = @import("snapshots.zig");
 const commands = @import("commands.zig");
@@ -57,6 +58,12 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
         }
         if (init_mod.setsRememberLastEntry(text)) {
             ctx.err.print("limen: warning: {s} sets remember_last_entry, so Limine boots the last chosen entry until limen's is picked once\n", .{conf.display}) catch {};
+        }
+    }
+    if (change.added_macro) {
+        switch (limine_conf.parse(change.new_text, macro_name)) {
+            .ok => |parsed| report.warnRootSubvolume(ctx, conf.display, parsed.macro_value),
+            .problem => {},
         }
     }
     if (ctx.dry_run) {
@@ -177,6 +184,22 @@ test "init leaves out the snapshots pair without the snapshots directory" {
     try testing.expectEqualStrings(
         "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n    protocol: efi\n",
         try tmp.dir.readFile(testing.io, test_support.conf_path, &buf),
+    );
+}
+
+test "init warns when the command line it writes does not name the root subvolume" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populateBare(tmp.dir);
+
+    const result = try runInitLive(arena, tmp.dir, false, null, "root=UUID=x rw", test_support.active_live);
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings(
+        "limen: warning: ${CMDLINE} in /boot/EFI/limine/limine.conf does not name the root subvolume, add rootflags=subvol=/@ so that a rollback boots the restored root\n",
+        result.err,
     );
 }
 

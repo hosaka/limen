@@ -17,6 +17,8 @@ const esp_files = @import("esp.zig");
 const layout = @import("layout.zig");
 const list_mod = @import("list.zig");
 const snapshots = @import("snapshots.zig");
+const mountinfo = @import("mountinfo.zig");
+const cmdline = @import("cmdline.zig");
 const store = @import("store.zig");
 const test_support = @import("test_support.zig");
 const reason = @import("reason.zig").reason;
@@ -81,6 +83,32 @@ pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failu
         return outcome.fail(ctx, "could not sync {s} after replacing it: {s}", .{ conf.display, reason(failure.err) });
     }
     return outcome.fail(ctx, "could not write {s}: {s}, {s} is unchanged", .{ failure.path, reason(failure.err), conf.display });
+}
+
+pub const root_subvolume_placeholder = "<root subvolume>";
+
+/// The subvolume the live root is mounted from, when the root is btrfs.
+pub fn liveBtrfsRoot(arena: Allocator, live: ?snapshots.Live) Allocator.Error!?[]const u8 {
+    const system = live orelse return null;
+    const mounts = try mountinfo.parse(arena, system.mountinfo);
+    const root = mountinfo.containing(mounts, "/") orelse return null;
+    if (!std.mem.eql(u8, root.fstype, "btrfs")) return null;
+    return if (cmdline.fitsRootflags(root.root)) root.root else root_subvolume_placeholder;
+}
+
+pub fn describeRootSubvolume(arena: Allocator, macro_name: []const u8, conf_display: []const u8, naming: cmdline.RootSubvolume, subvol_path: []const u8) Allocator.Error![]const u8 {
+    return switch (naming) {
+        .by_id => std.fmt.allocPrint(arena, "${{{s}}} in {s} names the root subvolume by its id, which a rollback changes, use rootflags=subvol={s} instead of subvolid=", .{ macro_name, conf_display, subvol_path }),
+        else => std.fmt.allocPrint(arena, "${{{s}}} in {s} does not name the root subvolume, add rootflags=subvol={s} so that a rollback boots the restored root", .{ macro_name, conf_display, subvol_path }),
+    };
+}
+
+pub fn warnRootSubvolume(ctx: *const Context, conf_display: []const u8, macro_value: []const u8) void {
+    const naming = cmdline.rootSubvolume(macro_value);
+    if (naming == .by_path) return;
+    const subvol_path = liveBtrfsRoot(ctx.arena, ctx.live) catch return orelse return;
+    const sentence = describeRootSubvolume(ctx.arena, ctx.config.cmdline_macro, conf_display, naming, subvol_path) catch return;
+    ctx.err.print("limen: warning: {s}\n", .{sentence}) catch {};
 }
 
 fn printInitHint(ctx: *const Context, conf_text: []const u8) void {

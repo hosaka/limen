@@ -96,6 +96,8 @@ sudo limen init
 
 It adds only what is missing, keeps the previous file as `limine.conf.old`, and does nothing when the file already has the kernels block and the macro. Under `--root`, the running kernel's command line is not the target's, so pass `--cmdline`. Then run `limen sync --dry-run` to see the entries, and `sudo limen sync` to write them.
 
+On btrfs, `${CMDLINE}` should carry `rootflags=subvol=<root subvolume>`, for example `rootflags=subvol=/@`. limen warns when it does not, or when it names the root with `subvolid=`, because a rollback replaces the root subvolume and an id or an initramfs default would then boot the old one, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot).
+
 Existing entries stay as they are. limen's entry comes first in the menu, so Limine boots it by default once the block is filled, unless limine.conf sets `default_entry` or `remember_last_entry`, `init` warns about both. Delete the old entries for this system once limen's boot.
 
 To do it by hand instead, limine.conf needs:

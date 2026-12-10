@@ -88,6 +88,22 @@ pub fn rootflagsSubvol(text: []const u8) ?[]const u8 {
     return found;
 }
 
+pub const RootSubvolume = enum { by_path, missing, by_id };
+
+/// A `subvolid=` goes stale after a rollback just as the path of a snapshot does, so only a path names the root.
+pub fn rootSubvolume(text: []const u8) RootSubvolume {
+    const flags = lastRootflags(text) orelse return .missing;
+    var naming: RootSubvolume = .missing;
+    var options = std.mem.splitScalar(u8, flags, ',');
+    while (options.next()) |option| {
+        if (std.mem.startsWith(u8, option, subvolid_prefix)) return .by_id;
+        if (std.mem.startsWith(u8, option, subvol_prefix)) {
+            naming = if (option.len > subvol_prefix.len) .by_path else .missing;
+        }
+    }
+    return naming;
+}
+
 pub fn hasTokens(text: []const u8, wanted: []const []const u8) bool {
     for (wanted) |token| {
         var it: Tokens = .{ .text = text };
@@ -339,6 +355,21 @@ fn dracutRootflags(params: []const Param) ?[]const u8 {
     return found;
 }
 
+test "the root subvolume is named by path only by a non-empty subvol= without subvolid=" {
+    try testing.expectEqual(RootSubvolume.by_path, rootSubvolume("root=UUID=x rootflags=subvol=/@ rw"));
+    try testing.expectEqual(RootSubvolume.by_path, rootSubvolume("rootflags=compress=zstd,subvol=@"));
+    try testing.expectEqual(RootSubvolume.by_path, rootSubvolume("rootflags=\"subvol=/@\""));
+    try testing.expectEqual(RootSubvolume.by_path, rootSubvolume("\"rootflags=subvol=/@\""));
+    try testing.expectEqual(RootSubvolume.by_path, rootSubvolume("rootflags=subvolid=256\trootflags=subvol=/@"));
+    try testing.expectEqual(RootSubvolume.missing, rootSubvolume("root=UUID=x rw"));
+    try testing.expectEqual(RootSubvolume.missing, rootSubvolume("rootflags=compress=zstd"));
+    try testing.expectEqual(RootSubvolume.missing, rootSubvolume("rootflags=subvol="));
+    try testing.expectEqual(RootSubvolume.missing, rootSubvolume("rootflags=subvol=/@,subvol="));
+    try testing.expectEqual(RootSubvolume.missing, rootSubvolume("rootflags=subvol=/@ rootflags=compress=zstd"));
+    try testing.expectEqual(RootSubvolume.by_id, rootSubvolume("rootflags=subvolid=256"));
+    try testing.expectEqual(RootSubvolume.by_id, rootSubvolume("rootflags=subvol=/@,subvolid=256"));
+}
+
 test "dracut's reading of a command line" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -462,6 +493,19 @@ fn fuzzSnapshotCmdline(_: void, smith: *testing.Smith) anyerror!void {
 
     try testing.expectEqualDeep(@as(?[]const u8, subvol), rootflagsSubvol(result));
     try testing.expectEqualDeep(base_subvol, rootflagsSubvol(base));
+
+    var expected_naming: RootSubvolume = .missing;
+    var naming_options = std.mem.splitScalar(u8, dracutRootflags(base_params) orelse "", ',');
+    while (naming_options.next()) |option| {
+        if (std.mem.startsWith(u8, option, subvolid_prefix)) {
+            expected_naming = .by_id;
+            break;
+        }
+        if (std.mem.startsWith(u8, option, subvol_prefix)) {
+            expected_naming = if (option.len > subvol_prefix.len) .by_path else .missing;
+        }
+    }
+    try testing.expectEqual(expected_naming, rootSubvolume(base));
 }
 
 fn isSubvolOption(option: []const u8) bool {

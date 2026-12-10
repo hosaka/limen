@@ -496,10 +496,7 @@ This is the behavior of today's `60-limine` hook, which the kernels block must r
 
 `boot():` is the partition that holds limine.conf, i.e. the ESP root.
 
-**Warning check:** if the macro value has no `rootflags=` with a `subvol=` (or `subvolid=`) while `/` is
-btrfs, warn. The host-only initramfs bakes in `subvolid=256`, which goes stale after a rollback (see
-[appendix 17.5](#175-manual-rollback-replace-method)), and only a `rootflags=` on the command line overrides
-it.
+**Warning check:** while `/` is btrfs, the macro value must name the root subvolume by path, a `rootflags=` with a non-empty `subvol=` and no `subvolid=`. A `subvolid=` goes stale after a rollback just as the host-only initramfs's baked-in `subvolid=256` does (see [appendix 17.5](#175-manual-rollback-replace-method)), and only a `rootflags=` on the command line overrides it. The warning shows in `sync`, `kernel-hook` and `init`, on stderr only. It does not reach the log, `list` or the snapper plugin, and it is not given under `--root`.
 
 ## 8. Snapshot entries
 

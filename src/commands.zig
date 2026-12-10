@@ -192,6 +192,10 @@ fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
         return report.failRead(ctx, outcome, err, read_failure);
     };
     input.booted = env.booted;
+    switch (limine_conf.parse(input.conf_text, input.macro_name)) {
+        .ok => |parsed| report.warnRootSubvolume(ctx, conf.display, parsed.macro_value),
+        .problem => {},
+    }
     var preface: report.Preface = .{};
     const snapshot_read = readSnapshotInput(ctx, target, input, env, ctx.verbose, &.{}, &read_failure) catch |err| fallback: {
         // The hook runs inside a package transaction: a kernel change must still reach the menu, so only the

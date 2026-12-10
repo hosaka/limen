@@ -336,6 +336,7 @@ src/report.zig        messages describing problems and results of a run
 src/init_command.zig  the init command: locked run, planning and writing the block
 src/list_command.zig  the list command on top of list.zig
 src/restore_command.zig   the restore-kernels command: locked run, reading, messages
+src/verify_command.zig    the verify command: the read-only report and the locked repair run
 src/icon.zig          limen's icon as terminal art for --version: rendering, shimmer and gating
 src/test_support.zig  helpers shared by the tests
 src/fuzz_support.zig  saved fuzz inputs and the text generator of the fuzz tests
@@ -662,7 +663,8 @@ Planning, in this order:
    ([section 9.2](#92-snapper-plugin)), and its entry would boot the new snapshot with a kernel that has no
    modules there. The check looks only for the record's own kernel, one lookup per record.
 3. Drop records whose store file is missing (deleted or renamed by hand), reason "store file missing", so
-   limine.conf never names a missing file; `capture N` makes a new record.
+   limine.conf never names a missing file; `capture N` makes a new record. `verify` also finds damaged store
+   files here and restores them where it can ([section 8.10](#810-verifying-the-store)).
 4. If more than `max_entries` records remain (default 10, `0` = no limit), drop the oldest (lowest snapshot
    number) until the limit holds, reason "more than max_entries".
 5. Free space after the plan = current free space (statfs `f_bavail × f_bsize`) − bytes of new store files +
@@ -837,6 +839,92 @@ then the lines of `sync`. A run that has nothing to copy and finds the kernels b
 exits 0. A failed copy names the file and the files restored before it, and leaves limine.conf unchanged. With
 `--dry-run` it prints what it would restore and the new limine.conf, takes no lock and needs no root.
 
+### 8.10 Verifying the store
+
+FAT keeps no checksums, so a store file can go bad without anything noticing. A worn flash cell can flip a bit,
+`fsck.fat` after a power cut can truncate a file or leave it with clusters that belong to another file, and
+another system on a shared ESP can write where it shouldn't. `sync` trusts a store file once it exists and never
+reads it again ([section 8.5](#85-space-guard-and-pruning)), so the damage would only show when the snapshot's entry
+is booted and Limine's hash check refuses it, which is usually when the snapshot is needed most. `verify` finds the
+damage earlier, and `verify --repair` fixes what it can.
+
+**What it checks:**
+
+- Every store file that a record in `<esp>/limen/records/` names. Its BLAKE2b-512 digest must equal the record's. A
+  file with any other content, including an empty one, or one that cannot be read (an I/O error) is damaged, and a
+  file that doesn't exist is missing. A file that several records share is reported once, with all their snapshot
+  numbers. Store files that no record names are not read, because the next `sync` deletes them. A malformed record
+  fails the run, as everywhere ([section 5.3](#53-state-on-the-esp)).
+- Every `vmlinuz-<ver>` and `initramfs-<ver>.img` in the ESP root that the kernel layout recognizes by its name,
+  whether or not a root has its modules, must not be empty. Live kernel entries carry no hash
+  ([section 7](#7-kernel-entries)), so there is nothing to compare their content against.
+- In a normal boot with `update_efi = yes`, every `BOOT*.EFI` next to limine.conf must equal its counterpart in
+  `/usr/share/limine`, as `sync` checks it ([section 6.4](#64-efi-binary)). A difference is more often a limine
+  package update that no `sync` has followed yet than damage, and the message says that the next `sync` replaces
+  the file. In a snapshot boot this check is left out, because `/usr/share/limine` is then the snapshot's.
+
+**The report** comes from the reading step alone, not from a plan. For each record, the reading step hashes its
+store files and the ESP files its kernel would be restored from, `<esp>/vmlinuz-<ver>` and
+`<esp>/initramfs-<ver>.img` where they exist. A damaged or missing store file is reported with the ESP file that has
+its digest, or with none. Because nothing is planned, the report also works where `sync` cannot plan: in a snapshot
+boot, whose root may have modules for no kernel on the ESP, under `--root`, and with a limine.conf that `sync` would
+refuse, whose problems are `sync`'s to report. What `--repair` does with the findings follows the sync plan, which
+can also drop a record for the reasons `sync` drops it (a deleted snapshot, `max_entries`, the reserve) instead of
+restoring its file. `verify --repair --dry-run` shows exactly what it would do.
+
+**The repair is part of planning.** The reading step passes the digests to the planner, and step 3 of planning
+([section 8.5](#85-space-guard-and-pruning)) looks for damaged store files as well as missing ones. When the ESP file
+has the record's digest, the plan restores the store file from it with a store copy
+([section 8.4](#84-capture-and-eliminate)), and the record stays. Otherwise the record is dropped with the reason
+"store file damaged" (or "store file missing", as in `sync`), and gc deletes the damaged file once no record names
+it. Plain `sync` does not hash, so it keeps trusting store files that exist and drops records whose files are
+missing without trying to restore them.
+
+A restore runs in the two phases of [section 12.1](#121-safety-invariants). The first phase writes limine.conf
+without the entries whose files are restored, along with the other drops, and deletes the damaged files, while their
+records stay. The second copies the files and writes limine.conf with those entries again. The copy then never
+lands on an existing file, so the store copy's sync order holds (section 8.4), and free space never dips below the
+reserve while a damaged file and its replacement both exist. The restored file counts as new store bytes in the
+reserve check of step 5, and the damaged file as freed. If the second phase fails, the records stay without their
+store files and the message says to run `verify --repair` again, which restores them from the same ESP files. A
+`sync` in between would drop them as "store file missing".
+
+The planner already orders copies, limine.conf and deletions so that limine.conf never names a missing file and the
+reserve holds. A separate repair pass that fixed the store and then ran `sync` would be simpler, but its writes would
+bypass that order: deleting a damaged file before limine.conf stops naming it breaks invariant 3, and a restore
+would skip the reserve.
+
+**Without `--repair`,** `verify` only reads. It takes no lock, needs only read access to the ESP, and runs in any
+boot and with `--root`. Like every command that takes no lock, it can race a `sync` running at the same time and
+report a file as missing that the sync just deleted together with its record. Running it again settles that. It
+prints one line per problem and a summary on stdout, and exits 1 when it found a problem and 0 otherwise:
+
+```
+$ doas limen verify
+limen: /boot/limen/store/3f2a91c04b7e8d10a2f3e4b5c6d7e8f9 is damaged (initramfs of snapshot 4, kernel 6.18.67_1), /boot/initramfs-6.18.67_1.img can restore it
+limen: /boot/limen/store/9c0144e2a7b3c8d9e0f1a2b3c4d5e6f7 is damaged (vmlinuz of snapshots 2 and 3, kernel 6.12.68_1), no file on the ESP can restore it
+limen: /boot/initramfs-6.18.66_1.img is empty, regenerate it
+limen: checked 4 store files (262 MiB), 2 kernels and 1 EFI binary: 3 problems, re-run with --repair
+```
+
+The summary counts the distinct store files that records name. With no problems, it ends in `no problems`. Without
+root, a file it cannot read for lack of permission fails the run naming that file, as for any other read failure.
+
+**With `--repair`,** `verify` is a mutating command like `sync`. It needs root, takes the lock, reads everything again
+under it, and refuses in a snapshot boot ([section 8.8](#88-booted-into-a-snapshot)). It executes the plan described
+above, which also does everything `sync` does: the EFI binary, the kernels block, pruning and gc. It prints
+`restored <store file> from <esp file>` for each restored file, then the lines of `sync`, whose dropped entries give
+the reason `store file damaged`, then the problems it cannot fix. Those are an empty live file, and damaged or
+missing store files when `sync` does not render the snapshots block ([section 8.1](#81-when-snapshot-support-is-active)),
+because then the plan does not act on records. It exits 1 when such a problem is left, and 0 otherwise, also when it
+dropped entries, as `sync` does: every entry left in limine.conf then boots from intact files, and the dropped ones
+are on stdout and in the log line, which names what it restored and dropped ([section 9.3](#93-logging)). With
+`--dry-run` it hashes and prints what it would restore and drop and the new limine.conf, takes no lock, needs only read
+access, and exits as the run would.
+
+`verify --dry-run` without `--repair` is the same as `verify`. `--repair` with any other command is a usage error,
+`'--repair' only applies to verify`.
+
 ## 9. Integration: kernel hook and snapper plugin
 
 ### 9.1 Kernel hook
@@ -999,6 +1087,9 @@ Commands:
   restore-kernels <N>  Copy snapshot N's kernel and initramfs back to the ESP root and make the
                        kernel entries match N's modules, for a rollback. --force replaces a
                        different file with the same name.
+  verify               Re-hash the store files of the snapshot entries and check the kernel files
+                       and the EFI binary. --repair restores damaged store files from matching ESP
+                       files, drops the entries it cannot repair and does what sync does.
 
 Integration entry points (called by the files in dist/, not meant to be typed):
   kernel-hook [<argument>...]   arguments are accepted and ignored
@@ -1024,7 +1115,8 @@ are a usage error.
 
 Exit codes: 0 success or nothing to do (`capture` of snapshots that all have an entry already); 1 error (the
 message says what was and wasn't changed); 2 usage or configuration error. `kernel-hook` and `snapper-plugin`
-map "does not apply" cases to 0 as described in section 9.
+map "does not apply" cases to 0 as described in section 9. `verify` also exits 1 when it finds a problem, and
+`verify --repair` when a problem is left that it cannot fix ([section 8.10](#810-verifying-the-store)).
 
 Example `list` output on the target system after M2:
 
@@ -1164,7 +1256,8 @@ All mutating commands hold an exclusive lock on `/run/limen.lock` for their whol
 execute). The kernel hook and the snapper plugin can fire at the same time (an hourly snapshot during a kernel
 update), and while snapperd runs one plugin call at a time, a `snapper --no-dbus` client runs its plugins
 alongside snapperd and other clients ([appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)). Wait up
-to 60 seconds with `tryLock` polling, then fail. Read-only commands (`list`, `--dry-run`) take no lock.
+to 60 seconds with `tryLock` polling, then fail. Read-only commands (`list`, `verify` without `--repair`,
+`--dry-run`) take no lock.
 
 Known gap: xbps has no pre-transaction hook, so a snapshot taken while dracut is still writing a new
 initramfs could capture a half-written file. Capture requires both files to exist, and hashing the source
@@ -1256,6 +1349,19 @@ README, tested end to end in the test VM with a scratch snapshot. Acceptance, in
 - the next boot runs N's kernel on the new `@` with N's files, and `limen sync` changes nothing;
 - after the initramfs is regenerated, the system boots again.
 
+**M4: verify.** `verify` and `verify --repair` ([section 8.10](#810-verifying-the-store)): hashing the store files
+and their ESP sources in the reading step, damaged files in step 3 of planning with the restore as a store copy, the
+report and its exit code. Golden cases for `verify --repair`, with store files whose content does not match their
+record's digest, make restores and drops visible in review. Acceptance, in the test VM:
+
+- after snapshot N is captured, one byte of N's initramfs store file is changed in place: `limen verify` names the
+  file and the ESP file that can restore it and exits 1, `limen verify --repair` restores it, the next
+  `limen verify` exits 0, and N's entry boots, which shows that the restored file passes Limine's hash check;
+- after a kernel change that removes N's kernel from the ESP, a truncated store file of N cannot be restored:
+  `limen verify --repair` drops N's entry, deletes the file and exits 0, and the next `limen sync` changes nothing;
+- an emptied live initramfs is reported, `limen verify --repair` leaves it alone and exits 1;
+- in a snapshot boot, `limen verify` works and `limen verify --repair` refuses.
+
 ## 15. Later
 
 Ideas that fit the design; none is part of the MVP.
@@ -1265,23 +1371,24 @@ Ideas that fit the design; none is part of the MVP.
   (update the EFI binary first, then enroll), and with Secure Boot every path needs a hash, which live kernel
   entries don't have.
 - `limen rollback N`: automate the `replace` procedure in appendix 17.5.
-- Excluding snapshots by description (types are covered by `skip_types`), and skipping "writable copy of #N"
-  snapshots if snapper rollback is ever used.
-- Caching digests by path, size and mtime, so that an hourly capture with an unchanged kernel doesn't re-hash
-  ~130 MiB from the ESP every time. Measure first; it is probably well under a second.
-- Capturing all kernels a snapshot has modules for instead of only the newest.
-- `limen verify`: re-hash the store and report damaged files.
-- An xbps-src template, which would also install `dist/`.
+- `limen scan`: list the firmware's boot entries (dual boot) as Limine entries to paste into limine.conf, as
+  upstream's `limine-scan` offers them.
 - Test VM images for other distributions and configuration variants (section 13 starts with Void).
 - mkinitcpio as a second initramfs generator variant (the natural next one), and other kernel layouts
   (Debian, Arch) with their `dist/` hook directories. Each brings the config key or detection that chooses
   between variants (see [section 5.5](#55-distribution-specific-parts)).
-- Logging through syslog (socklog) instead of a file.
+- A config key for the source of the EFI binary, instead of `/usr/share/limine` (upstream `LIMINE_BINARY_PATH`).
+- Logging through syslog instead of a file.
+- Excluding snapshots by description (types are covered by `skip_types`), for timeline snapshots, which are
+  `single` like hand-made ones.
+- Caching digests by path, size and mtime, so that an hourly capture with an unchanged kernel doesn't re-hash
+  ~130 MiB from the ESP every time. Measure first. It is probably well under a second.
+- Creating or capturing a snapshot on every kernel install. There is no use case yet. Snapshots stay snapper's
+  job, and limen only reacts to them.
 
 ## 16. Open questions
 
-- Should a kernel install also create or capture a snapshot automatically? Deferred: the user will decide
-  later. Until then snapshots are snapper's job and limen only reacts to them.
+None at the moment.
 
 ## 17. Appendix
 

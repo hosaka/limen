@@ -1,3 +1,3 @@
 kind: Added
-body: '`limen verify` re-reads the store files of the snapshot entries from the device and checks the kernel files and the EFI binary, and `limen verify --repair` restores damaged store files from the ESP where it can.'
+body: limen verify re-reads the store files of the snapshot entries from the device and checks the kernel files and the EFI binary, and limen verify --repair restores damaged store files from the ESP where it can
 time: 2026-12-11T03:29:22.58079261+09:00

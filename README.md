@@ -218,7 +218,7 @@ snapshots
    3  2026-11-02 09:15  single  fresh install          no entry (no modules for any kernel on the ESP)
 ```
 
-Snapshot 10's entry boots the kernel from before the update, which is no longer in `/boot`. After booting a snapshot entry, the first line reads `booted   snapshot 10 (kernel 6.18.60_1)`. The ESP still belongs to the installed system then, so `sync`, `capture`, `eliminate` and `init` refuse to change it, and the kernel hook and the plugin leave it alone, so that installing a package inside the snapshot does not fail.
+Snapshot 10's entry boots the kernel from before the update, which is no longer in `/boot`. After booting a snapshot entry, the first line reads `booted   snapshot 10 (kernel 6.18.60_1)`. The ESP still belongs to the installed system then, so `sync`, `capture`, `eliminate`, `init` and `verify --repair` refuse to change it, and the kernel hook and the plugin leave it alone, so that installing a package inside the snapshot does not fail.
 
 Don't install, update or reconfigure kernels while booted into a snapshot. limen's message that the ESP was not changed covers only limen's own writes: the kernel package still writes its files to the ESP, and the initramfs generator rebuilds the initramfs there from the snapshot. If it happened, boot the normal entry, then reinstall or reconfigure the kernel package.
 
@@ -238,7 +238,7 @@ limen: /boot/limen/store/3f2a91c04b7e8d10a2f3e4b5c6d7e8f9 is damaged (initramfs 
 limen: checked 4 store files (262 MiB), 2 kernels and 1 EFI binary: 1 problem, re-run with --repair
 ```
 
-`sudo limen verify --repair` restores a damaged store file from the kernel files in `/boot` when they still match, drops the entries it cannot repair and otherwise does what `sync` does. An empty kernel file is only reported.
+`sudo limen verify --repair` restores a damaged store file from the kernel files in `/boot` when they still match, drops the entries it cannot repair and otherwise does what `sync` does. An empty kernel file is only reported. `--repair` exits 0 when every entry left in limine.conf boots from intact files, also after dropping entries, and 1 when a problem it cannot fix is left.
 
 ## Rolling back to a snapshot
 

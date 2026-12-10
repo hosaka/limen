@@ -9,6 +9,7 @@ const commands = @import("commands.zig");
 const list_command = @import("list_command.zig");
 const context = @import("context.zig");
 const snapshot_commands = @import("snapshot_commands.zig");
+const restore_command = @import("restore_command.zig");
 const config_file = @import("config.zig");
 const esp_files = @import("esp.zig");
 const lock = @import("lock.zig");
@@ -236,6 +237,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),
         .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
         .snapper_plugin => snapshot_commands.snapperPlugin(&ctx, options.plugin_args),
+        .restore_kernels => restore_command.restoreKernels(&ctx, options.numbers[0], options.force),
         else => return error.UnsupportedCaseCommand,
     };
     return .{ .exit = exit, .out = out.written(), .err = err.written() };

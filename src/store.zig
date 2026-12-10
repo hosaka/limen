@@ -171,7 +171,7 @@ pub fn readRecords(io: Io, arena: Allocator, esp_dir: Dir, malformed: *u32) !Rec
     return .{ .records = records.items, .temporary = temporary.items };
 }
 
-const max_record_len = 64 * 1024;
+pub const max_record_len = 64 * 1024;
 
 /// Creates `path` below `esp_dir` and makes the new directory entries durable. A directory that already exists
 /// costs one open and no fsync.

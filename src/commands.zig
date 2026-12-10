@@ -30,7 +30,7 @@ pub fn snapshotEnvironment(ctx: *const Context) Allocator.Error!snapshots.Enviro
 
 pub fn sync(ctx: *const Context, mode: Mode) Exit {
     const job: SyncJob = .{ .mode = mode };
-    return runLocked(ctx, mode, if (mode == .hook) "kernel-hook" else "sync", job);
+    return runLocked(ctx, mode, if (mode == .hook) "kernel-hook" else "sync", .refuse, job);
 }
 
 const SyncJob = struct {
@@ -41,10 +41,12 @@ const SyncJob = struct {
     }
 };
 
-/// Opens the ESP and limine.conf and refuses a snapshot boot, then holds the lock while
-/// `job.run(ctx, target, conf, env, outcome)` reads, plans and executes, and logs its outcome under the command's
-/// name.
-pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, job: anytype) Exit {
+pub const SnapshotBoot = enum { refuse, allow };
+
+/// Opens the ESP and limine.conf and refuses a snapshot boot unless `snapshot_boot` allows it, then holds the lock
+/// while `job.run(ctx, target, conf, env, outcome)` reads, plans and executes, and logs its outcome under the
+/// command's name.
+pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, snapshot_boot: SnapshotBoot, job: anytype) Exit {
     const io = ctx.io;
     var read_failure: state.ReadFailure = undefined;
     const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config, &read_failure) catch |err| {
@@ -69,7 +71,7 @@ pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, job: anyt
     };
     switch (env.booted) {
         .normal => {},
-        .snapshot => |num| return refuseInSnapshotBoot(ctx, mode, command, num),
+        .snapshot => |num| if (snapshot_boot == .refuse) return refuseInSnapshotBoot(ctx, mode, command, num),
     }
     if (!ctx.dry_run and !ctx.privileged) {
         report.printNeedsRoot(ctx.err, command);

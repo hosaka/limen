@@ -62,6 +62,7 @@ limen [options] <command>
 | `init`                        | Add the kernels block, the command line macro and, where snapshot entries can work, the snapshots block to limine.conf. |
 | `capture <N>...`              | Give snapper snapshot N an entry: store its kernel and initramfs on the ESP and add the entry. |
 | `eliminate <N>...`            | Remove the entry of snapshot N. The snapshot itself is kept.         |
+| `restore-kernels <N>`         | Copy snapshot N's kernel and initramfs back to the ESP root and make the kernel entries match N's modules, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
 | `kernel-hook [<argument>...]` | Entry point for kernel hook scripts, not meant to be typed.          |
 | `snapper-plugin <action> <subvolume> <fstype> <number>` | Entry point for the snapper plugin, not meant to be typed. |
 
@@ -71,7 +72,7 @@ limen [options] <command>
 | `-c`, `--config FILE` | Config file (default `/etc/limen.conf`, a missing default file means defaults). |
 | `-r`, `--root DIR`    | Operate on the system mounted at DIR (default `/`), its snapshot entries are left as they are. |
 | `--cmdline VALUE`     | The value of the command line macro, only for `init`.                   |
-| `--force`             | Capture a snapshot again that already has an entry, only for `capture`. |
+| `--force`             | Capture a snapshot again that already has an entry (`capture`), or replace a different file with the same name (`restore-kernels`). |
 | `-v`, `--verbose`     | Explain decisions.                                                      |
 | `-h`, `--help`        | Show the help.                                                          |
 | `-V`, `--version`     | Show the version (with limen's icon when run in a terminal).            |

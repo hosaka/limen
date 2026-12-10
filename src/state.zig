@@ -8,6 +8,8 @@ const layout = @import("layout.zig");
 const esp_files = @import("esp.zig");
 const os_release = @import("os_release.zig");
 const plan = @import("plan.zig");
+const record = @import("record.zig");
+const restore = @import("restore.zig");
 const snapper = @import("snapper.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
@@ -99,14 +101,19 @@ fn listVersionsWithModules(io: Io, arena: Allocator, root: Dir, root_display: []
         return noteFailure(failure, arena, &.{modules_display}, err);
     const modules = maybe_modules orelse return &.{};
     defer modules.close(io);
+    return versionsWithMarker(io, arena, root, root_display, modules, modules_display, failure);
+}
+
+/// The versions in `modules`, the modules directory of the system in `system`, that have the modules marker.
+fn versionsWithMarker(io: Io, arena: Allocator, system: Dir, system_display: []const u8, modules: Dir, modules_display: []const u8, failure: *ReadFailure) ![]const []const u8 {
     var versions: std.ArrayList([]const u8) = .empty;
     var it = modules.iterate();
     while (it.next(io) catch |err| return noteFailure(failure, arena, &.{modules_display}, err)) |entry| {
         if (entry.kind != .directory) continue;
         const marker = try layout.modulesMarker(arena, entry.name);
-        const has_marker = if (root.access(io, marker, .{})) true else |err| switch (err) {
+        const has_marker = if (system.access(io, marker, .{})) true else |err| switch (err) {
             error.FileNotFound => false,
-            else => return noteFailure(failure, arena, &.{ root_display, "/", marker }, err),
+            else => return noteFailure(failure, arena, &.{ system_display, "/", marker }, err),
         };
         if (has_marker) try versions.append(arena, try arena.dupe(u8, entry.name));
     }
@@ -346,6 +353,85 @@ pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Confi
         .temporary_files = temporary.items,
         .largest = layout.largestFiles(.{ .esp_files = esp_root_files, .versions_with_modules = &.{} }),
         .tz = tz,
+    };
+}
+
+/// Snapshot `num`'s versions with modules. Unlike capture, a restore cannot do without them, so a modules directory
+/// that cannot be opened fails the read.
+fn listVersionsInSnapshot(io: Io, arena: Allocator, target: Target, config: Config, num: u32, failure: *ReadFailure) ![]const []const u8 {
+    const snapshots_dir = std.mem.trimEnd(u8, relative(config.snapshots_dir), "/");
+    const snapshot_path = try std.fmt.allocPrint(arena, "{s}/{d}/{s}", .{ snapshots_dir, num, snapshots.snapshot_leaf });
+    const snapshot_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ target.root_display, snapshot_path });
+    const modules_path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ snapshot_path, layout.modules_dir });
+    const modules_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ target.root_display, modules_path });
+    const modules = target.root.openDir(io, modules_path, .{ .iterate = true }) catch |err|
+        return noteFailure(failure, arena, &.{modules_display}, err);
+    defer modules.close(io);
+    const snapshot_root = target.root.openDir(io, snapshot_path, .{}) catch |err|
+        return noteFailure(failure, arena, &.{snapshot_display}, err);
+    defer snapshot_root.close(io);
+    return versionsWithMarker(io, arena, snapshot_root, snapshot_display, modules, modules_display, failure);
+}
+
+fn readRecord(io: Io, arena: Allocator, target: Target, num: u32, failure: *ReadFailure) !?record.Record {
+    const path = try std.fmt.allocPrint(arena, "{s}/{d}", .{ store.records_dir, num });
+    const display = try espDisplayPath(arena, target, path);
+    const text = try readIfPresent(io, arena, target.esp, path, display, .limited(store.max_record_len), failure) orelse return null;
+    return record.parse(text) catch |err| noteFailure(failure, arena, &.{display}, err);
+}
+
+fn hashIfPresent(io: Io, arena: Allocator, target: Target, name: []const u8, failure: *ReadFailure) !?record.Digest {
+    return store.hashFile(io, target.esp, name) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return noteFailure(failure, arena, &.{try espDisplayPath(arena, target, name)}, err),
+    };
+}
+
+// A kernel name that is no plain file name would point the hashing below the ESP root. The planner refuses such a
+// record, so its files are not opened.
+fn readExisting(io: Io, arena: Allocator, target: Target, stored: ?record.Record, failure: *ReadFailure) !restore.Existing {
+    const kernel = (stored orelse return .{}).kernel;
+    if (!restore.usableKernelName(kernel)) return .{};
+    const names = try layout.kernelFiles(arena, kernel);
+    return .{
+        .vmlinuz = try hashIfPresent(io, arena, target, names.vmlinuz, failure),
+        .initramfs = try hashIfPresent(io, arena, target, names.initramfs, failure),
+    };
+}
+
+/// Reads what restoring snapshot `num`'s kernel plans from, with `force` off.
+pub fn readRestoreInput(
+    io: Io,
+    arena: Allocator,
+    target: Target,
+    conf: Conf,
+    config: Config,
+    num: u32,
+    space_override: ?esp_files.Space,
+    failure: *ReadFailure,
+) !restore.Input {
+    const conf_text = try readConfText(io, arena, conf, failure);
+    const title = try readTitle(io, arena, target.root, target.root_display, config, failure);
+    const stored = try readRecord(io, arena, target, num, failure);
+    const listing = store.listStore(io, arena, target.esp) catch |err|
+        return noteFailure(failure, arena, &.{try espDisplayPath(arena, target, store.store_dir)}, err);
+    const versions = try listVersionsInSnapshot(io, arena, target, config, num, failure);
+    const esp_root = try listFiles(io, arena, target.esp, target.esp_display, failure);
+    const existing = try readExisting(io, arena, target, stored, failure);
+    const space = space_override orelse esp_files.space(target.esp) catch |err|
+        return noteFailure(failure, arena, &.{target.esp_display}, err);
+    return .{
+        .num = num,
+        .conf_text = conf_text,
+        .macro_name = config.cmdline_macro,
+        .title = title,
+        .record = stored,
+        .versions_with_modules = versions,
+        .esp_files = esp_root,
+        .store_files = listing.files,
+        .existing = existing,
+        .free = space.free,
+        .force = false,
     };
 }
 
@@ -693,6 +779,26 @@ test "a malformed record is named" {
     var warn: Io.Writer.Allocating = .init(arena);
     var failure: ReadFailure = undefined;
     try testing.expectError(error.UnknownFormat, readSnapshotState(testing.io, arena, target, .{}, false, &warn.writer, &.{}, &failure));
+    try testing.expectEqualStrings("/boot/limen/records/3", failure.path);
+}
+
+test "a restore reads only its own record and names it when it is malformed" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, "BOOTX64.EFI");
+    try test_support.writeFile(tmp.dir, "boot/limen/records/3", "limen 2\n");
+    try tmp.dir.createDirPath(testing.io, ".snapshots/4/snapshot/usr/lib/modules");
+    const target = try openFixture(arena, tmp.dir, .{});
+    defer target.esp.close(testing.io);
+    defer target.conf.?.dir.close(testing.io);
+    var failure: ReadFailure = undefined;
+    const space: esp_files.Space = .{ .free = 1, .total = 1 };
+    const other = try readRestoreInput(testing.io, arena, target, target.conf.?, .{}, 4, space, &failure);
+    try testing.expect(other.record == null);
+    try testing.expectError(error.UnknownFormat, readRestoreInput(testing.io, arena, target, target.conf.?, .{}, 3, space, &failure));
     try testing.expectEqualStrings("/boot/limen/records/3", failure.path);
 }
 

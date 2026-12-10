@@ -335,6 +335,7 @@ src/context.zig       the command context: root, config, writers, exit codes and
 src/report.zig        messages describing problems and results of a run
 src/init_command.zig  the init command: locked run, planning and writing the block
 src/list_command.zig  the list command on top of list.zig
+src/restore_command.zig   the restore-kernels command: locked run, reading, messages
 src/icon.zig          limen's icon as terminal art for --version: rendering, shimmer and gating
 src/test_support.zig  helpers shared by the tests
 src/fuzz_support.zig  saved fuzz inputs and the text generator of the fuzz tests
@@ -760,18 +761,65 @@ hook again.
 ### 8.9 Restoring kernels
 
 `restore-kernels N` is the recovery step for a rollback to snapshot N, where `/` will contain N's modules but
-the ESP has newer kernels. It:
+the ESP has newer kernels. It takes exactly one snapshot number, because a rollback is to one snapshot.
 
-1. reads `records/N`,
-2. copies the store files back to `<esp>/vmlinuz-<ver>` and `<esp>/initramfs-<ver>.img`: skip if identical,
-   copy if absent, fail if a different file with that name exists unless `--force`,
-3. renders the kernels block against N's module directory
-   (`<snapshots_dir>/N/snapshot/usr/lib/modules`) instead of the live root's, so the default entry boots a
-   kernel that the rolled-back root has modules for,
-4. writes limine.conf.
+It runs in any boot: in a snapshot boot of N, which is where it is normally run (see
+[appendix 17.5](#175-manual-rollback-replace-method)), in a snapshot boot of another snapshot, in a normal boot,
+and with `--root`, for example from a rescue system with the snapshots subvolume mounted under the root. It acts
+on N's files, not on the booted system. After a run in a normal boot, the next kernel hook or `sync` renders the
+kernels block against the live root's modules again.
 
-It is allowed in snapshot mode, which is where it is normally run (see
-[appendix 17.5](#175-manual-rollback-replace-method)).
+Under the lock it reads limine.conf, `records/N`, the store listing, N's kernel versions with modules, the ESP
+root listing, the BLAKE2b-512 digests of the record kernel's `<esp>/vmlinuz-<ver>` and
+`<esp>/initramfs-<ver>.img` where they exist, and the ESP's free space. N's versions come from
+`<snapshots_dir>/N/snapshot/usr/lib/modules`, with `modules.builtin` as the marker, as capture reads them. When
+that directory cannot be read, the run fails and names it. That is the case with the nested layout in a snapshot
+boot, where `/.snapshots` lies inside the overlay, so the rollback needs the snapshots in their own subvolume
+([appendix 17.6](#176-snapper-setup-on-the-target-system)).
+
+Then it checks, in this order, and the first check that fails ends the run with `…, nothing was changed`:
+
+1. limine.conf parses, as for `sync`.
+2. `${<cmdline_macro>}` names the root subvolume by path: the last `rootflags` of its value has a non-empty
+   `subvol=` and no `subvolid=`. Without `subvol=`, the restored initramfs mounts the subvolume whose id it has
+   built in, which after the swap is the old root. A `subvolid=` goes stale in the same way, and btrfs refuses
+   a mount whose `subvol=` and `subvolid=` disagree. The message says which fix applies,
+   `add rootflags=subvol=/@` or `use rootflags=subvol=/@ instead of subvolid=`, with the root subvolume's path
+   in a normal boot on btrfs and `<root subvolume>` otherwise. The check needs no mount table, so it is the same
+   on any file system and with `--root`.
+3. `records/N` exists (`snapshot N has no stored kernel, <esp>/limen/records/N does not exist`), and its kernel
+   is a plain file name, so that its files stay in the ESP root.
+4. N has modules for the record's kernel. Otherwise the record belongs to an older snapshot whose number snapper
+   reused ([section 8.5](#85-space-guard-and-pruning)).
+5. Both store files of the record exist.
+6. For `<esp>/vmlinuz-<ver>` and `<esp>/initramfs-<ver>.img` each: an absent file is copied, a file whose digest
+   equals the record's is left as it is, and a different file fails the run
+   (`<esp>/initramfs-<ver>.img differs from snapshot N's, re-run with --force to replace it`) unless `--force`
+   is given, which copies over it. When the snapshot's kernel version is still on the ESP, its initramfs has
+   often been rebuilt since, which is the `--force` case.
+7. The bytes to copy fit in the ESP's free space. The reserve does not apply
+   ([invariant 5](#121-safety-invariants)): getting the system back matters more than room for the next kernel,
+   and in a snapshot boot limen could not free space anyway. An overwrite with `--force` still needs room for the
+   new file, because the old one is only replaced by the final rename.
+
+The kernels block is rendered from the ESP root as it will be after the copies and from N's versions instead of
+the live root's, so the default entry boots a kernel that the rolled-back root has modules for. Kernels on the
+ESP that N has modules for stay as older entries, the others are skipped with a warning. The snapshots block,
+everything outside the blocks, the EFI binary, the records and the store stay as they are, and nothing is
+deleted.
+
+Each copy is staged in `<esp>/limen/store/` and verified like a store copy
+([section 8.4](#84-capture-and-eliminate)): it is written under a temporary name while it is hashed, synced, read
+back and hashed again, and renamed into the ESP root only when both digests equal the record's, after which the
+ESP root is synced. A store file that no longer matches its digest fails the copy, and nothing appears under the
+final name. Staging in the store keeps a copy cut short by a power loss out of the ESP root: the store listing
+treats its temporary file as a leftover, which the next run that renders the snapshots block deletes
+([invariant 10](#121-safety-invariants)). limine.conf is written after the copies, and only when its text changes.
+
+On success it prints `restored <files> from snapshot N` and `<files> already match snapshot N`, as they apply,
+then the lines of `sync`. A run that has nothing to copy and finds the kernels block matching reports that and
+exits 0. A failed copy names the file and the files restored before it, and leaves limine.conf unchanged. With
+`--dry-run` it prints what it would restore and the new limine.conf, takes no lock and needs no root.
 
 ## 9. Integration: kernel hook and snapper plugin
 
@@ -933,8 +981,8 @@ Commands:
                        --force captures a snapshot again that already has an entry.
   eliminate <N>...     Remove the entry and record of snapshot N; the snapshot itself is kept.
   restore-kernels <N>  Copy snapshot N's kernel and initramfs back to the ESP root and make the
-                       kernels block match N's modules (recovery, see the rollback procedure).
-                       --force overwrites a different file with the same name.
+                       kernel entries match N's modules, for a rollback. --force replaces a
+                       different file with the same name.
 
 Integration entry points (called by the files in dist/, not meant to be typed):
   kernel-hook [<argument>...]   arguments are accepted and ignored
@@ -1056,7 +1104,9 @@ The executor must preserve these. Tests should assert them.
 3. limine.conf never references a file that doesn't exist. Order of execution: copy store files and write
    records, then write limine.conf, then delete records and store files that are no longer referenced.
 4. Live kernel paths never get a hash suffix; store paths always do.
-5. limen never lets ESP free space drop below the reserve through its own writes.
+5. limen never lets ESP free space drop below the reserve through its own writes, except through
+   `restore-kernels`, which needs only the free space for its copies, not the reserve. The next `sync` prunes
+   back above it.
 6. In snapshot mode, nothing on the ESP changes except through `restore-kernels`.
 7. limen never runs snapper, btrfs or any other external program.
 8. A second run with no state change in between plans no actions.

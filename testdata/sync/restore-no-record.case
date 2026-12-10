@@ -1,0 +1,38 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+usr/lib/modules/6.18.67_1/modules.builtin
+run/
+var/log/
+.snapshots/12/info.xml <<< <?xml version="1.0"?><snapshot><type>single</type><num>12</num><date>2026-12-01 09:00:00</date><description>before update</description><cleanup>number</cleanup></snapshot>
+.snapshots/12/snapshot/usr/lib/modules/6.18.60_1/modules.builtin
+--- mountinfo
+28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@
+33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
+35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=259,subvol=/@snapshots
+--- cmdline
+root=UUID=abc rootflags=subvol=/@ rw quiet
+--- command
+restore-kernels 12
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+# BEGIN limen snapshots
+# END limen snapshots
+
+/Windows
+    protocol: efi
+--- error
+limen: snapshot 12 has no stored kernel, /boot/limen/records/12 does not exist, nothing was changed
+--- log
+restore-kernels: error: snapshot 12 has no stored kernel, /boot/limen/records/12 does not exist, nothing was changed

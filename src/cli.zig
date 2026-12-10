@@ -2,7 +2,7 @@ const std = @import("std");
 const testing = std.testing;
 const fuzz_support = @import("fuzz_support.zig");
 
-pub const Command = enum { sync, list, init, capture, eliminate, kernel_hook, snapper_plugin };
+pub const Command = enum { sync, list, init, capture, eliminate, restore_kernels, kernel_hook, snapper_plugin };
 
 pub const Options = struct {
     dry_run: bool = false,
@@ -42,6 +42,10 @@ pub const help_text =
     \\                       already has an entry.
     \\  eliminate <N>...     Remove the entry of snapshot N. the snapshot itself is
     \\                       kept.
+    \\  restore-kernels <N>  Copy snapshot N's kernel and initramfs back to the ESP
+    \\                       root and make the kernel entries match N's modules, for a
+    \\                       rollback. --force replaces a different file with the same
+    \\                       name.
     \\
     \\Integration entry points (run by hooks and plugins, not meant to be typed):
     \\  kernel-hook [<argument>...]
@@ -68,7 +72,7 @@ const value_options = [_]struct { short: ?[]const u8, long: []const u8, option: 
 };
 
 fn takesNumbers(command: Command) bool {
-    return command == .capture or command == .eliminate;
+    return command == .capture or command == .eliminate or command == .restore_kernels;
 }
 
 pub fn snapshotNumber(arg: []const u8) ?u32 {
@@ -139,6 +143,8 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
             .capture
         else if (std.mem.eql(u8, arg, "eliminate"))
             .eliminate
+        else if (std.mem.eql(u8, arg, "restore-kernels"))
+            .restore_kernels
         else if (std.mem.eql(u8, arg, "kernel-hook"))
             .kernel_hook
         else if (std.mem.eql(u8, arg, "snapper-plugin"))
@@ -154,8 +160,13 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
 
     const chosen = command orelse return .{ .usage_error = "missing command" };
     if (options.cmdline != null and chosen != .init) return .{ .usage_error = "'--cmdline' only applies to init" };
-    if (options.force and chosen != .capture) return .{ .usage_error = "'--force' only applies to capture" };
-    if (takesNumbers(chosen) and numbers.items.len == 0) {
+    if (options.force and chosen != .capture and chosen != .restore_kernels) {
+        return .{ .usage_error = "'--force' only applies to capture and restore-kernels" };
+    }
+    if (chosen == .restore_kernels) {
+        if (numbers.items.len == 0) return .{ .usage_error = "'restore-kernels' needs a snapshot number" };
+        if (numbers.items.len > 1) return .{ .usage_error = "'restore-kernels' takes one snapshot number" };
+    } else if (takesNumbers(chosen) and numbers.items.len == 0) {
         return usageError(arena, "'{s}' needs at least one snapshot number", .{@tagName(chosen)});
     }
     options.numbers = numbers.items;
@@ -223,8 +234,10 @@ test "usage errors" {
         .{ .args = &.{ "eliminate", "+4" }, .message = "'+4' is not a snapshot number" },
         .{ .args = &.{ "capture", "1_0" }, .message = "'1_0' is not a snapshot number" },
         .{ .args = &.{ "capture", "4294967296" }, .message = "'4294967296' is not a snapshot number" },
-        .{ .args = &.{ "sync", "--force" }, .message = "'--force' only applies to capture" },
-        .{ .args = &.{ "eliminate", "4", "--force" }, .message = "'--force' only applies to capture" },
+        .{ .args = &.{"restore-kernels"}, .message = "'restore-kernels' needs a snapshot number" },
+        .{ .args = &.{ "restore-kernels", "1", "2" }, .message = "'restore-kernels' takes one snapshot number" },
+        .{ .args = &.{ "sync", "--force" }, .message = "'--force' only applies to capture and restore-kernels" },
+        .{ .args = &.{ "eliminate", "4", "--force" }, .message = "'--force' only applies to capture and restore-kernels" },
     };
     for (cases) |c| try testing.expectEqualStrings(c.message, (try parse(arena, c.args)).usage_error);
 }
@@ -256,6 +269,20 @@ test "capture and eliminate take snapshot numbers" {
     try testing.expectEqualSlices(u32, &.{7}, eliminated.run.options.numbers);
 }
 
+test "restore-kernels takes one snapshot number and --force" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const restored = try parse(arena, &.{ "restore-kernels", "12" });
+    try testing.expectEqual(Command.restore_kernels, restored.run.command);
+    try testing.expectEqualSlices(u32, &.{12}, restored.run.options.numbers);
+    try testing.expect(!restored.run.options.force);
+    const forced = try parse(arena, &.{ "--force", "restore-kernels", "12" });
+    try testing.expectEqual(Command.restore_kernels, forced.run.command);
+    try testing.expectEqualSlices(u32, &.{12}, forced.run.options.numbers);
+    try testing.expect(forced.run.options.force);
+}
+
 test "snapper-plugin passes everything after it through" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -281,12 +308,12 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
     const arena = arena_state.allocator();
 
     const fixed = [_][]const u8{
-        "-h",             "--help",      "-V",             "--version",        "-n",
-        "-v",             "--force",     "-c",             "--config",         "--config=/x",
-        "-r",             "--root=/mnt", "--cmdline",      "--cmdline=root=x", "--cmdline= ",
-        "--cmdline=a\nb", "sync",        "list",           "init",             "capture",
-        "eliminate",      "kernel-hook", "snapper-plugin", "4",                "007",
-        "4294967296",     "-x",          "",
+        "-h",             "--help",          "-V",          "--version",        "-n",
+        "-v",             "--force",         "-c",          "--config",         "--config=/x",
+        "-r",             "--root=/mnt",     "--cmdline",   "--cmdline=root=x", "--cmdline= ",
+        "--cmdline=a\nb", "sync",            "list",        "init",             "capture",
+        "eliminate",      "restore-kernels", "kernel-hook", "snapper-plugin",   "4",
+        "007",            "4294967296",      "-x",          "",
     };
     var random_bufs: [8][32]u8 = undefined;
     var args: [8][]const u8 = undefined;
@@ -304,13 +331,14 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
         .run => |invocation| {
             const command = invocation.command;
             const options = invocation.options;
-            try testing.expectEqual(command == .capture or command == .eliminate, options.numbers.len > 0);
+            try testing.expectEqual(command == .capture or command == .eliminate or command == .restore_kernels, options.numbers.len > 0);
+            if (command == .restore_kernels) try testing.expectEqual(1, options.numbers.len);
             if (options.cmdline) |value| {
                 try testing.expectEqual(Command.init, command);
                 try testing.expect(std.mem.findAny(u8, value, "\r\n") == null);
                 try testing.expect(std.mem.trim(u8, value, " \t").len > 0);
             }
-            if (options.force) try testing.expectEqual(Command.capture, command);
+            if (options.force) try testing.expect(command == .capture or command == .restore_kernels);
             if (options.plugin_args.len > 0) try testing.expectEqual(Command.snapper_plugin, command);
         },
     }

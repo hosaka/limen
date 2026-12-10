@@ -7,6 +7,7 @@ const init_command = @import("init_command.zig");
 const report = @import("report.zig");
 const context = @import("context.zig");
 const snapshot_commands = @import("snapshot_commands.zig");
+const restore_command = @import("restore_command.zig");
 const config = @import("config.zig");
 const init_mod = @import("init.zig");
 const snapshots = @import("snapshots.zig");
@@ -79,6 +80,7 @@ pub fn main(init: std.process.Init) !void {
                 .list => "list",
                 .capture => "capture",
                 .eliminate => "eliminate",
+                .restore_kernels => "restore-kernels",
                 .kernel_hook => "kernel-hook",
                 .snapper_plugin => "snapper-plugin",
             };
@@ -109,6 +111,7 @@ pub fn main(init: std.process.Init) !void {
                 .sync => commands.sync(&ctx, .interactive),
                 .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),
                 .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
+                .restore_kernels => restore_command.restoreKernels(&ctx, options.numbers[0], options.force),
                 .kernel_hook => commands.sync(&ctx, .hook),
                 .snapper_plugin => snapshot_commands.snapperPlugin(&ctx, options.plugin_args),
             });
@@ -187,4 +190,5 @@ test {
     _ = @import("sync_cases_test.zig");
     _ = @import("fuzz_support.zig");
     _ = @import("restore.zig");
+    _ = @import("restore_command.zig");
 }

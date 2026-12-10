@@ -22,12 +22,12 @@ const Mode = context.Mode;
 
 pub fn capture(ctx: *const Context, numbers: []const u32, force: bool) Exit {
     const job: CaptureJob = .{ .numbers = numbers, .force = force, .mode = .interactive };
-    return commands.runLocked(ctx, .interactive, "capture", job);
+    return commands.runLocked(ctx, .interactive, "capture", .refuse, job);
 }
 
 pub fn eliminate(ctx: *const Context, numbers: []const u32) Exit {
     const job: EliminateJob = .{ .numbers = numbers };
-    return commands.runLocked(ctx, .interactive, "eliminate", job);
+    return commands.runLocked(ctx, .interactive, "eliminate", .refuse, job);
 }
 
 /// Called by snapper with `<action> <subvolume> <fstype> <number>`, three times per snapshot it creates, modifies or
@@ -36,7 +36,7 @@ pub fn snapperPlugin(ctx: *const Context, args: []const []const u8) Exit {
     const job = pluginJob(ctx.config.snapper_subvolume, args) orelse return .ok;
     // snapper runs its plugins as root, also for the snapshots of other users, so a run without root is not snapper's.
     if (!ctx.dry_run and !ctx.privileged) return .ok;
-    return commands.runLocked(ctx, .plugin, "snapper-plugin", job);
+    return commands.runLocked(ctx, .plugin, "snapper-plugin", .refuse, job);
 }
 
 const Action = enum { create, delete, modify };

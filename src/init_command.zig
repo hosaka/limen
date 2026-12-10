@@ -21,7 +21,7 @@ const log = @import("log.zig");
 
 pub fn init(ctx: *const Context, cmdline_arg: ?[]const u8) Exit {
     const job: InitJob = .{ .cmdline_arg = cmdline_arg };
-    return commands.runLocked(ctx, .interactive, "init", job);
+    return commands.runLocked(ctx, .interactive, "init", .refuse, job);
 }
 
 const InitJob = struct {

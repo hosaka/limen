@@ -560,7 +560,7 @@ is not mounted, or a directory cannot be read), it prints the firmware's path, a
 for 8.3:
 
 ```
-limen: the case of /EFI/MICROSOFT/BOOT/BOOTMGFW.EFI (Boot0000) was not checked, its partition is not mounted. Limine matches long names by case: mount the partition and scan again, or check the path by hand
+limen: warning: the case of /EFI/MICROSOFT/BOOT/BOOTMGFW.EFI (Boot0000) was not checked, its partition is not mounted. Limine matches long names by case: mount the partition and scan again, or check the path by hand
 ```
 
 When the partition is mounted and the file is not on it, `scan` prints the firmware's path and warns that the file is
@@ -591,8 +591,8 @@ builder's call.
 
 Messages go to stderr with the `limen:` prefix. With nothing to print, `scan` says
 `limen: no firmware boot entries to add, -v shows the skipped ones` and exits 0. Warnings leave the exit code at 0.
-Without `/sys/firmware/efi/efivars` (a BIOS boot, or efivarfs not mounted), or when `BootOrder` cannot be read, it
-fails with exit 1 and names the path. A missing `BootOrder` variable means no entries.
+Without `/sys/firmware/efi/efivars` (a BIOS boot), with an empty one (efivarfs not mounted), or when `BootOrder`
+cannot be read, it fails with exit 1 and names the path. A missing `BootOrder` variable means no entries.
 
 `scan` needs no root, takes no lock, writes no log line, and needs neither limine.conf nor the ESP. It reads the config
 file like every command, but no key in it applies. It works in a snapshot boot, and `--dry-run` changes nothing,
@@ -1730,12 +1730,15 @@ the choice of protocol and the rendering in `src/scan.zig`, with unit tests on t
 entry is one top-level Limine entry. The reading of efivarfs, sysfs and mountinfo and the case walk go in
 `src/scan_command.zig`. Nothing in `scan` is specific to a distribution.
 
-Acceptance, in the test VM, with a second disk that stands in for Windows: a GPT disk with one FAT partition that
-holds a copy of Limine as `/EFI/Microsoft/Boot/bootmgfw.efi`, next to a `limine.conf` whose only entry boots the VM's
-kernel from the first disk with an extra parameter that marks the boot. Limine reads the config next to its binary
-first (CONFIG.md, "Location of the config file"). The test adds a firmware entry "Windows Boot Manager" for it with
-`efibootmgr`, with the path in capitals as Windows writes it. Whether the disk is part of the image or made for each
-run is the builder's call.
+Acceptance, in the test VM, with a partition that stands in for Windows' ESP: a small FAT partition after the root
+partition of the image's disk, which the test fills with a copy of Limine as `/EFI/Microsoft/Boot/bootmgfw.efi`, next
+to a `limine.conf` whose only entry boots the VM's kernel from the ESP with an extra parameter that marks the boot.
+Limine reads the config next to its binary first (CONFIG.md, "Location of the config file"). The test adds a firmware
+entry "Windows Boot Manager" for it with `efibootmgr`, with the path in capitals as Windows writes it, behind the
+VM's own entry in `BootOrder`. A partition of the image's one disk needs no change to the harness, and it tests the
+same as a second disk would: a `guid()` path to a partition other than the ESP, mounted or not. `BootCurrent` tells
+the two protocols apart after the boot: the stand-in's entry when the firmware started it, the VM's own entry when
+Limine loaded it directly.
 
 - `limen scan` prints that entry with `efi_boot_entry` and leaves out the entry the VM booted through. Pasted into
   limine.conf as the default entry, it restarts through the firmware into the stand-in, and the VM comes up with the

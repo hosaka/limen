@@ -257,6 +257,7 @@ Never use <https://ziglang.org/documentation/master/>, and don't trust snippets 
 | Locking | `file.lock(io, .exclusive)`, `file.tryLock(io, .exclusive)` | `flock`-style; see `std.Io.File.Lock`. |
 | BLAKE2b-512 | `std.crypto.hash.blake2.Blake2b512` | Streaming `init`/`update`/`final`. Hex via `std.fmt.bytesToHex(digest, .lower)`. |
 | Time zones | `std.tz.Tz.parse(allocator, reader)` | Parses TZif, for `/etc/localtime`. |
+| Dropping a file's cached pages | `std.os.linux.fadvise(fd, 0, 0, std.os.linux.POSIX_FADV.DONTNEED)` | Returns a raw `usize`, check it with `std.os.linux.errno`. For `verify`, which must hash what the device holds ([section 8.10](#810-verifying-the-store)). Isolate it in one small function like `statfs`. |
 | Free space | none | There is no `statfs` wrapper. Use `std.os.linux.syscall2(.statfs, …)` with a local `extern struct` that matches the kernel's x86_64 `struct statfs`, isolated in one small function. |
 | XML | none | Write the small extractor described in [section 8.3](#83-snapshot-metadata). |
 | Tests | `test "…" { … }` blocks, `std.testing` | `zig build test`. |
@@ -351,7 +352,8 @@ src/report.zig        messages describing problems and results of a run
 src/init_command.zig  the init command: locked run, planning and writing the block
 src/list_command.zig  the list command on top of list.zig
 src/restore_command.zig   the restore-kernels command: locked run, reading, messages
-src/verify_command.zig    the verify command: the read-only report and the locked repair run
+src/verify_command.zig    the verify command: reading and hashing, the read-only report and the locked repair run
+src/verify.zig        what verify found: grouping the records' store files, the report lines, the repair's input (pure)
 src/rollback_command.zig  the rollback command: checks, the swap, the kernel restore, --finish
 src/btrfs.zig         the detached top-level mount and the btrfs ioctls of rollback (I/O)
 src/scan_command.zig  the scan command: reading EFI variables, finding mounted partitions, the case walk, messages
@@ -996,13 +998,23 @@ damage earlier, and `verify --repair` fixes what it can.
   the file. In a snapshot boot this check is left out, because `/usr/share/limine` is then the snapshot's.
 
 **The report** comes from the reading step alone, not from a plan. For each record, the reading step hashes its
-store files and the ESP files its kernel would be restored from, `<esp>/vmlinuz-<ver>` and
-`<esp>/initramfs-<ver>.img` where they exist. A damaged or missing store file is reported with the ESP file that has
+store files, and for a record with a damaged or missing one, the ESP files its kernel would be restored from,
+`<esp>/vmlinuz-<ver>` and `<esp>/initramfs-<ver>.img` where they exist. A damaged or missing store file is reported with the ESP file that has
 its digest, or with none. Because nothing is planned, the report also works where `sync` cannot plan: in a snapshot
 boot, whose root may have modules for no kernel on the ESP, under `--root`, and with a limine.conf that `sync` would
 refuse, whose problems are `sync`'s to report. What `--repair` does with the findings follows the sync plan, which
 can also drop a record for the reasons `sync` drops it (a deleted snapshot, `max_entries`, the reserve) instead of
 restoring its file. `verify --repair --dry-run` shows exactly what it would do.
+
+**It reads the device, not the page cache.** Linux serves a read from the page cache when it holds the file's pages,
+and a capture leaves its store files there: it writes them and reads them back. On a machine with memory to spare
+they can stay cached for days, and a flipped bit on the device would not show until they are evicted. So before
+hashing any file on the ESP, `verify` drops that file's cached pages (`posix_fadvise` with `POSIX_FADV_DONTNEED`,
+[section 4.1](#41-standard-library-pointers-verified-against-the-0171-source)), and the hash reads what the device
+holds, which is what Limine reads at boot. This covers the store files, the ESP files that could restore them, and
+the `BOOT*.EFI` files. A failed drop fails the run naming the file, because a hash of cached pages would vouch for a
+device it never read. The copy's own read-back during a capture or a restore still may come from the cache
+([section 8.4](#84-capture-and-eliminate)). `verify` is the check that goes to the device.
 
 **The repair is part of planning.** The reading step passes the digests to the planner, and step 3 of planning
 ([section 8.5](#85-space-guard-and-pruning)) looks for damaged store files as well as missing ones. When the ESP file
@@ -1015,7 +1027,8 @@ missing without trying to restore them.
 A restore runs in the two phases of [section 12.1](#121-safety-invariants). The first phase writes limine.conf
 without the entries whose files are restored, along with the other drops, and deletes the damaged files, while their
 records stay. The second copies the files and writes limine.conf with those entries again. The copy then never
-lands on an existing file, so the store copy's sync order holds (section 8.4), and free space never dips below the
+lands on an existing file, so the store copy's sync order holds (section 8.4), the deletion is on the device before
+the copy can reuse its clusters (section 12.1), and free space never dips below the
 reserve while a damaged file and its replacement both exist. The restored file counts as new store bytes in the
 reserve check of step 5, and the damaged file as freed. If the second phase fails, the records stay without their
 store files and the message says to run `verify --repair` again, which restores them from the same ESP files. A
@@ -1569,6 +1582,13 @@ with the new entries. limine.conf never names a
 missing file in between, free space never drops below the reserve, and `limine.conf.old` keeps the text from
 before the run. If the second phase fails, limine.conf stays without the new entries and the message says so.
 
+Between the phases, the directories the first phase deleted from (`store/` and `records/`) are synced. A deletion is
+otherwise left unsynced, because one lost in a power cut is planned again by the next run. Here the second phase's
+copies can be given the clusters the deletions freed, and on FAT a file's sync writes the allocation table but not
+the directory entry of a deleted file. A power cut before the directory reached the device would leave the deleted
+name pointing at clusters that now belong to the copy, and the next run would free them a second time: a file system
+error, which remounts an ESP with `errors=remount-ro` read-only, or a corrupt copy.
+
 ### 12.2 Errors
 
 Errors are plain sentences on stderr, prefixed with `limen:`, that name the file involved and state whether
@@ -1678,12 +1698,16 @@ README, tested end to end in the test VM with a scratch snapshot. Acceptance, in
 - after the initramfs is regenerated, the system boots again.
 
 **M4: verify.** `verify` and `verify --repair` ([section 8.10](#810-verifying-the-store)): hashing the store files
-and their ESP sources in the reading step, damaged files in step 3 of planning with the restore as a store copy, the
-report and its exit code. Golden cases for `verify --repair`, with store files whose content does not match their
-record's digest, make restores and drops visible in review. Acceptance, in the test VM:
+and their ESP sources in the reading step, with the file's cached pages dropped first, damaged files in step 3 of
+planning with the restore as a store copy, the report and its exit code, and the directory sync between the two
+phases ([section 12.1](#121-safety-invariants)), which also changes the two-phase runs of `capture` that exist today
+and gets a release note of its own. Golden cases for `verify --repair`, with store files whose content does not match
+their record's digest, make restores and drops visible in review. No test can cut the power inside the window the
+directory sync closes, so it is argued in a comment, not tested. Acceptance, in the test VM:
 
-- after snapshot N is captured, one byte of N's initramfs store file is changed in place: `limen verify` names the
-  file and the ESP file that can restore it and exits 1, `limen verify --repair` restores it, the next
+- after snapshot N is captured, one byte of N's initramfs store file is changed on the partition itself, beneath the
+  file system, while the page cache still holds the file as captured: `limen verify` names the file and the ESP file
+  that can restore it and exits 1, `limen verify --repair` restores it, the next
   `limen verify` exits 0, and N's entry boots, which shows that the restored file passes Limine's hash check;
 - after a kernel change that removes N's kernel from the ESP, a truncated store file of N cannot be restored:
   `limen verify --repair` drops N's entry, deletes the file and exits 0, and the next `limen sync` changes nothing;

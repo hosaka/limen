@@ -70,7 +70,7 @@ pub fn failRead(ctx: *const Context, outcome: *Outcome, err: anyerror, failure: 
     return outcome.fail(ctx, "{s}", .{readFailureMessage(ctx, err, failure)});
 }
 
-pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failure: execute_mod.Failure) Exit {
+pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failure: execute_mod.Failure, suffix: []const u8) Exit {
     if (failure.deleting) {
         const conf_state = if (failure.interim)
             "was updated without the new entries"
@@ -78,15 +78,15 @@ pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failu
             "was updated"
         else
             "is unchanged";
-        return outcome.fail(ctx, "could not delete {s}: {s}, {s} {s}", .{ failure.path, reason(failure.err), conf.display, conf_state });
+        return outcome.fail(ctx, "could not delete {s}: {s}, {s} {s}{s}", .{ failure.path, reason(failure.err), conf.display, conf_state, suffix });
     }
     if (failure.interim) {
-        return outcome.fail(ctx, "could not write {s}: {s}, {s} was updated without the new entries", .{ failure.path, reason(failure.err), conf.display });
+        return outcome.fail(ctx, "could not write {s}: {s}, {s} was updated without the new entries{s}", .{ failure.path, reason(failure.err), conf.display, suffix });
     }
     if (failure.conf_replaced) {
-        return outcome.fail(ctx, "could not sync {s} after replacing it: {s}", .{ conf.display, reason(failure.err) });
+        return outcome.fail(ctx, "could not sync {s} after replacing it: {s}{s}", .{ conf.display, reason(failure.err), suffix });
     }
-    return outcome.fail(ctx, "could not write {s}: {s}, {s} is unchanged", .{ failure.path, reason(failure.err), conf.display });
+    return outcome.fail(ctx, "could not write {s}: {s}, {s} is unchanged{s}", .{ failure.path, reason(failure.err), conf.display, suffix });
 }
 
 pub const root_subvolume_placeholder = "<root subvolume>";
@@ -186,6 +186,8 @@ pub const Preface = struct {
     log: []const u8 = "",
     /// Put after the sync's outcome in the log line.
     log_suffix: []const u8 = "",
+    /// Put after the message when carrying out the plan fails, for what the command changed before it.
+    failure_suffix: []const u8 = "",
 };
 
 /// Explains, prints (dry run) or executes a plan and reports it, with the command's preface first.
@@ -238,7 +240,7 @@ pub fn finish(
     execute_mod.execute(ctx.io, ctx.arena, target, conf, plan, &failure) catch {
         printUpdatedEfi(ctx, conf_dir_display, plan.efi_updates[0..failure.efi_written]);
         if (failure.deleting or failure.interim) printDrops(ctx.out, plan.drops) catch {};
-        return failWrite(ctx, outcome, conf, failure);
+        return failWrite(ctx, outcome, conf, failure, preface.failure_suffix);
     };
 
     ctx.out.writeAll(preface.done) catch {};

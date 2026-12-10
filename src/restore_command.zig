@@ -83,6 +83,7 @@ fn restorePreface(arena: Allocator, target: state.Target, num: u32, planned: res
         .planned = try std.fmt.allocPrint(arena, "limen: would restore {s} from snapshot {d}\n{s}", .{ restored, num, already }),
         .done = try std.fmt.allocPrint(arena, "limen: restored {s} from snapshot {d}\n{s}", .{ restored, num, already }),
         .log = log,
+        .failure_suffix = try std.fmt.allocPrint(arena, ", restored {s} already", .{restored}),
     };
 }
 
@@ -145,6 +146,7 @@ fn describeShortfall(arena: Allocator, target: state.Target, num: u32, missing: 
 fn failCopy(ctx: *const Context, target: state.Target, conf: state.Conf, copies: []const restore.Copy, failure: execute.Failure, outcome: *Outcome) Exit {
     const why = reason(failure.err);
     if (failure.restored == 0) return outcome.fail(ctx, "could not restore {s}: {s}, nothing was changed", .{ failure.path, why });
-    const restored = joinCopies(ctx.arena, target, copies[0..failure.restored]) catch "out of memory";
+    const restored = joinCopies(ctx.arena, target, copies[0..failure.restored]) catch
+        return outcome.fail(ctx, "could not restore {s}: {s}, {s} is unchanged", .{ failure.path, why, conf.display });
     return outcome.fail(ctx, "could not restore {s}: {s}, restored {s} already, {s} is unchanged", .{ failure.path, why, restored, conf.display });
 }

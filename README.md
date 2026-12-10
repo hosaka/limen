@@ -235,7 +235,11 @@ It needs:
 - `${CMDLINE}` naming the root subvolume by path, for example `rootflags=subvol=/@`. The copy of the snapshot is a new subvolume with a new id, and the snapshot's initramfs may have the old root's id built in, which only a path on the command line overrides. `restore-kernels` refuses without it, and `sync` warns about it.
 - The snapshots in a subvolume of their own, such as `@snapshots` mounted at `/.snapshots` next to `@`, as in the example under [Snapshot entries](#snapshot-entries). With snapper's default layout, `/.snapshots` is nested in the root subvolume, and a snapshot boot sees only the snapshot's empty copy of it, where limen cannot read the snapshot's modules.
 
-Boot the entry of snapshot N, check that the system works, and run these commands in that boot, one at a time. `/dev/<device>` is the partition of the btrfs file system, which `findmnt -n -v -o SOURCE /.snapshots` shows, and `@` and `@snapshots` are the root and snapshots subvolumes:
+Boot the entry of snapshot N, check that the system works, and run these commands in that boot, one at a time.
+
+`/mnt/@.broken` must not exist yet, or the `mv` below moves `@` into it. Delete one left from an earlier rollback first, with `sudo btrfs subvolume delete /mnt/@.broken` after the `mount`. Stop at the first command that fails, and do not reboot. After the swap and until `restore-kernels` has run, the normal entry boots a kernel that the new `@` has no modules for, while the snapshot entries still boot. To undo the swap, delete the new copy if it was made, with `sudo btrfs subvolume delete /mnt/@`, then move the old root back with `sudo mv /mnt/@.broken /mnt/@`.
+
+`/dev/<device>` is the partition of the btrfs file system, which `findmnt -n -v -o SOURCE /.snapshots` shows, and `@` and `@snapshots` are the root and snapshots subvolumes:
 
 ```sh
 sudo limen --dry-run restore-kernels N     # check first, nothing is moved yet
@@ -246,8 +250,6 @@ sudo limen restore-kernels N
 sudo umount /mnt
 sudo reboot
 ```
-
-`/mnt/@.broken` must not exist yet, or `mv` moves `@` into it. Delete one left from an earlier rollback first, with `sudo btrfs subvolume delete /mnt/@.broken` after the `mount`. Stop at the first command that fails, and do not reboot. After the swap and until `restore-kernels` has run, the normal entry boots a kernel that the new `@` has no modules for, while the snapshot entries still boot. To undo the swap, delete the new copy if it was made, with `sudo btrfs subvolume delete /mnt/@`, then move the old root back with `sudo mv /mnt/@.broken /mnt/@`.
 
 The newest kernel the snapshot has modules for becomes the default entry, normally the one the snapshot's entry boots, and kernels on the ESP without modules in the snapshot are left out of the menu. The snapshot entries stay as they are.
 

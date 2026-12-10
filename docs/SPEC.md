@@ -1109,8 +1109,9 @@ relative to the top level of the btrfs file system that holds `snapshots_dir`.
 5. On the top level, P is a subvolume, N's snapshot subvolume exists, and `<P>.broken` does not:
    `/@.broken exists from an earlier rollback, run 'limen rollback --finish' to delete it`.
 
-Subvolumes nested in P, for example container storage, are not part of any snapshot. They stay in `<P>.broken`, and
-the new root has empty directories where they were. That is no reason to refuse. The run and the dry run name each one
+Subvolumes nested in P, for example container storage, are not part of any snapshot. They stay in `<P>.broken`. The
+new root has an empty directory in place of each one that existed when N was taken, and nothing in place of one made
+later ([appendix 17.8](#178-step-0-exchanging-the-root-subvolume-verified)). That is no reason to refuse. The run and the dry run name each one
 in a warning: `/@/var/lib/machines is a subvolume, which snapshot 4 does not contain, it stays in /@.broken`.
 
 **The run**, after the checks:
@@ -1723,14 +1724,10 @@ replaced-root state. The btrfs calls need root and a btrfs file system, so the V
 pure parts (the names, the checks, the files `--finish` deletes, the replaced-root detection from mountinfo and
 `/proc/cmdline`) get unit tests, and golden cases cover `--finish`'s plan.
 
-Before writing code, roll back by hand in the test VM, to confirm what section 8.11 relies on. From a normal boot,
-make a writable snapshot of N as `/@.broken` and exchange it with `/@` using `mv --exchange` (coreutils 9.5 or
-later). Check that btrfs exchanges two subvolumes, and that the `/` line of `/proc/self/mountinfo` now shows
-`subvol=/@.broken`. Record what its root field (field 4) shows too. Then run `limen restore-kernels --force N`,
-reboot, and check that the system runs N's copy. Repeat from a snapshot boot of N. The findings go into a new
-appendix 17.8. If btrfs refuses to exchange subvolumes, section 8.11 changes to two renames before any code is
-written. If the mountinfo line does not change, the replaced-root state needs another signal, such as a marker
-file in `/run`.
+Before any code, a rollback by hand in the test VM, from a normal boot and from a snapshot boot of N, confirmed what
+section 8.11 relies on: btrfs exchanges two subvolumes in one `renameat2`, and the `/` line of `/proc/self/mountinfo`
+names the new path at once, so the replaced-root state needs no marker file
+([appendix 17.8](#178-step-0-exchanging-the-root-subvolume-verified)).
 
 Acceptance, in the test VM:
 
@@ -2057,3 +2054,44 @@ What limen takes from this ([section 9.2](#92-snapper-plugin)): act on the three
 for the rest, read `info.xml` instead of expecting the type in the arguments, run synchronously, run limen
 by absolute path, keep its own lock for `--no-dbus` callers, and write every reason to `/var/log/limen.log`,
 because snapper shows the user nothing but "plugin failed".
+
+### 17.8 Step 0: exchanging the root subvolume (verified)
+
+Done on 2026-12-11 in the Void test VM (section 13), to confirm what `rollback` relies on
+([section 8.11](#811-rolling-back)) before writing it. The setup was that of the `rollback` scenario: snapshot 1
+taken while `/var/lib/machines` was already a subvolume nested in `/@`, then snapshot 1's kernel 6.18.67_1 removed
+from the ESP and its modules from `/`, and the system booted into kernel 6.12.121_1. The top level was mounted with
+`subvolid=5` at `/mnt`, and the copy made with `btrfs subvolume snapshot /mnt/@snapshots/1/snapshot /mnt/@.broken`.
+
+**The exchange.** The image has coreutils 9.4, whose `mv` has no `--exchange`. A static program calling
+`renameat2(AT_FDCWD, "/mnt/@", AT_FDCWD, "/mnt/@.broken", RENAME_EXCHANGE)` took its place. btrfs exchanged the two
+subvolumes, in a normal boot and in a snapshot boot alike. Before, `btrfs subvolume list /mnt` showed the old root
+as `ID 256 … path @` and the copy as `ID 262 … path @.broken`. After, 256 was `@.broken` and 262 was `@`, and each
+held its own files.
+
+**mountinfo.** In the normal boot, the `/` line changed with the exchange, without a remount:
+
+```
+29 1 0:27 /@ / rw,noatime - btrfs /dev/vda2 rw,compress=zstd:3,discard=async,space_cache=v2,subvolid=256,subvol=/@
+29 1 0:27 /@.broken / rw,noatime - btrfs /dev/vda2 rw,compress=zstd:3,discard=async,space_cache=v2,subvolid=256,subvol=/@.broken
+```
+
+The root field (field 4) and `subvol=` both name the new path, and `subvolid=` stays. In the snapshot boot, `/` is
+the overlay, and its line did not change.
+
+**After the reboot.** `limen restore-kernels --force 1`, run after the exchange, restored snapshot 1's kernel files
+and skipped 6.12.121_1, which has no modules in the new root. The first entry then booted 6.18.67_1 with snapshot
+1's files, and `/` was `/@` with `subvolid=262`. The same steps from the snapshot boot of 1 ended the same way. Run
+without the exchange, the same restore made the first entry boot a kernel that the old root has no modules for, and
+the boot stopped in dracut's emergency shell, which is why the exchange comes before the new limine.conf.
+
+**Default subvolume.** `btrfs subvolume get-default /mnt` showed `ID 5 (FS_TREE)` before the exchange, after it and
+after the reboot.
+
+**Nested subvolumes.** `/var/lib/machines` (id 260) stayed with the old root as `@.broken/var/lib/machines`. The
+copy had an empty plain directory in its place, because snapshot 1 was taken while the nested subvolume existed. One
+created after the snapshot leaves nothing in the copy. `btrfs subvolume delete /mnt/@.broken` failed with
+`Directory not empty` while it held the nested subvolume, and worked once that one was deleted first.
+
+The kernel calls were made by btrfs-progs 6.11 and the static program, not by limen, so the VM acceptance of M5 is
+the first run of limen's own.

@@ -14,7 +14,6 @@ const layout = @import("layout.zig");
 const restore = @import("restore.zig");
 const snapshots = @import("snapshots.zig");
 const commands = @import("commands.zig");
-const plan_mod = @import("plan.zig");
 const limine_conf = @import("limine_conf.zig");
 const esp_files = @import("esp.zig");
 const report = @import("report.zig");
@@ -229,34 +228,18 @@ const RepairJob = struct {
     pub fn run(_: RepairJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
         var read_failure: state.ReadFailure = undefined;
         const findings = readFindings(ctx, target, conf, env, &read_failure) catch |err| return report.failRead(ctx, outcome, err, read_failure);
-        var input = state.readSyncInput(ctx.io, ctx.arena, target, conf, ctx.config, &read_failure) catch |err| {
-            return report.failRead(ctx, outcome, err, read_failure);
+        const repair = verify_mod.repairInput(ctx.arena, findings) catch return report.failOutOfMemory(ctx, outcome);
+        var preface: report.Preface = .{};
+        const planned = switch (commands.readAndPlan(ctx, target, conf, env, .interactive, repair, &preface, outcome)) {
+            .planned => |planned| planned,
+            .exit => |exit| return exit,
         };
-        input.booted = env.booted;
-        switch (limine_conf.parse(input.conf_text, input.macro_name)) {
-            .ok => |parsed| report.warnRootSubvolume(ctx, conf.display, parsed.macro_value),
-            .problem => {},
-        }
-        var snapshot_read = commands.readSnapshotInput(ctx, target, input, env, ctx.verbose, &.{}, &read_failure) catch |err| {
-            return report.failRead(ctx, outcome, err, read_failure);
-        };
-        const records_planned = snapshot_read.snapshots == .active;
-        if (records_planned) {
-            const repair = verify_mod.repairInput(ctx.arena, findings) catch return report.failOutOfMemory(ctx, outcome);
-            snapshot_read.snapshots.active.damaged = repair.damaged;
-            snapshot_read.snapshots.active.restorable = repair.restorable;
-        }
-        input.snapshots = snapshot_read.snapshots;
-        input.temporary_files = snapshot_read.temporary_files;
-
-        const result = plan_mod.planSync(ctx.arena, input) catch return report.failOutOfMemory(ctx, outcome);
-        const plan = switch (result) {
-            .ok => |plan| plan,
-            .problem => |problem| return report.failProblem(ctx, target, conf, .interactive, input, problem, outcome),
-        };
+        const plan = planned.plan;
+        const input = planned.input;
+        const records_planned = planned.records_planned;
         const left = verify_mod.leftProblemCount(findings, records_planned);
-        const preface = restorePreface(ctx.arena, target, plan.restores, left) catch return report.failOutOfMemory(ctx, outcome);
-        const exit = report.finish(ctx, target, conf, input, snapshot_read.largest, plan, preface, outcome);
+        const restore_preface = restorePreface(ctx.arena, target, plan.restores, left) catch return report.failOutOfMemory(ctx, outcome);
+        const exit = report.finish(ctx, target, conf, input, planned.largest, plan, restore_preface, outcome);
         if (exit == .failure or left == 0) return exit;
         const paths = reportPaths(ctx, target) catch return report.failOutOfMemory(ctx, outcome);
         if (!records_planned and verify_mod.storeProblems(findings) > 0) {

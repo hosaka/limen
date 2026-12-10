@@ -20,6 +20,7 @@ const snapshots = @import("snapshots.zig");
 const test_support = @import("test_support.zig");
 const initramfs = @import("initramfs.zig");
 const report = @import("report.zig");
+const verify_mod = @import("verify.zig");
 const reason = @import("reason.zig").reason;
 
 /// The snapshot environment of the running system, whose `snapshots_dir` lies under the root.
@@ -188,36 +189,72 @@ pub fn activeSnapshotInput(
     };
 }
 
-fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, mode: Mode, outcome: *Outcome) Exit {
+pub const Planned = struct {
+    input: plan_mod.SyncInput,
+    plan: plan_mod.Plan,
+    largest: layout.Sizes,
+    records_planned: bool,
+};
+
+pub const ReadAndPlan = union(enum) { planned: Planned, exit: Exit };
+
+/// Reads limine.conf and the snapshot state and plans the sync, which verify's repair shares with `sync`: `repair`
+/// amends the active snapshot input with the damaged and restorable store files before planning. A failure is
+/// reported through `outcome` and comes back as the exit.
+pub fn readAndPlan(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    env: snapshots.Environment,
+    mode: Mode,
+    repair: ?verify_mod.Repair,
+    preface: *report.Preface,
+    outcome: *Outcome,
+) ReadAndPlan {
     var read_failure: state.ReadFailure = undefined;
     var input = state.readSyncInput(ctx.io, ctx.arena, target, conf, ctx.config, &read_failure) catch |err| {
-        return report.failRead(ctx, outcome, err, read_failure);
+        return .{ .exit = report.failRead(ctx, outcome, err, read_failure) };
     };
     input.booted = env.booted;
     switch (limine_conf.parse(input.conf_text, input.macro_name)) {
         .ok => |parsed| report.warnRootSubvolume(ctx, conf.display, parsed.macro_value),
         .problem => {},
     }
-    var preface: report.Preface = .{};
-    const snapshot_read = readSnapshotInput(ctx, target, input, env, ctx.verbose, &.{}, &read_failure) catch |err| fallback: {
+    var snapshot_read = readSnapshotInput(ctx, target, input, env, ctx.verbose, &.{}, &read_failure) catch |err| fallback: {
         // The hook runs inside a package transaction: a kernel change must still reach the menu, so only the
         // snapshots block is given up and left as it is.
-        if (mode != .hook or err == error.OutOfMemory) return report.failRead(ctx, outcome, err, read_failure);
+        if (mode != .hook or err == error.OutOfMemory) return .{ .exit = report.failRead(ctx, outcome, err, read_failure) };
         const reason_text = reason(err);
         ctx.err.print("limen: warning: could not read {s}: {s}, snapshot entries were left as they are\n", .{ read_failure.path, reason_text }) catch {};
         preface.log_suffix = std.fmt.allocPrint(ctx.arena, ", snapshot entries left as they are (could not read {s}: {s})", .{ read_failure.path, reason_text }) catch "";
         break :fallback SnapshotRead{};
     };
+    const records_planned = snapshot_read.snapshots == .active;
+    if (records_planned) {
+        if (repair) |amend| {
+            snapshot_read.snapshots.active.damaged = amend.damaged;
+            snapshot_read.snapshots.active.restorable = amend.restorable;
+        }
+    }
     input.snapshots = snapshot_read.snapshots;
     input.temporary_files = snapshot_read.temporary_files;
 
     const result = plan_mod.planSync(ctx.arena, input) catch
-        return withLogSuffix(ctx, outcome, preface, outcome.fail(ctx, report.plan_out_of_memory, .{}));
-    const plan = switch (result) {
-        .ok => |plan| plan,
-        .problem => |problem| return withLogSuffix(ctx, outcome, preface, report.failProblem(ctx, target, conf, mode, input, problem, outcome)),
+        return .{ .exit = withLogSuffix(ctx, outcome, preface.*, outcome.fail(ctx, report.plan_out_of_memory, .{})) };
+    const planned = switch (result) {
+        .ok => |planned| planned,
+        .problem => |problem| return .{ .exit = withLogSuffix(ctx, outcome, preface.*, report.failProblem(ctx, target, conf, mode, input, problem, outcome)) },
     };
-    return withLogSuffix(ctx, outcome, preface, report.finish(ctx, target, conf, input, snapshot_read.largest, plan, preface, outcome));
+    return .{ .planned = .{ .input = input, .plan = planned, .largest = snapshot_read.largest, .records_planned = records_planned } };
+}
+
+fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, mode: Mode, outcome: *Outcome) Exit {
+    var preface: report.Preface = .{};
+    const planned = switch (readAndPlan(ctx, target, conf, env, mode, null, &preface, outcome)) {
+        .planned => |planned| planned,
+        .exit => |exit| return exit,
+    };
+    return withLogSuffix(ctx, outcome, preface, report.finish(ctx, target, conf, planned.input, planned.largest, planned.plan, preface, outcome));
 }
 
 fn withLogSuffix(ctx: *const Context, outcome: *Outcome, preface: report.Preface, exit: Exit) Exit {

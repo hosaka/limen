@@ -61,6 +61,14 @@ pub fn printOpenFailure(ctx: *const Context, err: anyerror, failure: state.ReadF
     ctx.err.print("limen: {s}\n", .{readFailureMessage(ctx, err, failure)}) catch {};
 }
 
+pub fn printReadFailure(ctx: *const Context, err: anyerror, failure: state.ReadFailure) void {
+    if (err == error.OutOfMemory) {
+        ctx.err.writeAll("limen: " ++ read_out_of_memory ++ "\n") catch {};
+        return;
+    }
+    ctx.err.print("limen: could not read {s}: {s}\n", .{ failure.path, reason(failure.err) }) catch {};
+}
+
 pub fn printMissingEsp(ctx: *const Context) void {
     const esp_display = state.displayPath(ctx.arena, ctx.root_display, ctx.config.esp) catch ctx.config.esp;
     ctx.err.print("limen: the ESP {s} does not exist\n", .{esp_display}) catch {};

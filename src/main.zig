@@ -3,6 +3,7 @@ const build_options = @import("build_options");
 const cli = @import("cli.zig");
 const commands = @import("commands.zig");
 const list_command = @import("list_command.zig");
+const verify_command = @import("verify_command.zig");
 const init_command = @import("init_command.zig");
 const report = @import("report.zig");
 const context = @import("context.zig");
@@ -81,13 +82,14 @@ pub fn main(init: std.process.Init) !void {
                 .capture => "capture",
                 .eliminate => "eliminate",
                 .restore_kernels => "restore-kernels",
+                .verify => "verify",
                 .kernel_hook => "kernel-hook",
                 .snapper_plugin => "snapper-plugin",
             };
             const privileged = std.os.linux.geteuid() == 0;
             // The integration entry points first find out whether they apply, then check for root themselves.
             const entry_point = command == .kernel_hook or command == .snapper_plugin;
-            if (command != .list and !entry_point and !options.dry_run and !privileged) {
+            if (command != .list and command != .verify and !entry_point and !options.dry_run and !privileged) {
                 report.printNeedsRoot(stderr, command_name);
                 break :blk 1;
             }
@@ -112,6 +114,7 @@ pub fn main(init: std.process.Init) !void {
                 .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),
                 .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
                 .restore_kernels => restore_command.restoreKernels(&ctx, options.numbers[0], options.force),
+                .verify => verify_command.verify(&ctx),
                 .kernel_hook => commands.sync(&ctx, .hook),
                 .snapper_plugin => snapshot_commands.snapperPlugin(&ctx, options.plugin_args),
             });
@@ -192,4 +195,5 @@ test {
     _ = @import("restore.zig");
     _ = @import("restore_command.zig");
     _ = @import("verify.zig");
+    _ = @import("verify_command.zig");
 }

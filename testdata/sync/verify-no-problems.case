@@ -1,0 +1,37 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+boot/vmlinuz-6.12.68_1 <<< vmlinuz 6.12.68_1
+boot/initramfs-6.12.68_1.img <<< initramfs 6.12.68_1
+boot/EFI/limine/BOOTX64.EFI <<< efi binary
+usr/share/limine/BOOTX64.EFI <<< efi binary
+boot/limen/store/0d8b1be7ea409972bbcdefda354b5052 <<< vmlinuz 6.12.68_1
+boot/limen/store/4d10182beab418f53618d6bd8a179164 <<< initramfs 6.12.68_1
+boot/limen/store/4dda06d531b134faa5e633931bea5494 <<< vmlinuz 6.18.67_1
+boot/limen/store/c4d8cd0e00463475c347484431ed5fb2 <<< initramfs 6.18.67_1
+--- file boot/limen/records/1
+limen 1
+kernel 6.12.68_1
+vmlinuz 0d8b1be7ea409972bbcdefda354b50523e7158c31e3a380e0a3448c572646ecf4fe49dfd4e3f8c971a630bce0ca74ebdc12b91d5a90865cd22f23c06950e6108
+initramfs 4d10182beab418f53618d6bd8a179164408e38184b59aad8ad0dc0750dd3467000106021c929fd337dc9df5a99778e94ac40210204265c16d10085ed1d269baa
+--- file boot/limen/records/2
+limen 1
+kernel 6.18.67_1
+vmlinuz 4dda06d531b134faa5e633931bea54942e3af1419530e0722aba477ec3cf05e0a8e54ec979eafc0919e6be6bb0170e402d7a791b5061523c1d1f2d88f9a98cd3
+initramfs c4d8cd0e00463475c347484431ed5fb21076782a34633ebc436fcba7ae0d3adefb16c5577d51098782c5b84f58377c41e0d69efe357c80817771abc523358b09
+--- command
+verify
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+--- stdout
+limen: checked 4 store files (0 MiB), 2 kernels and 1 EFI binary: no problems

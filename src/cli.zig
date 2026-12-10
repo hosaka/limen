@@ -2,7 +2,7 @@ const std = @import("std");
 const testing = std.testing;
 const fuzz_support = @import("fuzz_support.zig");
 
-pub const Command = enum { sync, list, init, capture, eliminate, restore_kernels, kernel_hook, snapper_plugin };
+pub const Command = enum { sync, list, init, capture, eliminate, restore_kernels, verify, kernel_hook, snapper_plugin };
 
 pub const Options = struct {
     dry_run: bool = false,
@@ -46,6 +46,8 @@ pub const help_text =
     \\                       root and make the kernel entries match N's modules, for a
     \\                       rollback. --force replaces a different file with the same
     \\                       name.
+    \\  verify               Re-hash the store files of the snapshot entries and check
+    \\                       the kernel files and the EFI binary.
     \\
     \\Integration entry points (run by hooks and plugins, not meant to be typed):
     \\  kernel-hook [<argument>...]
@@ -146,6 +148,8 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
             .eliminate
         else if (std.mem.eql(u8, arg, "restore-kernels"))
             .restore_kernels
+        else if (std.mem.eql(u8, arg, "verify"))
+            .verify
         else if (std.mem.eql(u8, arg, "kernel-hook"))
             .kernel_hook
         else if (std.mem.eql(u8, arg, "snapper-plugin"))
@@ -229,6 +233,7 @@ test "usage errors" {
         .{ .args = &.{ "sync", "--bogus" }, .message = "unknown option '--bogus'" },
         .{ .args = &.{ "sync", "-c" }, .message = "option '-c' needs a value" },
         .{ .args = &.{ "sync", "extra" }, .message = "'sync' takes no arguments" },
+        .{ .args = &.{ "verify", "4" }, .message = "'verify' takes no arguments" },
         .{ .args = &.{ "sync", "--cmdline", "x" }, .message = "'--cmdline' only applies to init" },
         .{ .args = &.{ "init", "--cmdline=" }, .message = "option '--cmdline' needs a value" },
         .{ .args = &.{ "init", "--cmdline", " \t" }, .message = "option '--cmdline' needs a value" },
@@ -319,8 +324,8 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
         "-v",             "--force",         "-c",          "--config",         "--config=/x",
         "-r",             "--root=/mnt",     "--cmdline",   "--cmdline=root=x", "--cmdline= ",
         "--cmdline=a\nb", "sync",            "list",        "init",             "capture",
-        "eliminate",      "restore-kernels", "kernel-hook", "snapper-plugin",   "4",
-        "007",            "4294967296",      "-x",          "",
+        "eliminate",      "restore-kernels", "kernel-hook", "snapper-plugin",   "verify",
+        "4",              "007",             "4294967296",  "-x",               "",
     };
     var random_bufs: [8][32]u8 = undefined;
     var args: [8][]const u8 = undefined;

@@ -10,6 +10,7 @@ const list_command = @import("list_command.zig");
 const context = @import("context.zig");
 const snapshot_commands = @import("snapshot_commands.zig");
 const restore_command = @import("restore_command.zig");
+const verify_command = @import("verify_command.zig");
 const config_file = @import("config.zig");
 const esp_files = @import("esp.zig");
 const lock = @import("lock.zig");
@@ -238,6 +239,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
         .snapper_plugin => snapshot_commands.snapperPlugin(&ctx, options.plugin_args),
         .restore_kernels => restore_command.restoreKernels(&ctx, options.numbers[0], options.force),
+        .verify => verify_command.verify(&ctx),
         else => return error.UnsupportedCaseCommand,
     };
     return .{ .exit = exit, .out = out.written(), .err = err.written() };
@@ -253,6 +255,11 @@ fn expectLogLine(arena: Allocator, root: Dir, expected_log: []const u8) !void {
     const first_line = log_text[0 .. std.mem.findScalar(u8, log_text, '\n') orelse log_text.len];
     const after_timestamp = std.mem.findScalar(u8, first_line, ' ') orelse return error.MalformedLogLine;
     try testing.expectEqualStrings(expected_line, first_line[after_timestamp + 1 ..]);
+}
+
+fn expectNoLogOrLock(root: Dir) !void {
+    try testing.expect(!try exists(root, log.path));
+    try testing.expect(!try exists(root, lock.path));
 }
 
 fn lastLine(text: []const u8) []const u8 {
@@ -289,19 +296,23 @@ fn runCase(arena: Allocator, case: Case) !void {
     if (case.@"error") |expected_error| {
         try testing.expectEqual(context.Exit.failure, first.exit);
         try testing.expectEqualStrings(expected_error, first.err);
+        if (case.stdout) |stdout| try testing.expectEqualStrings(stdout, first.out);
         if (case.log) |expected_log| try expectLogLine(arena, root, expected_log);
         if (case.expected == null) {
             try testing.expectEqualStrings(input, final_conf);
             try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
+            if (setup.invocation.command == .verify) try expectNoLogOrLock(root);
             return;
         }
     }
 
-    if (setup.invocation.command == .list) {
+    const command = setup.invocation.command;
+    if (command == .list or command == .verify) {
         try testing.expectEqual(context.Exit.ok, first.exit);
         try testing.expectEqualStrings(case.stdout orelse return error.MissingStdout, first.out);
         try testing.expectEqualStrings(case.stderr orelse "", first.err);
         try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
+        try expectNoLogOrLock(root);
         return;
     }
     const expected = case.expected orelse return error.MissingExpected;

@@ -76,6 +76,12 @@ pub fn space(dir: Dir) !Space {
     return .{ .free = buf.f_bavail * block_size, .total = buf.f_blocks * block_size };
 }
 
+// Isolated like space: std has no wrapper for posix_fadvise.
+pub fn dropCachedPages(file: Io.File) error{CachedPagesKept}!void {
+    const rc = std.os.linux.fadvise(file.handle, 0, 0, std.os.linux.POSIX_FADV.DONTNEED);
+    if (std.os.linux.errno(rc) != .SUCCESS) return error.CachedPagesKept;
+}
+
 pub fn syncDir(io: Io, dir: Dir) !void {
     const file: Io.File = .{ .handle = dir.handle, .flags = .{ .nonblocking = false } };
     try file.sync(io);
@@ -118,6 +124,15 @@ test "limine.conf search order and override" {
     try testing.expectEqualStrings("EFI/limine/limine.conf", (try findLimineConf(io, tmp.dir, null, &failed)).?);
     try testing.expectEqualStrings("limine.conf", (try findLimineConf(io, tmp.dir, "limine.conf", &failed)).?);
     try testing.expectEqual(@as(?[]const u8, null), try findLimineConf(io, tmp.dir, "nope.conf", &failed));
+}
+
+test "dropping the cached pages of a file succeeds" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try test_support.writeFile(tmp.dir, "a", "abc");
+    const file = try tmp.dir.openFile(testing.io, "a", .{});
+    defer file.close(testing.io);
+    try dropCachedPages(file);
 }
 
 test "listFiles returns regular files with sizes" {

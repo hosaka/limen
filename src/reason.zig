@@ -17,6 +17,7 @@ pub fn reason(err: anyerror) []const u8 {
         error.SourceChanged => "the source changed while it was copied",
         error.CopyCorrupt => "the copy did not read back the same",
         error.StoreFileDamaged => "the store file does not match its digest",
+        error.CachedPagesKept => "its cached pages could not be dropped to read it from the device",
         else => @errorName(err),
     };
 }
@@ -49,6 +50,10 @@ test "record errors" {
 test "store copy errors" {
     try std.testing.expectEqualStrings("the source changed while it was copied", reason(error.SourceChanged));
     try std.testing.expectEqualStrings("the copy did not read back the same", reason(error.CopyCorrupt));
+}
+
+test "a file whose cache stays reads as a sentence" {
+    try std.testing.expectEqualStrings("its cached pages could not be dropped to read it from the device", reason(error.CachedPagesKept));
 }
 
 test "other errors fall back to the error name" {

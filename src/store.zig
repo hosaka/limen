@@ -41,6 +41,14 @@ pub fn hashFile(io: Io, dir: Dir, name: []const u8) !record.Digest {
     return hashStream(io, file);
 }
 
+// A capture leaves its store files in the page cache, where a bit flipped on the device stays hidden from a plain read.
+pub fn hashFromDevice(io: Io, dir: Dir, name: []const u8) !record.Digest {
+    const file = try dir.openFile(io, name, .{});
+    defer file.close(io);
+    try esp.dropCachedPages(file);
+    return hashStream(io, file);
+}
+
 // The copy is read back and hashed after the sync, before its content-addressed name is published, so that a write
 // that did not land as hashed is caught. The read may come from the page cache, so what the device holds is left to
 // Limine's hash check at boot.
@@ -220,6 +228,13 @@ test "digests match b2sum" {
     var dir = try openHashDir();
     defer dir.close(testing.io);
     const digest = try hashFile(testing.io, dir, "limen.txt");
+    try testing.expectEqualStrings(limen_expected_digest, &digest);
+}
+
+test "hashing from the device gives the file's digest" {
+    var dir = try openHashDir();
+    defer dir.close(testing.io);
+    const digest = try hashFromDevice(testing.io, dir, "limen.txt");
     try testing.expectEqualStrings(limen_expected_digest, &digest);
 }
 

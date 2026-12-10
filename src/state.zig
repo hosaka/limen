@@ -19,7 +19,7 @@ const conf_limit: Io.Limit = .limited(1024 * 1024);
 const efi_limit: Io.Limit = .limited(16 * 1024 * 1024);
 // readFileAlloc fails once the limit is reached, and an info.xml of exactly 64 KiB is valid.
 const info_limit: Io.Limit = .limited(64 * 1024 + 1);
-const package_efi_dir = "usr/share/limine";
+pub const package_efi_dir = "usr/share/limine";
 const os_release_paths = [_][]const u8{ "etc/os-release", "usr/lib/os-release" };
 const default_title = "Linux";
 
@@ -154,7 +154,21 @@ fn isEfiBinary(name: []const u8) bool {
     return std.ascii.startsWithIgnoreCase(name, "boot") and std.ascii.endsWithIgnoreCase(name, ".efi");
 }
 
-fn readEfiBinaries(io: Io, arena: Allocator, root: Dir, root_display: []const u8, conf: Conf, failure: *ReadFailure) ![]const plan.EfiBinary {
+/// With `from_device`, the installed file's cached pages are dropped first so that the read comes from the device.
+fn readInstalled(io: Io, arena: Allocator, dir: Dir, name: []const u8, from_device: bool) ![]u8 {
+    if (!from_device) return dir.readFileAlloc(io, name, arena, efi_limit);
+    const file = try dir.openFile(io, name, .{});
+    defer file.close(io);
+    try esp_files.dropCachedPages(file);
+    var buffer: [4096]u8 = undefined;
+    var reader: Io.File.Reader = .initStreaming(file, io, &buffer);
+    return reader.interface.allocRemaining(arena, efi_limit) catch |err| switch (err) {
+        error.ReadFailed => reader.err.?,
+        else => |e| e,
+    };
+}
+
+pub fn readEfiBinaries(io: Io, arena: Allocator, root: Dir, root_display: []const u8, conf: Conf, from_device: bool, failure: *ReadFailure) ![]const plan.EfiBinary {
     const package_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ root_display, package_efi_dir });
     const maybe_package_dir = openDirIfPresent(io, root, package_efi_dir) catch |err|
         return noteFailure(failure, arena, &.{package_display}, err);
@@ -169,7 +183,7 @@ fn readEfiBinaries(io: Io, arena: Allocator, root: Dir, root_display: []const u8
             if (!std.ascii.eqlIgnoreCase(installed.name, packaged.name)) continue;
             const package_bytes = package_dir.readFileAlloc(io, packaged.name, arena, efi_limit) catch |err|
                 return noteFailure(failure, arena, &.{ package_display, "/", packaged.name }, err);
-            const installed_bytes = conf.dir.readFileAlloc(io, installed.name, arena, efi_limit) catch |err|
+            const installed_bytes = readInstalled(io, arena, conf.dir, installed.name, from_device) catch |err|
                 return noteFailure(failure, arena, &.{ conf_dir_display, "/", installed.name }, err);
             try binaries.append(arena, .{
                 .name = installed.name,
@@ -198,7 +212,7 @@ pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, co
         .macro_name = config.cmdline_macro,
         .title = try readTitle(io, arena, target.root, target.root_display, config, failure),
         .discovery = try layout.discover(arena, try readLayoutInput(io, arena, target, failure)),
-        .efi = if (config.update_efi) try readEfiBinaries(io, arena, target.root, target.root_display, conf, failure) else &.{},
+        .efi = if (config.update_efi) try readEfiBinaries(io, arena, target.root, target.root_display, conf, false, failure) else &.{},
     };
 }
 
@@ -299,7 +313,7 @@ fn byName(_: void, a: store.StoreFile, b: store.StoreFile) bool {
     return std.mem.lessThan(u8, a.name, b.name);
 }
 
-fn readRecords(io: Io, arena: Allocator, target: Target, failure: *ReadFailure) !store.Records {
+pub fn readRecords(io: Io, arena: Allocator, target: Target, failure: *ReadFailure) !store.Records {
     var malformed: u32 = undefined;
     return store.readRecords(io, arena, target.esp, &malformed) catch |err| {
         const path = switch (err) {

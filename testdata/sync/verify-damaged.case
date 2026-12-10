@@ -1,0 +1,54 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1 rebuilt
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+boot/initramfs-6.12.68_1.img <<< initramfs 6.12.68_1
+boot/initramfs-6.18.66_1.img
+boot/EFI/limine/BOOTX64.EFI <<< efi installed
+usr/share/limine/BOOTX64.EFI <<< efi packaged
+boot/limen/store/0d8b1be7ea409972bbcdefda354b5052 <<< vmlinuz 6.12.68_1
+boot/limen/store/4d10182beab418f53618d6bd8a179164 <<< damaged
+boot/limen/store/4dda06d531b134faa5e633931bea5494 <<< damaged
+boot/limen/store/26be0615b63892d9ccab7d48b2b3b442 <<< initramfs 6.18.67_1 old
+boot/limen/store/b529151dea08dd735de32ce71a9c8e50 <<< vmlinuz 6.18.67_1 rebuilt
+--- file boot/limen/records/1
+limen 1
+kernel 6.12.68_1
+vmlinuz 0d8b1be7ea409972bbcdefda354b50523e7158c31e3a380e0a3448c572646ecf4fe49dfd4e3f8c971a630bce0ca74ebdc12b91d5a90865cd22f23c06950e6108
+initramfs 4d10182beab418f53618d6bd8a179164408e38184b59aad8ad0dc0750dd3467000106021c929fd337dc9df5a99778e94ac40210204265c16d10085ed1d269baa
+--- file boot/limen/records/2
+limen 1
+kernel 6.18.67_1
+vmlinuz 4dda06d531b134faa5e633931bea54942e3af1419530e0722aba477ec3cf05e0a8e54ec979eafc0919e6be6bb0170e402d7a791b5061523c1d1f2d88f9a98cd3
+initramfs 26be0615b63892d9ccab7d48b2b3b442182d8b98f30c14f2ebdcf0a094954572fc6ee2e53545354c1df455f013c4c541a22bffb425cded685f9b94d9a4971e21
+--- file boot/limen/records/3
+limen 1
+kernel 6.18.67_1
+vmlinuz 4dda06d531b134faa5e633931bea54942e3af1419530e0722aba477ec3cf05e0a8e54ec979eafc0919e6be6bb0170e402d7a791b5061523c1d1f2d88f9a98cd3
+initramfs 26be0615b63892d9ccab7d48b2b3b442182d8b98f30c14f2ebdcf0a094954572fc6ee2e53545354c1df455f013c4c541a22bffb425cded685f9b94d9a4971e21
+--- file boot/limen/records/4
+limen 1
+kernel 6.18.67_1
+vmlinuz b529151dea08dd735de32ce71a9c8e50e678b46c2f201f8b868b1b16a16417264b2de5e6daf3593855af6ff8509d8eaf91c0d0c22f439266ddc686f05156b5be
+initramfs c4d8cd0e00463475c347484431ed5fb21076782a34633ebc436fcba7ae0d3adefb16c5577d51098782c5b84f58377c41e0d69efe357c80817771abc523358b09
+--- command
+verify
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+--- error
+--- stdout
+limen: /boot/limen/store/4d10182beab418f53618d6bd8a179164 is damaged (initramfs of snapshot 1, kernel 6.12.68_1), /boot/initramfs-6.12.68_1.img can restore it
+limen: /boot/limen/store/4dda06d531b134faa5e633931bea5494 is damaged (vmlinuz of snapshots 2 and 3, kernel 6.18.67_1), no file on the ESP can restore it
+limen: /boot/limen/store/c4d8cd0e00463475c347484431ed5fb2 is missing (initramfs of snapshot 4, kernel 6.18.67_1), /boot/initramfs-6.18.67_1.img can restore it
+limen: /boot/initramfs-6.18.66_1.img is empty, regenerate it
+limen: /boot/EFI/limine/BOOTX64.EFI differs from /usr/share/limine/BOOTX64.EFI, the next sync replaces it
+limen: checked 6 store files (0 MiB), 3 kernels and 1 EFI binary: 5 problems, re-run with --repair

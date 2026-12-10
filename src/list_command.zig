@@ -26,14 +26,6 @@ fn readBootedKernel(ctx: *const Context) ?[]const u8 {
     return if (trimmed.len == 0) null else trimmed;
 }
 
-fn printListReadFailure(ctx: *const Context, err: anyerror, failure: state.ReadFailure) void {
-    if (err == error.OutOfMemory) {
-        ctx.err.writeAll("limen: " ++ report.read_out_of_memory ++ "\n") catch {};
-        return;
-    }
-    ctx.err.print("limen: could not read {s}: {s}\n", .{ failure.path, reason(failure.err) }) catch {};
-}
-
 // The snapshot data can need more access than the kernels do, so without root a permission error there must not hide the kernels.
 fn listCanSkipSnapshots(err: anyerror, privileged: bool) bool {
     return !privileged and (err == error.AccessDenied or err == error.PermissionDenied);
@@ -43,7 +35,7 @@ pub fn list(ctx: *const Context) Exit {
     const io = ctx.io;
     var read_failure: state.ReadFailure = undefined;
     const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config, &read_failure) catch |err| {
-        printListReadFailure(ctx, err, read_failure);
+        report.printReadFailure(ctx, err, read_failure);
         return .failure;
     } orelse {
         report.printMissingEsp(ctx);
@@ -53,7 +45,7 @@ pub fn list(ctx: *const Context) Exit {
     defer if (target.conf) |conf| conf.dir.close(io);
 
     const layout_input = state.readLayoutInput(io, ctx.arena, target, &read_failure) catch |err| {
-        printListReadFailure(ctx, err, read_failure);
+        report.printReadFailure(ctx, err, read_failure);
         return .failure;
     };
     const discovery = layout.discover(ctx.arena, layout_input) catch {
@@ -68,11 +60,11 @@ pub fn list(ctx: *const Context) Exit {
         .{ listed, null }
     else |err| skip: {
         if (!listCanSkipSnapshots(err, ctx.privileged)) {
-            printListReadFailure(ctx, err, read_failure);
+            report.printReadFailure(ctx, err, read_failure);
             return .failure;
         }
         const line = std.fmt.allocPrint(ctx.arena, "could not read {s}: {s}, re-run as root to see the snapshot entries", .{ read_failure.path, reason(read_failure.err) }) catch {
-            printListReadFailure(ctx, error.OutOfMemory, read_failure);
+            report.printReadFailure(ctx, error.OutOfMemory, read_failure);
             return .failure;
         };
         const store_listing = store.listStore(ctx.io, ctx.arena, target.esp) catch null;

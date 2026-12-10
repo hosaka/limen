@@ -1104,8 +1104,11 @@ relative to the top level of the btrfs file system that holds `snapshots_dir`.
 3. The snapshots subvolume lies outside P. With the nested layout, `/.snapshots` is inside the root subvolume, and
    the swap would move every snapshot into `<P>.broken` with the old root:
    `rollback needs the snapshots in a subvolume of their own, outside /@ (appendix 17.6)`.
-4. In a normal boot, `/` is P: `the running root is /@root, but ${CMDLINE} boots /@`. The replaced-root state below
-   ends the run before this check, with its own message.
+4. In a normal boot, `/` is P: `the running root is /@root, but ${CMDLINE} boots /@`. The last `rootflags` of
+   `/proc/cmdline` names P too, because only then does limen recognize the time until the reboot (the replaced-root
+   state below). A boot from an entry edited in Limine's menu, or one that names the root by `subvolid=` only, fails:
+   `this boot was not started with rootflags=subvol=/@, roll back from an unedited entry or a snapshot entry`. The
+   replaced-root state ends the run before this check, with its own message.
 5. On the top level, P is a subvolume, N's snapshot subvolume exists, and `<P>.broken` does not:
    `/@.broken exists from an earlier rollback, run 'limen rollback --finish' to delete it`.
 
@@ -1184,6 +1187,8 @@ root: the checks look at the top level of the btrfs file system, which only root
 
 **`rollback --finish`** ends a rollback once the rolled-back system works. It needs root, the lock, a normal boot that
 is not in the replaced-root state, and active snapshot support, and it finds P and the top level as `rollback` does.
+`/` must be P, with the first message of `rollback`'s check 4, so that a boot of `<P>.broken` by hand, to recover a
+file from the old root, never deletes the root it runs from.
 It plans:
 
 - deleting `<P>.broken` if it exists. A `<P>.broken` that is not a subvolume fails the run. So does one that holds
@@ -1722,7 +1727,7 @@ the btrfs calls in `src/btrfs.zig`, the restore planning of `restore-kernels` wi
 publishing, the README section. M5 builds on M4: `verify --repair` is among the commands that refuse in the
 replaced-root state. The btrfs calls need root and a btrfs file system, so the VM tests cover them. The
 pure parts (the names, the checks, the files `--finish` deletes, the replaced-root detection from mountinfo and
-`/proc/cmdline`) get unit tests, and golden cases cover `--finish`'s plan.
+`/proc/cmdline`) get unit tests and fuzz tests (M2.5), and golden cases cover `--finish`'s plan.
 
 Before any code, a rollback by hand in the test VM, from a normal boot and from a snapshot boot of N, confirmed what
 section 8.11 relies on: btrfs exchanges two subvolumes in one `renameat2`, and the `/` line of `/proc/self/mountinfo`

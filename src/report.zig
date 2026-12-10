@@ -438,6 +438,18 @@ fn printDefaultKernel(ctx: *const Context, plan: plan_mod.Plan) void {
     ctx.out.writeAll("\n") catch {};
 }
 
+test "a btrfs root whose subvolume path cannot go into rootflags gets the placeholder" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{ "/@root,x", "/@my\\040root" }) |subvol| {
+        const text = try std.fmt.allocPrint(arena, "28 1 0:26 {s} / rw,noatime - btrfs /dev/vda3 rw\n", .{subvol});
+        try testing.expectEqualStrings(root_subvolume_placeholder, (try liveBtrfsRoot(arena, .{ .mountinfo = text, .cmdline = "" })).?);
+    }
+    const plain = "28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw\n";
+    try testing.expectEqualStrings("/@", (try liveBtrfsRoot(arena, .{ .mountinfo = plain, .cmdline = "" })).?);
+}
+
 test "printDrops names a record without an entry as a leftover" {
     var buffer: [256]u8 = undefined;
     var w: Io.Writer = .fixed(&buffer);

@@ -220,7 +220,8 @@ test "a file that matches the record is not copied" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     var input = testInput();
-    input.esp_files = &esp_67_and_60;
+    const esp_files = esp_67 ++ [_]layout.EspFile{.{ .name = "vmlinuz-6.18.60_1", .size = 15 }};
+    input.esp_files = &esp_files;
     input.existing.vmlinuz = digest_vmlinuz;
     const planned = (try planRestore(arena_state.allocator(), input)).ok;
     try testing.expectEqual(1, planned.matching.len);
@@ -262,7 +263,7 @@ test "the kernels block follows the snapshot's modules" {
     try testing.expectEqualStrings("6.18.67_1", planned.plan.skipped[0].version);
 }
 
-test "kernels the snapshot has modules for stay as older entries" {
+test "a newer kernel the snapshot has modules for becomes the default" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     var input = testInput();
@@ -313,7 +314,14 @@ test "refusals come in order" {
     input.record.?.kernel = "6.18.67_1";
     try testing.expectEqualStrings("6.18.67_1", (try planRestore(arena, input)).problem.no_modules);
     input.record.?.kernel = "6.18.60_1";
+    input.esp_files = &esp_67_and_60;
+    input.existing = .{ .vmlinuz = digest_other, .initramfs = digest_initramfs };
+    input.free = 0;
     try testing.expectEqualStrings(digest_vmlinuz[0..store.name_len], (try planRestore(arena, input)).problem.store_file_missing);
+    input.store_files = &store_60;
+    try testing.expectEqualStrings("vmlinuz-6.18.60_1", (try planRestore(arena, input)).problem.differs);
+    input.force = true;
+    try testing.expectEqual(15, (try planRestore(arena, input)).problem.no_space.needed);
 }
 
 test "copies that fill the free space exactly fit" {
@@ -447,8 +455,9 @@ fn fuzzRestore(_: void, smith: *testing.Smith) anyerror!void {
         else
             return error.TestUnexpectedResult;
         try testing.expectEqualSlices(u8, &digest, &copy.digest);
-        if (!input.force) {
-            if (present) |present_digest| try testing.expectEqualSlices(u8, &digest, &present_digest);
+        if (present) |present_digest| {
+            try testing.expect(input.force);
+            try testing.expect(!std.mem.eql(u8, &digest, &present_digest));
         }
     }
 

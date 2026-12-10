@@ -62,12 +62,22 @@ new_root_id=$(vm_ok "btrfs inspect-internal rootid /")
 [ "$new_root_id" != "$old_root_id" ] || fail "/ after the rollback is still subvolume $old_root_id, the old root"
 vm_ok "cat $marker"
 assert_eq before "$VM_STDOUT" "$marker after the rollback"
-synced=$(vm_ok "limen sync")
-[[ ${synced##*$'\n'} == *unchanged ]] || fail "limen sync after the rollback changed something:"$'\n'"$synced"
+vm_run "limen sync"
+assert_eq 0 "$VM_STATUS" "the status of limen sync after the rollback"
+[[ ${VM_STDOUT##*$'\n'} == *unchanged ]] || fail "limen sync after the rollback changed something:"$'\n'"$VM_STDOUT"
+# No package of the restored root owns the files of kernel O, so they stay on the ESP until they are deleted by hand.
+assert_contains $'\n'"$VM_STDERR"$'\n' $'\n'"limen: warning: skipped /boot/vmlinuz-$O: no modules for $O"$'\n' \
+  "the errors of limen sync after the rollback"
 list=$(vm_ok "limen list")
 assert_eq "booted   normal (kernel $V)" "${list%%$'\n'*}" "the first line of limen list after the rollback"
+vm_ok "rm /boot/vmlinuz-$O /boot/initramfs-$O.img"
+vm_run "limen sync"
+assert_eq 0 "$VM_STATUS" "the status of limen sync after deleting the files of kernel $O"
+assert_eq "" "$VM_STDERR" "the errors of limen sync after deleting the files of kernel $O"
 
 vm_ok "xbps-reconfigure -f linux6.18"
 vm_reboot || fail "the system did not boot with the regenerated initramfs, the console ends with:"$'\n'"$(console_tail)"
 vm_ok "uname -r"
 assert_eq "$V" "$VM_STDOUT" "the kernel booted with the regenerated initramfs"
+mounts=$(vm_ok "cat /proc/self/mountinfo")
+assert_eq /@ "$(mount_field "$mounts" / 4)" "the btrfs subvolume of / with the regenerated initramfs"

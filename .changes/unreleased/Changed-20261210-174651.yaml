@@ -1,0 +1,3 @@
+kind: Changed
+body: limen with no arguments prints the help instead of a usage error
+time: 2026-12-10T17:46:51.141670196+09:00

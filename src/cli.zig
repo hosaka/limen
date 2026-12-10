@@ -81,6 +81,7 @@ pub fn snapshotNumber(arg: []const u8) ?u32 {
 }
 
 pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocator.Error!Parsed {
+    if (args.len == 0) return .help;
     var options: Options = .{};
     var command: ?Command = null;
     var numbers: std.ArrayList(u32) = .empty;
@@ -212,12 +213,18 @@ test "help and version win where they appear" {
     try testing.expectEqual(Parsed.version, try parse(arena, &.{"-V"}));
 }
 
+test "no arguments at all give the help" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.expectEqual(Parsed.help, try parse(arena_state.allocator(), &.{}));
+}
+
 test "usage errors" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const cases = [_]struct { args: []const []const u8, message: []const u8 }{
-        .{ .args = &.{}, .message = "missing command" },
+        .{ .args = &.{"-n"}, .message = "missing command" },
         .{ .args = &.{"frobnicate"}, .message = "unknown command 'frobnicate'" },
         .{ .args = &.{ "sync", "--bogus" }, .message = "unknown option '--bogus'" },
         .{ .args = &.{ "sync", "-c" }, .message = "option '-c' needs a value" },

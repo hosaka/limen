@@ -1019,6 +1019,9 @@ and stderr are both terminals, stderr's terminal is at least 16 columns wide and
 read counts as too small), `NO_COLOR` is unset or empty and `TERM` is set and not `dumb`. In every other case the
 output is exactly `limen <version>` on stdout and nothing on stderr.
 
+`limen` with no arguments at all prints the help on stdout and exits 0, as `--help` does. Options without a command
+are a usage error.
+
 Exit codes: 0 success or nothing to do (`capture` of snapshots that all have an entry already); 1 error (the
 message says what was and wasn't changed); 2 usage or configuration error. `kernel-hook` and `snapper-plugin`
 map "does not apply" cases to 0 as described in section 9.

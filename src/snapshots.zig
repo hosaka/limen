@@ -13,6 +13,7 @@ const record = @import("record.zig");
 const snapper = @import("snapper.zig");
 const store = @import("store.zig");
 const time = @import("time.zig");
+const fuzz_support = @import("fuzz_support.zig");
 
 pub const Snapshot = struct {
     num: u32,
@@ -1209,4 +1210,79 @@ test "a subvolume that only starts with the snapshots prefix is not a snapshot" 
     try testing.expectEqual(@as(?u32, null), snapshotNumber("/@snapshots4/snapshot", "/@snapshots"));
     try testing.expectEqual(@as(?u32, 4), snapshotNumber("/@snapshots/4/snapshot", "/@snapshots"));
     try testing.expectEqual(@as(?u32, 4), snapshotNumber("/4/snapshot", "/"));
+}
+
+test "fuzz: a restoring plan keeps only records whose files are intact or restored and writes no interim entry for them" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzRestorePlan, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn drawSize(smith: *testing.Smith) u64 {
+    return smith.valueRangeAtMost(u64, 0, 1 << 32);
+}
+
+fn fuzzRestorePlan(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const letters = "abcde";
+    var snaps: std.ArrayList(Snapshot) = .empty;
+    var records: std.ArrayList(store.Stored) = .empty;
+    var num: u32 = 1;
+    while (num <= 6) : (num += 1) {
+        if (smith.value(bool)) try snaps.append(arena, snap(num, null));
+        if (smith.value(bool)) {
+            try records.append(arena, storedRecord(num, letters[smith.index(letters.len)], letters[smith.index(letters.len)]));
+        }
+    }
+    var files: std.ArrayList(store.StoreFile) = .empty;
+    var damaged: std.ArrayList([]const u8) = .empty;
+    var restorable: std.ArrayList(NewFile) = .empty;
+    for (letters) |letter| {
+        if (smith.value(bool)) try files.append(arena, file(letter, drawSize(smith)));
+        if (smith.value(bool)) try damaged.append(arena, storeName(letter));
+        if (smith.value(bool)) try restorable.append(arena, newFile(letter, drawSize(smith)));
+    }
+
+    var input = baseInput(snaps.items, records.items, files.items);
+    input.damaged = damaged.items;
+    input.restorable = restorable.items;
+    input.max_entries = smith.valueRangeAtMost(u32, 0, 7);
+    input.free = drawSize(smith);
+    input.reserve = drawSize(smith);
+
+    const planned = (try plan(arena, input)).ok;
+
+    for (planned.replace_store) |name| {
+        try testing.expect(isDamaged(input, name));
+        for (planned.delete_store) |deleted| try testing.expect(!std.mem.eql(u8, name, deleted));
+    }
+    if (planned.replace_store.len > 0) try testing.expect(planned.interim_entries != null);
+
+    for (planned.restores) |restored| {
+        const restored_name = nameOf(&restored.digest);
+        var named_by_kept = false;
+        for (planned.kept) |kept| {
+            if (std.mem.eql(u8, nameOf(&kept.record.vmlinuz), restored_name) or std.mem.eql(u8, nameOf(&kept.record.initramfs), restored_name)) named_by_kept = true;
+        }
+        try testing.expect(named_by_kept);
+        try testing.expect(findRestorable(input, restored_name) != null);
+        try testing.expectEqual(findRestorable(input, restored_name).?.size, restored.size);
+        if (planned.interim_entries) |interim| {
+            try testing.expect(std.mem.find(u8, interim, restored_name) == null);
+        }
+    }
+
+    for (planned.kept) |kept| {
+        for ([_]*const record.Digest{ &kept.record.vmlinuz, &kept.record.initramfs }) |digest| {
+            const name = nameOf(digest);
+            var restored = false;
+            for (planned.restores) |r| {
+                if (std.mem.eql(u8, nameOf(&r.digest), name)) restored = true;
+            }
+            try testing.expect(restored or (inStore(input, name) and !isDamaged(input, name)));
+        }
+    }
 }

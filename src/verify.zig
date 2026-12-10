@@ -7,6 +7,7 @@ const store = @import("store.zig");
 const layout = @import("layout.zig");
 const snapshots = @import("snapshots.zig");
 const list = @import("list.zig");
+const fuzz_support = @import("fuzz_support.zig");
 
 pub const StoreState = enum { intact, damaged, missing };
 
@@ -432,4 +433,88 @@ test "after a repair, store problems are left only when the records were not pla
     defer aw.deinit();
     try writeLeftProblems(&aw.writer, findings, test_paths, true);
     try testing.expectEqualStrings("limen: /boot/vmlinuz-6.18.66_1 is empty, reinstall its kernel\n", aw.written());
+}
+
+test "fuzz: the report has one line per problem and the repair's input follows the checks" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzReport, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzReport(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const letters = "abcd";
+    const kernels = [_][]const u8{ "6.18.67_1", "6.12.68_1", "6.6.1_1" };
+    var records: std.ArrayList(store.Stored) = .empty;
+    while (!smith.eos()) {
+        try records.append(arena, snapshotRecord(
+            smith.valueRangeAtMost(u32, 1, 8),
+            kernels[smith.index(kernels.len)],
+            letters[smith.index(letters.len)],
+            letters[smith.index(letters.len)],
+        ));
+        if (records.items.len == 12) break;
+    }
+
+    const files = try namedFiles(arena, records.items);
+    for (files, 0..) |file, i| {
+        for (files[0..i]) |other| try testing.expect(!std.mem.eql(u8, file.name, other.name));
+        for (file.nums, 0..) |num, n| {
+            if (n > 0) try testing.expect(file.nums[n - 1] < num);
+        }
+        for (file.kernels, 0..) |kernel, n| {
+            for (file.kernels[0..n]) |other| try testing.expect(!std.mem.eql(u8, kernel, other));
+        }
+    }
+
+    const checks = try arena.alloc(StoreCheck, files.len);
+    var problems: usize = 0;
+    var damaged: usize = 0;
+    var restorable: usize = 0;
+    for (files, checks) |file, *check| {
+        check.* = .{ .file = file, .state = smith.value(StoreState), .size = smith.valueRangeAtMost(u64, 0, 1 << 32) };
+        if (smith.value(bool)) check.source = .{ .name = "vmlinuz-6.18.67_1", .size = smith.valueRangeAtMost(u64, 0, 1 << 32) };
+        if (check.state == .intact) continue;
+        problems += 1;
+        if (check.state == .damaged) damaged += 1;
+        if (check.source != null) restorable += 1;
+    }
+    const empty = try arena.alloc(EmptyFile, smith.valueRangeAtMost(u8, 0, 3));
+    for (empty) |*file| file.* = .{ .name = "vmlinuz-6.18.66_1", .role = smith.value(layout.FileRole) };
+    const efi = try arena.alloc(EfiCheck, smith.valueRangeAtMost(u8, 0, 3));
+    var differing: usize = 0;
+    for (efi) |*check| {
+        check.* = .{ .name = "BOOTX64.EFI", .differs = smith.value(bool) };
+        if (check.differs) differing += 1;
+    }
+    const findings: Findings = .{ .store = checks, .empty = empty, .kernels = smith.valueRangeAtMost(u8, 0, 3), .efi = efi };
+
+    var aw: Io.Writer.Allocating = .init(arena);
+    try writeReport(&aw.writer, findings, test_paths, .{ .store = smith.value(bool), .efi = smith.value(bool) });
+    const text = aw.written();
+    try testing.expect(std.mem.endsWith(u8, text, "\n"));
+    var line_count: usize = 0;
+    var last: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, text[0 .. text.len - 1], '\n');
+    while (lines.next()) |line| {
+        try testing.expect(std.mem.startsWith(u8, line, "limen: "));
+        line_count += 1;
+        last = line;
+    }
+    try testing.expectEqual(problems + empty.len + differing + 1, line_count);
+    try testing.expect(std.mem.startsWith(u8, last, "limen: checked ") or std.mem.eql(u8, last, "limen: nothing to check"));
+
+    const repair = try repairInput(arena, findings);
+    try testing.expectEqual(damaged, repair.damaged.len);
+    var next_damaged: usize = 0;
+    for (checks) |check| {
+        if (check.state != .damaged) continue;
+        try testing.expectEqualStrings(check.file.name, repair.damaged[next_damaged]);
+        next_damaged += 1;
+    }
+    try testing.expectEqual(restorable, repair.restorable.len);
+    for (repair.restorable) |file| try testing.expect(file.source.len > 0);
 }

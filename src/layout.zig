@@ -3,6 +3,7 @@ const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const version = @import("version.zig");
 const versioned = @import("layout/versioned.zig");
+const fuzz_support = @import("fuzz_support.zig");
 
 pub const modules_dir = "usr/lib/modules";
 
@@ -166,4 +167,30 @@ test "kernel file names give their version and role" {
 
 test {
     _ = versioned;
+}
+
+test "fuzz: a recognized kernel file name is the name its version and role give back" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzKernelFileName, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzKernelFileName(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const prefixes = [_][]const u8{ "", "vmlinuz-", "initramfs-" };
+    const suffixes = [_][]const u8{ "", ".img", ".old" };
+    var random: [32]u8 = undefined;
+    const middle = if (smith.value(bool)) "6.18.67_1" else random[0..smith.slice(&random)];
+    const name = try std.mem.concat(arena, u8, &.{ prefixes[smith.index(prefixes.len)], middle, suffixes[smith.index(suffixes.len)] });
+
+    const parsed = kernelFileName(name) orelse return;
+    const names = try kernelFiles(arena, parsed.version);
+    const rebuilt = switch (parsed.role) {
+        .vmlinuz => names.vmlinuz,
+        .initramfs => names.initramfs,
+    };
+    try testing.expectEqualStrings(name, rebuilt);
 }

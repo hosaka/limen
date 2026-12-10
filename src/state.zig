@@ -204,10 +204,6 @@ pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, co
 
 const info_file = "info.xml";
 
-fn byNum(_: void, a: snapshots.Snapshot, b: snapshots.Snapshot) bool {
-    return a.num < b.num;
-}
-
 const NumberedName = struct { num: u32, name: []const u8 };
 
 fn byNumberedNum(_: void, a: NumberedName, b: NumberedName) bool {
@@ -236,7 +232,7 @@ pub fn readSnapshots(io: Io, arena: Allocator, target: Target, config: Config, w
         return noteFailure(failure, arena, &.{display}, err);
     const dir = maybe_dir orelse return &.{};
     defer dir.close(io);
-    // Directory order depends on the file system, so the names are sorted first to warn in snapshot order.
+    // Directory order depends on the file system, so the names are sorted to warn and return in snapshot order.
     var numbered: std.ArrayList(NumberedName) = .empty;
     var it = dir.iterate();
     while (it.next(io) catch |err| return noteFailure(failure, arena, &.{display}, err)) |entry| {
@@ -272,7 +268,6 @@ pub fn readSnapshots(io: Io, arena: Allocator, target: Target, config: Config, w
             .versions_with_modules = if (with_modules and info != null) try readVersionsInSnapshot(io, arena, dir, entry.name) else &.{},
         });
     }
-    std.mem.sort(snapshots.Snapshot, found.items, {}, byNum);
     return found.items;
 }
 

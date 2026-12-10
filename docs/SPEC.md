@@ -237,8 +237,8 @@ Never use <https://ziglang.org/documentation/master/>, and don't trust snippets 
 |---|---|---|
 | Entry point | `pub fn main(init: std.process.Init) !void` | `init.gpa`, `init.arena` (process lifetime), `init.io`, `init.environ_map`, `init.minimal.args` (`std.process.Args`, iterate with `.iterate()` or `Args.Iterator`). See `std/process.zig` and `std/start.zig`. |
 | Files and directories | `std.Io.Dir`, `std.Io.File` | `std.fs` now only holds `std.fs.path` and constants. Every operation takes the `io: std.Io` value, e.g. `dir.openFile(io, sub_path, .{})`, `Dir.cwd()`, `dir.iterate()`, `dir.readFileAlloc(...)`, `dir.statFile(...)`, `dir.deleteFile(...)`, `dir.rename(...)`, `dir.copyFile(...)`, `dir.updateFile(...)`. |
-| Atomic replace | `dir.createFileAtomic(io, sub_path, .{ .replace = true })` → `std.Io.File.Atomic`, then `.replace(io)` and always `.deinit(io)` | Writes a temporary file in the same directory and renames it over the target. Use for limine.conf, records, store files and `BOOTX64.EFI`. `replace` renames **without syncing**: call `af.file.sync(io)` before it. |
-| Directory sync | none | There is no `Dir.sync`. Sync a directory through its handle: `(std.Io.File{ .handle = dir.handle, .flags = .{ .nonblocking = false } }).sync(io)`. Needed after every rename on the ESP. |
+| Atomic replace | `dir.createFileAtomic(io, sub_path, .{ .replace = true })` → `std.Io.File.Atomic`, then `Dir.rename` of `std.fmt.hex(af.file_basename_hex)` to `af.dest_sub_path` in `af.dir`, `af.file_exists = false`, and always `.deinit(io)` | Writes a temporary file in the same directory, to be renamed over the target. Use for limine.conf, records, store files and `BOOTX64.EFI`. Sync `af.file` before the rename, so the data is on the device before a name points at it, and again after it: on FAT the rename leaves the moved file's start cluster and size in its inode until that inode is written, and a directory sync does not write it. `.replace(io)` would rename without syncing and close the file first, so limen renames with `Dir.rename` itself, and `.deinit(io)` closes the file. |
+| Directory sync | none | There is no `Dir.sync`. Sync a directory through its handle: `(std.Io.File{ .handle = dir.handle, .flags = .{ .nonblocking = false } }).sync(io)`. Needed after every rename on the ESP. It does not write the renamed file's inode, so it comes in addition to the file's sync after the rename, not instead of it. |
 | Reading and writing | `file.reader(io, &buffer)`, `file.writer(io, &buffer)` → `std.Io.Reader` / `std.Io.Writer` | The caller provides the buffer; flush writers before closing. |
 | Locking | `file.lock(io, .exclusive)`, `file.tryLock(io, .exclusive)` | `flock`-style; see `std.Io.File.Lock`. |
 | BLAKE2b-512 | `std.crypto.hash.blake2.Blake2b512` | Streaming `init`/`update`/`final`. Hex via `std.fmt.bytesToHex(digest, .lower)`. |
@@ -448,15 +448,19 @@ Indentation inside entries is 4 spaces. Line endings are LF.
 1. Build the complete new text. If it equals the current text byte for byte, write nothing. This matters for
    wear on the ESP and, later, for config enrollment.
 2. Copy the current file to `limine.conf.old` (overwrite; one generation is enough).
-3. Write the new text with `createFileAtomic` in the same directory and `replace` it over limine.conf.
-4. Sync the file and the directory.
+3. Write the new text to a temporary file in the same directory (`createFileAtomic`), sync it and rename it over
+   limine.conf.
+4. Sync the file again, then the directory. On FAT the rename leaves the file's start cluster and size in its inode
+   until that inode is written, and a directory sync does not write it, so without the second sync a power cut in
+   the next 30 seconds or so could leave limine.conf empty or pointing at the space the old file freed.
 
 If anything fails before step 3 completes, limine.conf is unchanged and limen says so.
 
 ### 6.4 EFI binary
 
 As the current hook does: for every `BOOT*.EFI` next to limine.conf, if `/usr/share/limine/<same name>`
-exists and differs, replace it atomically (temporary file in the same directory, then rename) and report it.
+exists and differs, replace it atomically (temporary file in the same directory, then rename, synced as in
+[section 6.3](#63-writing)) and report it.
 This runs on every `sync` (config `update_efi = yes`, the default). Without a fallback loader, a half-written
 `BOOTX64.EFI` would leave the machine unbootable, so the atomic replace is not optional.
 
@@ -604,7 +608,8 @@ For each N:
    size, nothing is written to the store. This is the common case (an hourly timeline snapshot with an
    unchanged kernel) and must stay cheap and quiet. Otherwise the executor copies the file to a temporary file
    in `store/` while hashing it again, syncs it, reads the copy back and hashes it, and renames it into place
-   only when all three digests match. A mismatch (including a source that changed between the two reads, e.g.
+   only when all three digests match, then syncs the file again and the store directory, as for limine.conf
+   ([section 6.3](#63-writing)). A mismatch (including a source that changed between the two reads, e.g.
    dracut still writing it) deletes the copy and fails. A file that several captures of one run need is copied
    once, and its bytes count for the first of them.
 4. Plan the rest of `sync` with `records/N` added (render, prune, gc; [section 8.5](#85-space-guard-and-pruning)).
@@ -811,13 +816,14 @@ and the store stay as they are, and nothing is deleted.
 Each copy is staged in `<esp>/limen/store/` and verified like a store copy
 ([section 8.4](#84-capture-and-eliminate)): it is written under a temporary name while it is hashed, synced, read
 back and hashed again, and renamed into the ESP root only when both digests equal the record's, after which the
-store directory and then the ESP root are synced. The store directory comes first: on FAT the rename writes both
-directory entries, and a temporary entry that outlived a power cut next to the published one would name the same
-clusters, which the next run frees when it deletes the leftover. A store file that no longer matches its digest
-fails the copy, and nothing appears under the final name. Staging in the store keeps a copy cut short by a power
-loss out of the ESP root: the store listing treats its temporary file as a leftover, which the next run that
-renders the snapshots block deletes ([invariant 10](#121-safety-invariants)). limine.conf is written after the
-copies, and only when its text changes.
+store directory, the file again and then the ESP root are synced. The store directory comes first: on FAT the
+rename writes both directory entries, and a temporary entry that outlived a power cut next to the published one
+would name the same clusters, which the next run frees when it deletes the leftover. The file is synced again
+because the rename leaves its start cluster and size in its inode, which a directory sync does not write
+([section 6.3](#63-writing)). A store file that no longer matches its digest fails the copy, and nothing appears
+under the final name. Staging in the store keeps a copy cut short by a power loss out of the ESP root: the store
+listing treats its temporary file as a leftover, which the next run that renders the snapshots block deletes
+([invariant 10](#121-safety-invariants)). limine.conf is written after the copies, and only when its text changes.
 
 On success it prints `restored <files> from snapshot N` and `<files> already match snapshot N`, as they apply,
 then the lines of `sync`. A run that has nothing to copy and finds the kernels block matching reports that and

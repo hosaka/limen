@@ -137,6 +137,10 @@ The scenarios are in `test/vm/void/scenarios/`:
   snapshot's kernel. In a boot of the snapshot's entry, the snapshot becomes the new `@` and `limen restore-kernels`
   puts its kernel back. The VM then boots that kernel on the new `@` with the snapshot's files, `limen sync` changes
   nothing, and after the initramfs is regenerated it boots again.
+- `power-cut`: the guest is reset through sysrq right after `limen sync` rewrote `limine.conf` and
+  `limine.conf.old`, with nothing synced in between, and after the boot both hold what limen wrote and a second
+  `sync` changes nothing. A second reset, right after `limen capture` by hand of a snapshot whose entry
+  `limen eliminate` took away, leaves the record, the store files and the entry whole.
 
 A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/void/lib.sh`, which provide the helpers
 (`vm_ok`, `vm_run`, `vm_copy_out`, `vm_reboot`, the `assert_*` functions and the Void-specific ones).

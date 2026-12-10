@@ -216,17 +216,38 @@ vm_copy_out() {
   scp -r "${VM_SSH_OPTIONS[@]}" -P "$port" "root@127.0.0.1:$1" "$2"
 }
 
-vm_reboot() {
-  local old new deadline=$((SECONDS + 180))
-  old=$(vm_ok "cat /proc/sys/kernel/random/boot_id") || return
-  vm_probe reboot >/dev/null 2>&1 || true
-  until new=$(vm_probe "cat /proc/sys/kernel/random/boot_id" 2>/dev/null) && [ "$new" != "$old" ]; do
+# vm_wait_boot <old boot id>
+vm_wait_boot() {
+  local new deadline=$((SECONDS + 180))
+  until new=$(vm_probe "cat /proc/sys/kernel/random/boot_id" 2>/dev/null) && [ "$new" != "$1" ]; do
     if [ "$SECONDS" -ge "$deadline" ]; then
       fail "the guest did not come back within 180 s of the reboot"
       return
     fi
     sleep 2
   done
+}
+
+vm_reboot() {
+  local old
+  old=$(vm_ok "cat /proc/sys/kernel/random/boot_id") || return
+  vm_probe reboot >/dev/null 2>&1 || true
+  vm_wait_boot "$old"
+}
+
+# vm_power_cut <command>: runs the command and, once it succeeded, resets the guest through sysrq in the same
+# shell, so that nothing writes the page cache back in between. The reset drops the connection, which ssh reports
+# as 255, so any other status means the command failed and the guest was not reset.
+vm_power_cut() {
+  local old status=0 errors
+  old=$(vm_ok "cat /proc/sys/kernel/random/boot_id") || return
+  vm_ssh root "{ $1; } || exit; echo b >/proc/sysrq-trigger" >"$RUN_DIR/ssh.out" 2>"$RUN_DIR/ssh.err" || status=$?
+  if [ "$status" -ne 255 ]; then
+    read_all errors "$RUN_DIR/ssh.err" || return
+    fail "'$1' exited with $status, the guest was not reset: ${errors%$'\n'}"
+    return
+  fi
+  vm_wait_boot "$old"
 }
 
 vm_stop() {

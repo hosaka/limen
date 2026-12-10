@@ -83,10 +83,13 @@ fn replaceConf(io: Io, arena: Allocator, conf: state.Conf, old_text: []const u8,
         esp.writeAtomic(io, conf.dir, backup_name, old_text) catch |err|
             return fail(failure, arena, &.{ conf.display, ".old" }, err);
     }
-    esp.writeAndRename(io, conf.dir, conf.name, new_text) catch |err|
-        return fail(failure, arena, &.{conf.display}, err);
-    failure.conf_replaced = true;
-    failure.interim = false;
+    var renamed = false;
+    const written = esp.writeAndRename(io, conf.dir, conf.name, new_text, &renamed);
+    if (renamed) {
+        failure.conf_replaced = true;
+        failure.interim = false;
+    }
+    written catch |err| return fail(failure, arena, &.{conf.display}, err);
     esp.syncDir(io, conf.dir) catch |err|
         return fail(failure, arena, &.{conf.display}, err);
 }

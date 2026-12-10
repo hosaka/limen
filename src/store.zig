@@ -82,18 +82,17 @@ pub fn copyVerifiedTo(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest
     defer dest_syncable.close(io);
     const staging_syncable: ?Dir = if (staging.handle == dest.handle) null else try staging.openDir(io, ".", .{ .iterate = true });
     defer if (staging_syncable) |dir| dir.close(io);
-    // Atomic.replace only renames within one directory. A failed rename leaves the flags set so deinit removes the
+    // Atomic.replace only renames within one directory. A failed rename leaves file_exists set so deinit removes the
     // temporary file.
-    if (af.file_open) {
-        af.file.close(io);
-        af.file_open = false;
-    }
     try Dir.rename(staging, &temp_name, dest, dest_name, io);
     af.file_exists = false;
     // On FAT a rename across directories writes both entries. The staging one is synced first: a staging entry that
     // outlives a power cut next to the published one names the same clusters, and the next run deletes it as a
     // leftover.
     if (staging_syncable) |dir| try esp.syncDir(io, dir);
+    // On FAT the rename leaves the moved file's start cluster and size in its inode until that inode is written, and
+    // a directory sync does not write it. So the file, still open, is synced again.
+    try af.file.sync(io);
     try esp.syncDir(io, dest_syncable);
     return written;
 }

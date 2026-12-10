@@ -81,17 +81,26 @@ pub fn syncDir(io: Io, dir: Dir) !void {
     try file.sync(io);
 }
 
-pub fn writeAndRename(io: Io, dir: Dir, name: []const u8, bytes: []const u8) !void {
+/// `renamed` is set once `name` holds the new bytes, so that a failure after it is not reported as an unchanged file.
+pub fn writeAndRename(io: Io, dir: Dir, name: []const u8, bytes: []const u8, renamed: *bool) !void {
     var af = try dir.createFileAtomic(io, name, .{ .replace = true });
     defer af.deinit(io);
     try af.file.writeStreamingAll(io, bytes);
     // File.Atomic.replace does not fsync: the data must be durable before the rename publishes it.
     try af.file.sync(io);
-    try af.replace(io);
+    // On FAT the rename leaves the moved file's start cluster and size in its inode until that inode is written, and
+    // a directory sync does not write it. So the file is synced again after the rename, through the handle that
+    // File.Atomic.replace would close.
+    const temp_name = std.fmt.hex(af.file_basename_hex);
+    try Dir.rename(af.dir, &temp_name, af.dir, af.dest_sub_path, io);
+    af.file_exists = false;
+    renamed.* = true;
+    try af.file.sync(io);
 }
 
 pub fn writeAtomic(io: Io, dir: Dir, name: []const u8, bytes: []const u8) !void {
-    try writeAndRename(io, dir, name, bytes);
+    var renamed = false;
+    try writeAndRename(io, dir, name, bytes, &renamed);
     // The rename itself is only durable once the directory entry is synced.
     try syncDir(io, dir);
 }
@@ -144,4 +153,20 @@ test "writeAtomic replaces the content and leaves no temporary file" {
     var count: usize = 0;
     while (try it.next(io)) |entry| : (count += 1) try testing.expectEqualStrings("x", entry.name);
     try testing.expectEqual(1, count);
+}
+
+test "writeAndRename reports the rename only once the name holds the new bytes" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.createDirPath(io, "x");
+    var renamed = false;
+    try testing.expectError(error.IsDir, writeAndRename(io, tmp.dir, "x", "a", &renamed));
+    try testing.expect(!renamed);
+    try writeAndRename(io, tmp.dir, "y", "a", &renamed);
+    try testing.expect(renamed);
+    var it = tmp.dir.iterate();
+    var count: usize = 0;
+    while (try it.next(io)) |_| count += 1;
+    try testing.expectEqual(2, count);
 }

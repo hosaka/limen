@@ -340,6 +340,7 @@ src/test_support.zig  helpers shared by the tests
 src/fuzz_support.zig  saved fuzz inputs and the text generator of the fuzz tests
 src/state.zig         reading everything the planner needs (I/O)
 src/plan.zig          the sync plan: limine.conf text and the actions on the ESP (pure)
+src/restore.zig       restore-kernels planning: copies from the store and the kernels block (pure)
 src/execute.zig       carrying out a plan (I/O)
 src/limine_conf.zig   marker blocks, macro lookup, block replacement (pure)
 src/init.zig          the lines that init adds to limine.conf (pure)

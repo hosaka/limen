@@ -11,6 +11,7 @@ pub const Input = struct { esp_files: []const EspFile, versions_with_modules: []
 pub const Sizes = struct { vmlinuz: u64, initramfs: u64 };
 pub const Kernel = struct { version: []const u8, vmlinuz: EspFile, initramfs: ?EspFile };
 pub const Discovery = struct { kernels: []const Kernel, skipped: []const Kernel };
+pub const KernelFiles = struct { vmlinuz: []const u8, initramfs: []const u8 };
 
 const Variant = enum { versioned };
 const active: Variant = .versioned;
@@ -36,13 +37,19 @@ pub fn modulesMarker(arena: Allocator, ver: []const u8) Allocator.Error![]const 
     };
 }
 
+pub fn kernelFiles(arena: Allocator, ver: []const u8) Allocator.Error!KernelFiles {
+    return switch (active) {
+        .versioned => try versioned.kernelFiles(arena, ver),
+    };
+}
+
 pub fn largestFiles(input: Input) Sizes {
     return switch (active) {
         .versioned => versioned.largestFiles(input),
     };
 }
 
-fn hasModules(versions_with_modules: []const []const u8, ver: []const u8) bool {
+pub fn hasModules(versions_with_modules: []const []const u8, ver: []const u8) bool {
     return switch (active) {
         .versioned => versioned.hasModules(versions_with_modules, ver),
     };

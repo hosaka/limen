@@ -14,6 +14,17 @@ fn findEspFile(files: []const layout.EspFile, name: []const u8) ?layout.EspFile 
 const initramfs_prefix = "initramfs-";
 const initramfs_suffix = ".img";
 
+fn initramfsName(arena: Allocator, ver: []const u8) Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(arena, initramfs_prefix ++ "{s}" ++ initramfs_suffix, .{ver});
+}
+
+pub fn kernelFiles(arena: Allocator, ver: []const u8) Allocator.Error!layout.KernelFiles {
+    return .{
+        .vmlinuz = try std.mem.concat(arena, u8, &.{ vmlinuz_prefix, ver }),
+        .initramfs = try initramfsName(arena, ver),
+    };
+}
+
 pub fn modulesMarker(arena: Allocator, ver: []const u8) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(arena, "{s}/{s}/modules.builtin", .{ layout.modules_dir, ver });
 }
@@ -44,7 +55,7 @@ pub fn discover(arena: Allocator, input: layout.Input) Allocator.Error!layout.Di
         if (!std.mem.startsWith(u8, file.name, vmlinuz_prefix)) continue;
         const ver = file.name[vmlinuz_prefix.len..];
         if (ver.len == 0) continue;
-        const initramfs_name = try std.fmt.allocPrint(arena, initramfs_prefix ++ "{s}" ++ initramfs_suffix, .{ver});
+        const initramfs_name = try initramfsName(arena, ver);
         const kernel: layout.Kernel = .{
             .version = ver,
             .vmlinuz = file,

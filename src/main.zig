@@ -186,4 +186,5 @@ test {
     _ = @import("snapshot_commands.zig");
     _ = @import("sync_cases_test.zig");
     _ = @import("fuzz_support.zig");
+    _ = @import("restore.zig");
 }

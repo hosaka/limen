@@ -32,6 +32,8 @@ pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf,
 
     // limine.conf may only name files that exist (invariant 12.1.3): what it will name lands first, what it
     // no longer names goes last.
+    // A replaced file must be gone before its restore is copied, which only the two-phase order does.
+    std.debug.assert(p.store_replaces.len == 0);
     try writeStore(io, arena, target, p, failure);
     try writeEfi(io, arena, conf, p, failure);
     if (p.new_conf) |new_conf| try replaceConf(io, arena, conf, p.current_conf, new_conf, true, failure);
@@ -50,6 +52,10 @@ fn executeFreeingFirst(io: Io, arena: Allocator, target: state.Target, conf: sta
         failure.interim = true;
     }
     try deleteUnreferenced(io, arena, target, p, failure);
+    // A FAT file sync writes the allocation table but not the directory entry of a deleted file. Without this
+    // sync a power cut could leave a deleted name pointing at clusters a copy now uses, and the next run would
+    // free them twice.
+    try syncDeletions(io, arena, target, failure);
     failure.deleting = false;
 
     try writeStore(io, arena, target, p, failure);
@@ -99,7 +105,20 @@ fn deleteUnreferenced(io: Io, arena: Allocator, target: state.Target, p: plan.Pl
     failure.deleting = true;
     for (p.record_deletes) |num| try deleteFromEsp(io, arena, target, try recordPath(arena, num, failure), failure);
     for (p.store_deletes) |name| try deleteFromEsp(io, arena, target, try storePath(arena, name, failure), failure);
+    for (p.store_replaces) |name| try deleteFromEsp(io, arena, target, try storePath(arena, name, failure), failure);
     for (p.temporary_deletes) |path| try deleteFromEsp(io, arena, target, path, failure);
+}
+
+fn syncDeletions(io: Io, arena: Allocator, target: state.Target, failure: *Failure) error{Failed}!void {
+    for ([_][]const u8{ store.store_dir, store.records_dir }) |path| {
+        // A directory fsync needs a real handle, which on this platform means opening it with iterate.
+        var dir = target.esp.openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return failAt(failure, arena, target, path, err),
+        };
+        defer dir.close(io);
+        esp.syncDir(io, dir) catch |err| return failAt(failure, arena, target, path, err);
+    }
 }
 
 fn recordPath(arena: Allocator, num: u32, failure: *Failure) error{Failed}![]const u8 {
@@ -424,6 +443,70 @@ test "an interim text equal to limine.conf leaves the backup to the final write"
     try testing.expectEqualStrings("new\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
     try testing.expectEqualStrings("old\n", try readOrMissing(arena, tmp.dir, "limine.conf.old"));
     try testing.expect(!try exists(tmp.dir, store.store_dir ++ "/" ++ &unreferenced_name));
+}
+
+fn restorePlan(copies: []const plan.StoreCopy, replaces: []const []const u8) plan.Plan {
+    var p = testPlan(&.{}, "new\n");
+    p.interim_conf = "interim\n";
+    p.store_replaces = replaces;
+    p.store_copies = copies;
+    return p;
+}
+
+test "a restore replaces a damaged store file in two phases" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "limine.conf", .data = "old\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "initramfs-6.18.67_1.img", .data = "initramfs\n" });
+    const digest = try store.hashFile(io, tmp.dir, "initramfs-6.18.67_1.img");
+    const name = digest[0..store.name_len];
+    try tmp.dir.createDirPath(io, store.store_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = try storePath(arena, name, undefined), .data = "damaged\n" });
+    const target = testTarget(&tmp);
+    const copies = [_]plan.StoreCopy{.{ .source = "initramfs-6.18.67_1.img", .digest = digest }};
+    const replaces = [_][]const u8{name};
+    var failure: Failure = undefined;
+    try execute(io, arena, target, target.conf.?, restorePlan(&copies, &replaces), &failure);
+
+    try testing.expectEqualStrings("initramfs\n", try readOrMissing(arena, tmp.dir, try storePath(arena, name, undefined)));
+    try testing.expectEqualStrings("new\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
+    try testing.expectEqualStrings("old\n", try readOrMissing(arena, tmp.dir, "limine.conf.old"));
+    var store_dir = try tmp.dir.openDir(io, store.store_dir, .{ .iterate = true });
+    defer store_dir.close(io);
+    var it = store_dir.iterate();
+    var count: usize = 0;
+    while (try it.next(io)) |_| count += 1;
+    try testing.expectEqual(1, count);
+}
+
+test "a failed restore leaves limine.conf without the repaired entries" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "limine.conf", .data = "old\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "initramfs-6.18.67_1.img", .data = "initramfs\n" });
+    const digest = try store.hashFile(io, tmp.dir, "initramfs-6.18.67_1.img");
+    try tmp.dir.deleteFile(io, "initramfs-6.18.67_1.img");
+    const name = digest[0..store.name_len];
+    const path = try storePath(arena, name, undefined);
+    try tmp.dir.createDirPath(io, store.store_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "damaged\n" });
+    const target = testTarget(&tmp);
+    const copies = [_]plan.StoreCopy{.{ .source = "initramfs-6.18.67_1.img", .digest = digest }};
+    const replaces = [_][]const u8{name};
+    var failure: Failure = undefined;
+    try testing.expectError(error.Failed, execute(io, arena, target, target.conf.?, restorePlan(&copies, &replaces), &failure));
+    try testing.expectEqual(error.FileNotFound, failure.err);
+    try testing.expect(failure.interim);
+    try testing.expectEqualStrings("interim\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
+    try testing.expect(!try exists(tmp.dir, path));
 }
 
 fn writeStoreFile(tmp: *testing.TmpDir, bytes: []const u8) !record.Digest {

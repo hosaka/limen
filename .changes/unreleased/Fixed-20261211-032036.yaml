@@ -1,0 +1,3 @@
+kind: Fixed
+body: A capture that removes older entries to make room now syncs the removals before it copies the new files, so a power cut in between can no longer leave a removed store file naming the clusters of a new one
+time: 2026-12-11T03:20:36.442946861+09:00

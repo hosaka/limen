@@ -46,6 +46,10 @@ rollback, a reboot, then check that `/` is read-write and `mount -a` succeeds. I
 section (and SPEC 17.5) says to drop `subvolid=` from the `/` line of `/etc/fstab` before the rollback. If it does
 not break, nothing changes and the finding is recorded.
 
+**Result.** It does not break. btrfs 6.18 ignores `subvol=` and `subvolid=` on a remount, the initramfs mounts `/`
+from `rootflags=`, and `mount -a` skips `/`, so a stale `subvolid=` in fstab breaks nothing on that boot path. A
+fresh mount with the stale pair does fail.
+
 ## 4. The rollback section's warning comes before the commands
 
 **Why.** The paragraph "`@.broken` must not exist yet, stop at the first failing command" sits after the command
@@ -55,6 +59,6 @@ block, so a person following along reads it only after `mv` has run.
 
 ## Left out
 
-Two parked items stay parked: a directory sync that fails right after a landed rename is reported as "nothing was
-changed", and the skipped warning during restore-kernels says "no modules for X", which reads wrong only under
+Two parked items stay parked: a sync of the file or a directory that fails right after a landed rename is reported
+as "nothing was changed", and the skipped warning during restore-kernels says "no modules for X", which reads wrong only under
 `--root`.

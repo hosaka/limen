@@ -1,3 +1,3 @@
 kind: Fixed
-body: On FAT, a power cut within about 30 seconds of limen writing limine.conf, BOOTX64.EFI, a record or a stored kernel could leave that file empty or pointing at freed space. limen now syncs each file again after renaming it into place.
+body: limen now syncs each file again after renaming it into place, because on FAT a power cut within about 30 seconds of limen writing limine.conf, BOOTX64.EFI, a record or a stored kernel could leave that file empty or pointing at freed space
 time: 2026-12-10T16:25:37.988998407+09:00

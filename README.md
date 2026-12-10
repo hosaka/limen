@@ -237,7 +237,7 @@ It needs:
 
 Boot the entry of snapshot N, check that the system works, and run these commands in that boot, one at a time.
 
-`/mnt/@.broken` must not exist yet, or the `mv` below moves `@` into it. Delete one left from an earlier rollback first, with `sudo btrfs subvolume delete /mnt/@.broken` after the `mount`. Stop at the first command that fails, and do not reboot. After the swap and until `restore-kernels` has run, the normal entry boots a kernel that the new `@` has no modules for, while the snapshot entries still boot. To undo the swap, delete the new copy if it was made, with `sudo btrfs subvolume delete /mnt/@`, then move the old root back with `sudo mv /mnt/@.broken /mnt/@`.
+`/mnt/@.broken` must not exist yet, or the `mv` below moves `@` into it. Delete one left from an earlier rollback first, with `sudo btrfs subvolume delete /mnt/@.broken` after the `mount` below. Stop at the first command that fails, and do not reboot. After the swap and until `restore-kernels` has run, the normal entry boots a kernel that the new `@` has no modules for, while the snapshot entries still boot. To undo the swap, delete the new copy if it was made, with `sudo btrfs subvolume delete /mnt/@`, then move the old root back with `sudo mv /mnt/@.broken /mnt/@`.
 
 `/dev/<device>` is the partition of the btrfs file system, which `findmnt -n -v -o SOURCE /.snapshots` shows, and `@` and `@snapshots` are the root and snapshots subvolumes:
 

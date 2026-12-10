@@ -172,7 +172,7 @@ fn writeRefusal(w: *Io.Writer, config: Config, target: state.Target, refused: pl
             try list_mod.formatSize(w, reserve_bytes);
         },
         .max_entries => try w.print("snapshot {d} is older than the newest {d}", .{ refused.num, config.max_entries }),
-        .snapshot_deleted, .no_modules, .store_file_missing => try w.print("snapshot {d} cannot be captured: {s}", .{ refused.num, dropReasonText(refused.reason) }),
+        .snapshot_deleted, .no_modules, .store_file_missing, .store_file_damaged => try w.print("snapshot {d} cannot be captured: {s}", .{ refused.num, dropReasonText(refused.reason) }),
     }
 }
 
@@ -288,6 +288,7 @@ pub fn dropReasonText(drop_reason: snapshots.DropReason) []const u8 {
         .snapshot_deleted => "snapshot deleted",
         .no_modules => "no modules for its kernel",
         .store_file_missing => "store file missing",
+        .store_file_damaged => "store file damaged",
         .max_entries => "more than max_entries",
         .reserve => "below the space reserve",
     };

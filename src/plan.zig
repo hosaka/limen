@@ -40,12 +40,16 @@ pub const Plan = struct {
     efi_updates: []const EfiBinary,
     current_conf: []const u8,
     new_conf: ?[]const u8,
-    /// limine.conf without the dropped and the new snapshot entries, written before the store copies when a capture
-    /// adds store files while others are deleted.
+    /// limine.conf without the dropped, the new and the restored snapshot entries, written before the store copies when
+    /// the run adds store files while others are deleted.
     interim_conf: ?[]const u8 = null,
     kernels: []const layout.Kernel,
     skipped: []const layout.Kernel,
+    /// The captures' copies followed by the restores.
     store_copies: []const StoreCopy = &.{},
+    restores: []const snapshots.NewFile = &.{},
+    /// Damaged store files deleted in the first phase, before their restores are copied.
+    store_replaces: []const []const u8 = &.{},
     record_writes: []const store.Stored = &.{},
     record_deletes: []const u32 = &.{},
     store_deletes: []const []const u8 = &.{},
@@ -100,7 +104,9 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
             if (planned.interim_entries) |interim| {
                 plan.interim_conf = try replaceBlocks(arena, input.conf_text, parsed, entries.written(), interim);
             }
-            plan.store_copies = try storeCopies(arena, snapshot_input.captures);
+            plan.store_copies = try storeCopies(arena, snapshot_input.captures, planned.restores);
+            plan.restores = planned.restores;
+            plan.store_replaces = planned.replace_store;
             plan.record_writes = try recordWrites(arena, snapshot_input);
             plan.record_deletes = try recordDeletes(arena, snapshot_input, planned.drops, planned.interim_entries != null);
             plan.store_deletes = planned.delete_store;
@@ -120,7 +126,7 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
     return .{ .ok = plan };
 }
 
-fn storeCopies(arena: Allocator, captures: []const snapshots.Capture) Allocator.Error![]const StoreCopy {
+fn storeCopies(arena: Allocator, captures: []const snapshots.Capture, restores: []const snapshots.NewFile) Allocator.Error![]const StoreCopy {
     var copies: std.ArrayList(StoreCopy) = .empty;
     for (captures) |c| {
         next_file: for (c.new_files) |new_file| {
@@ -130,6 +136,7 @@ fn storeCopies(arena: Allocator, captures: []const snapshots.Capture) Allocator.
             try copies.append(arena, .{ .source = new_file.source, .digest = new_file.digest });
         }
     }
+    for (restores) |restore| try copies.append(arena, .{ .source = restore.source, .digest = restore.digest });
     return copies.items;
 }
 
@@ -412,6 +419,30 @@ test "captures become record writes and store copies" {
     try testing.expectEqualSlices(u8, &digest_c, &plan.store_copies[0].digest);
     try testing.expectEqualStrings("initramfs-6.18.70_1.img", plan.store_copies[1].source);
     try testing.expect(plan.interim_conf == null);
+}
+
+test "restores become store copies and a replaced file" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ synced_kernels ++ snapshots_block;
+    const records = [_]store.Stored{.{ .num = 2, .record = .{ .kernel = "6.18.67_1", .vmlinuz = digest_a, .initramfs = digest_b } }};
+    const files = [_]store.StoreFile{ .{ .name = digest_a[0..32], .size = 3 }, .{ .name = digest_b[0..32], .size = 5 } };
+    const restorable = [_]snapshots.NewFile{.{ .digest = digest_b, .size = 5, .source = "initramfs-6.18.67_1.img" }};
+    var snapshot_input = snapshotInput(&.{snapshot(2)}, &records, &files);
+    snapshot_input.damaged = &.{digest_b[0..32]};
+    snapshot_input.restorable = &restorable;
+    var input = kernelsOnly(conf);
+    input.snapshots = .{ .active = snapshot_input };
+    const plan = (try planSync(arena_state.allocator(), input)).ok;
+    try testing.expectEqual(1, plan.store_copies.len);
+    try testing.expectEqualStrings("initramfs-6.18.67_1.img", plan.store_copies[0].source);
+    try testing.expectEqualSlices(u8, &digest_b, &plan.store_copies[0].digest);
+    try testing.expectEqual(1, plan.restores.len);
+    try testing.expectEqual(1, plan.store_replaces.len);
+    try testing.expectEqualStrings(digest_b[0..32], plan.store_replaces[0]);
+    try testing.expectEqual(0, plan.store_deletes.len);
+    try testing.expect(plan.interim_conf != null);
+    try testing.expectEqual(0, plan.record_deletes.len);
 }
 
 test "a capture that frees store files first plans limine.conf without the old and the new entries" {

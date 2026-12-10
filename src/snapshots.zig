@@ -100,9 +100,13 @@ pub const Input = struct {
     eliminated: []const u32 = &.{},
     /// Records whose snapshot has no modules for the record's kernel.
     missing_modules: []const u32 = &.{},
+    /// Store files whose content does not match their name.
+    damaged: []const []const u8 = &.{},
+    /// ESP-root files with the digest of a damaged or missing store file; `source` is the ESP-root name.
+    restorable: []const NewFile = &.{},
 };
 
-pub const DropReason = enum { snapshot_deleted, no_modules, store_file_missing, max_entries, reserve };
+pub const DropReason = enum { snapshot_deleted, no_modules, store_file_missing, store_file_damaged, max_entries, reserve };
 /// `had_entry` is false for a record that outlived its entry; only the caller that parsed limine.conf knows.
 pub const Drop = struct { num: u32, reason: DropReason, had_entry: bool = true };
 
@@ -112,10 +116,14 @@ pub const Planned = struct {
     delete_store: []const []const u8,
     new_bytes: u64,
     freed_bytes: u64,
+    /// The store files a kept record names that a copy from the ESP root restores, in record order.
+    restores: []const NewFile,
+    /// The damaged files among the restores, deleted in the first phase.
+    replace_store: []const []const u8,
     unrendered: []const u32,
     entries: []const u8,
-    /// The block without the dropped and the captured entries, set when captures add store files while others are
-    /// deleted: it is written before the copies so that the freed space is there first.
+    /// The block without the dropped, the captured and the restored entries, set when the run adds store files while
+    /// others are deleted: it is written before the copies so that the freed space is there first.
     interim_entries: ?[]const u8,
 };
 
@@ -169,6 +177,70 @@ fn isReferenced(kept: []const Candidate, name: []const u8) bool {
     return false;
 }
 
+fn isDamaged(input: Input, name: []const u8) bool {
+    for (input.damaged) |damaged| {
+        if (std.mem.eql(u8, damaged, name)) return true;
+    }
+    return false;
+}
+
+fn inStore(input: Input, name: []const u8) bool {
+    for (input.store) |f| {
+        if (std.mem.eql(u8, f.name, name)) return true;
+    }
+    return false;
+}
+
+fn findRestorable(input: Input, name: []const u8) ?NewFile {
+    for (input.restorable) |f| {
+        if (std.mem.eql(u8, nameOf(&f.digest), name)) return f;
+    }
+    return null;
+}
+
+const Usability = enum {
+    usable,
+    restore,
+    damaged,
+    missing,
+
+    fn unusable(self: Usability) bool {
+        return self == .damaged or self == .missing;
+    }
+};
+
+fn usability(input: Input, digest: *const record.Digest) Usability {
+    const name = nameOf(digest);
+    const damaged = isDamaged(input, name);
+    if (!damaged and inStore(input, name)) return .usable;
+    if (findRestorable(input, name) != null) return .restore;
+    return if (damaged) .damaged else .missing;
+}
+
+fn restoreFiles(arena: Allocator, kept: []const Candidate, input: Input) Allocator.Error![]const NewFile {
+    var restores: std.ArrayList(NewFile) = .empty;
+    for (kept) |*c| {
+        if (c.is_capture) continue;
+        for ([_]*const record.Digest{ &c.stored.record.vmlinuz, &c.stored.record.initramfs }) |digest| {
+            if (usability(input, digest) != .restore) continue;
+            for (restores.items) |other| {
+                if (std.mem.eql(u8, nameOf(&other.digest), nameOf(digest))) break;
+            } else {
+                try restores.append(arena, findRestorable(input, nameOf(digest)).?);
+            }
+        }
+    }
+    return restores.items;
+}
+
+fn replaceFiles(arena: Allocator, restores: []const NewFile, input: Input) Allocator.Error![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    for (restores) |*f| {
+        if (isDamaged(input, nameOf(&f.digest))) try names.append(arena, nameOf(&f.digest));
+    }
+    return names.items;
+}
+
 fn newBytes(arena: Allocator, kept: []const Candidate, input: Input) Allocator.Error!u64 {
     var seen: std.ArrayList([]const u8) = .empty;
     var total: u64 = 0;
@@ -184,7 +256,23 @@ fn newBytes(arena: Allocator, kept: []const Candidate, input: Input) Allocator.E
             }
         }
     }
+    for (try restoreFiles(arena, kept, input)) |*f| {
+        const name = nameOf(&f.digest);
+        for (seen.items) |other| {
+            if (std.mem.eql(u8, other, name)) break;
+        } else {
+            try seen.append(arena, name);
+            total += f.size;
+        }
+    }
     return total;
+}
+
+fn storeBytes(input: Input, name: []const u8) u64 {
+    for (input.store) |f| {
+        if (std.mem.eql(u8, f.name, name)) return f.size;
+    }
+    return 0;
 }
 
 fn unreferencedBytes(kept: []const Candidate, input: Input) u64 {
@@ -195,6 +283,12 @@ fn unreferencedBytes(kept: []const Candidate, input: Input) u64 {
     return total;
 }
 
+fn replacedBytes(arena: Allocator, kept: []const Candidate, input: Input) Allocator.Error!u64 {
+    var total: u64 = 0;
+    for (try replaceFiles(arena, try restoreFiles(arena, kept, input), input)) |name| total += storeBytes(input, name);
+    return total;
+}
+
 fn addsFiles(kept: []const Candidate, input: Input) bool {
     for (kept) |c| {
         if (c.is_capture and findCapture(input, c.stored.num).?.new_files.len > 0) return true;
@@ -202,10 +296,16 @@ fn addsFiles(kept: []const Candidate, input: Input) bool {
     return false;
 }
 
-fn withoutCaptures(arena: Allocator, kept: []const Candidate) Allocator.Error![]const store.Stored {
+/// The interim block must not name a file that does not exist yet.
+fn withoutNewFiles(arena: Allocator, kept: []const Candidate, restores: []const NewFile) Allocator.Error![]const store.Stored {
     var records: std.ArrayList(store.Stored) = .empty;
-    for (kept) |c| {
-        if (!c.is_capture) try records.append(arena, c.stored);
+    next_record: for (kept) |c| {
+        if (c.is_capture) continue;
+        for (restores) |*f| {
+            const name = nameOf(&f.digest);
+            if (std.mem.eql(u8, nameOf(&c.stored.record.vmlinuz), name) or std.mem.eql(u8, nameOf(&c.stored.record.initramfs), name)) continue :next_record;
+        }
+        try records.append(arena, c.stored);
     }
     return records.items;
 }
@@ -247,13 +347,21 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
     const present = kept;
     kept = .empty;
     for (present.items) |*c| {
-        const capture = if (c.is_capture) findCapture(input, c.stored.num) else null;
-        if (digestStored(input, capture, &c.stored.record.vmlinuz) and digestStored(input, capture, &c.stored.record.initramfs)) {
+        if (c.is_capture) {
+            const capture = findCapture(input, c.stored.num);
+            if (!digestStored(input, capture, &c.stored.record.vmlinuz) or !digestStored(input, capture, &c.stored.record.initramfs)) {
+                return .{ .capture_refused = .{ .num = c.stored.num, .reason = .store_file_missing, .missing = 0 } };
+            }
             try kept.append(arena, c.*);
-        } else if (c.is_capture) {
-            return .{ .capture_refused = .{ .num = c.stored.num, .reason = .store_file_missing, .missing = 0 } };
+            continue;
+        }
+        const kernel_file = usability(input, &c.stored.record.vmlinuz);
+        const module_file = usability(input, &c.stored.record.initramfs);
+        if (kernel_file.unusable() or module_file.unusable()) {
+            const reason: DropReason = if (kernel_file == .damaged or module_file == .damaged) .store_file_damaged else .store_file_missing;
+            try drops.append(arena, .{ .num = c.stored.num, .reason = reason });
         } else {
-            try drops.append(arena, .{ .num = c.stored.num, .reason = .store_file_missing });
+            try kept.append(arena, c.*);
         }
     }
 
@@ -264,7 +372,8 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
     }
 
     while (kept.items.len > 0) {
-        const available = @as(i128, input.free) + unreferencedBytes(kept.items, input) - try newBytes(arena, kept.items, input);
+        const freed = unreferencedBytes(kept.items, input) + try replacedBytes(arena, kept.items, input);
+        const available = @as(i128, input.free) + freed - try newBytes(arena, kept.items, input);
         if (available >= input.reserve) break;
         const oldest = kept.orderedRemove(0);
         if (oldest.is_capture) {
@@ -288,16 +397,22 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
         if (snapshot == null or snapshot.?.info == null) try unrendered.append(arena, stored.num);
     }
 
+    const restores = try restoreFiles(arena, kept.items, input);
+    const replace_store = try replaceFiles(arena, restores, input);
+    const adds_files = addsFiles(kept.items, input) or restores.len > 0;
+
     return .{ .ok = .{
         .kept = kept_records,
         .drops = drops.items,
         .delete_store = delete_store.items,
         .new_bytes = try newBytes(arena, kept.items, input),
         .freed_bytes = unreferencedBytes(kept.items, input),
+        .restores = restores,
+        .replace_store = replace_store,
         .unrendered = unrendered.items,
         .entries = try renderEntries(arena, input, kept_records),
-        .interim_entries = if (addsFiles(kept.items, input) and delete_store.items.len > 0)
-            try renderEntries(arena, input, try withoutCaptures(arena, kept.items))
+        .interim_entries = if (adds_files and (delete_store.items.len > 0 or replace_store.len > 0))
+            try renderEntries(arena, input, try withoutNewFiles(arena, kept.items, restores))
         else
             null,
     } };
@@ -703,6 +818,158 @@ test "one phase is enough when a capture adds no files or nothing is deleted" {
     var nothing_deleted = baseInput(&snaps, records[1..], files[2..]);
     nothing_deleted.captures = &adding;
     try testing.expect((try planOk(arena, nothing_deleted)).interim_entries == null);
+}
+
+test "a damaged store file that an ESP file can restore keeps its record" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{ snap(1, null), snap(2, null) };
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'c', 'd') };
+    const files = [_]store.StoreFile{ file('a', 5), file('b', 7), file('c', 1), file('d', 1) };
+    const restorable = [_]NewFile{newFile('b', 7)};
+    var in = baseInput(&snaps, &records, &files);
+    in.damaged = &.{storeName('b')};
+    in.restorable = &restorable;
+    const planned = try planOk(arena_state.allocator(), in);
+    try testing.expectEqual(0, planned.drops.len);
+    try testing.expectEqual(2, planned.kept.len);
+    try testing.expectEqual(1, planned.restores.len);
+    try testing.expectEqualStrings(storeName('b'), planned.restores[0].digest[0..32]);
+    try testing.expectEqual(1, planned.replace_store.len);
+    try testing.expectEqualStrings(storeName('b'), planned.replace_store[0]);
+    try testing.expectEqual(0, planned.delete_store.len);
+    const interim = planned.interim_entries.?;
+    try testing.expect(std.mem.find(u8, interim, "//2  ") != null);
+    try testing.expect(std.mem.find(u8, interim, "//1  ") == null);
+    try testing.expect(std.mem.find(u8, planned.entries, "//1  ") != null);
+}
+
+test "a damaged store file that no ESP file can restore drops its record as damaged" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{ snap(1, null), snap(2, null) };
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'a', 'c') };
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1), file('c', 1) };
+    var in = baseInput(&snaps, &records, &files);
+    in.damaged = &.{storeName('c')};
+    const planned = try planOk(arena_state.allocator(), in);
+    try expectDrops(&.{2}, .store_file_damaged, planned);
+    try testing.expectEqual(1, planned.delete_store.len);
+    try testing.expectEqualStrings(storeName('c'), planned.delete_store[0]);
+    try testing.expectEqual(0, planned.restores.len);
+    try testing.expectEqual(0, planned.replace_store.len);
+    try testing.expect(planned.interim_entries == null);
+}
+
+test "a missing store file that an ESP file can restore is copied in one phase" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{snap(1, null)};
+    const records = [_]store.Stored{storedRecord(1, 'a', 'b')};
+    const files = [_]store.StoreFile{file('a', 1)};
+    const restorable = [_]NewFile{newFile('b', 4)};
+    var in = baseInput(&snaps, &records, &files);
+    in.restorable = &restorable;
+    const planned = try planOk(arena_state.allocator(), in);
+    try testing.expectEqual(1, planned.kept.len);
+    try testing.expectEqual(1, planned.restores.len);
+    try testing.expectEqual(0, planned.replace_store.len);
+    try testing.expect(planned.interim_entries == null);
+    try testing.expectEqual(4, planned.new_bytes);
+}
+
+test "a record with a damaged file and a missing one drops as damaged" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{snap(1, null)};
+    const records = [_]store.Stored{storedRecord(1, 'a', 'b')};
+    const files = [_]store.StoreFile{file('a', 1)};
+    var in = baseInput(&snaps, &records, &files);
+    in.damaged = &.{storeName('a')};
+    const planned = try planOk(arena_state.allocator(), in);
+    try expectDrops(&.{1}, .store_file_damaged, planned);
+}
+
+test "a damaged file two records share is restored once" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{ snap(1, null), snap(2, null) };
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'c', 'b') };
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1), file('c', 1) };
+    const restorable = [_]NewFile{newFile('b', 1)};
+    var in = baseInput(&snaps, &records, &files);
+    in.damaged = &.{storeName('b')};
+    in.restorable = &restorable;
+    const planned = try planOk(arena_state.allocator(), in);
+    try testing.expectEqual(1, planned.restores.len);
+    try testing.expectEqual(1, planned.replace_store.len);
+    const interim = planned.interim_entries.?;
+    try testing.expect(std.mem.find(u8, interim, "//1  ") == null);
+    try testing.expect(std.mem.find(u8, interim, "//2  ") == null);
+}
+
+test "a damaged file shared with a dropped record is still restored for the kept one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{snap(2, null)};
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'c', 'b') };
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1), file('c', 1) };
+    const restorable = [_]NewFile{newFile('b', 1)};
+    var in = baseInput(&snaps, &records, &files);
+    in.damaged = &.{storeName('b')};
+    in.restorable = &restorable;
+    const planned = try planOk(arena_state.allocator(), in);
+    try expectDrops(&.{1}, .snapshot_deleted, planned);
+    try testing.expectEqual(1, planned.restores.len);
+    try testing.expectEqual(1, planned.delete_store.len);
+    try testing.expectEqualStrings(storeName('a'), planned.delete_store[0]);
+    try testing.expectEqual(1, planned.replace_store.len);
+    try testing.expectEqualStrings(storeName('b'), planned.replace_store[0]);
+}
+
+test "a record dropped for another reason is not restored" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{snap(2, null)};
+    const records = [_]store.Stored{storedRecord(1, 'a', 'b')};
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1) };
+    const restorable = [_]NewFile{newFile('b', 1)};
+    var in = baseInput(&snaps, &records, &files);
+    in.damaged = &.{storeName('b')};
+    in.restorable = &restorable;
+    const planned = try planOk(arena_state.allocator(), in);
+    try expectDrops(&.{1}, .snapshot_deleted, planned);
+    try testing.expectEqual(0, planned.restores.len);
+    try testing.expectEqual(2, planned.delete_store.len);
+    try testing.expectEqualStrings(storeName('a'), planned.delete_store[0]);
+    try testing.expectEqualStrings(storeName('b'), planned.delete_store[1]);
+}
+
+test "a restore counts as new bytes and the damaged file as freed in the reserve" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const snaps = [_]Snapshot{ snap(1, null), snap(2, null) };
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'c', 'd') };
+    const files = [_]store.StoreFile{ file('a', 5), file('b', 3), file('c', 1), file('d', 1) };
+    const restorable = [_]NewFile{newFile('b', 7)};
+    var in = baseInput(&snaps, &records, &files);
+    in.damaged = &.{storeName('b')};
+    in.restorable = &restorable;
+    in.free = 100;
+
+    in.reserve = 96;
+    const fits = try planOk(arena, in);
+    try testing.expectEqual(0, fits.drops.len);
+    try testing.expectEqual(1, fits.restores.len);
+
+    in.reserve = 97;
+    const short = try planOk(arena, in);
+    try expectDrops(&.{1}, .reserve, short);
+    try testing.expectEqual(0, short.restores.len);
+    try testing.expectEqual(2, short.delete_store.len);
+    try testing.expectEqualStrings(storeName('a'), short.delete_store[0]);
+    try testing.expectEqualStrings(storeName('b'), short.delete_store[1]);
 }
 
 test "invalid metadata keeps the record without an entry" {

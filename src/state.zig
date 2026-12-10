@@ -208,6 +208,12 @@ fn byNum(_: void, a: snapshots.Snapshot, b: snapshots.Snapshot) bool {
     return a.num < b.num;
 }
 
+const NumberedName = struct { num: u32, name: []const u8 };
+
+fn byNumberedNum(_: void, a: NumberedName, b: NumberedName) bool {
+    return a.num < b.num;
+}
+
 fn readVersionsInSnapshot(io: Io, arena: Allocator, snapshots_dir: Dir, num_name: []const u8) Allocator.Error![]const []const u8 {
     const path = try std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ num_name, snapshots.snapshot_leaf, layout.modules_dir });
     const modules = snapshots_dir.openDir(io, path, .{ .iterate = true }) catch return &.{};
@@ -230,11 +236,18 @@ pub fn readSnapshots(io: Io, arena: Allocator, target: Target, config: Config, w
         return noteFailure(failure, arena, &.{display}, err);
     const dir = maybe_dir orelse return &.{};
     defer dir.close(io);
-    var found: std.ArrayList(snapshots.Snapshot) = .empty;
+    // Directory order depends on the file system, so the names are sorted first to warn in snapshot order.
+    var numbered: std.ArrayList(NumberedName) = .empty;
     var it = dir.iterate();
     while (it.next(io) catch |err| return noteFailure(failure, arena, &.{display}, err)) |entry| {
         if (entry.kind != .directory) continue;
         const num = store.canonicalNumber(entry.name) orelse continue;
+        try numbered.append(arena, .{ .num = num, .name = try arena.dupe(u8, entry.name) });
+    }
+    std.mem.sort(NumberedName, numbered.items, {}, byNumberedNum);
+    var found: std.ArrayList(snapshots.Snapshot) = .empty;
+    for (numbered.items) |entry| {
+        const num = entry.num;
         const info_path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ entry.name, info_file });
         const info_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ display, info_path });
         // A directory or an oversized file is damaged metadata. Any other error, a permission error above all,

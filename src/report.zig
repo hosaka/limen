@@ -26,6 +26,10 @@ const reason = @import("reason.zig").reason;
 pub const read_out_of_memory = "could not read the system state: out of memory";
 pub const plan_out_of_memory = "planning failed: out of memory, nothing was changed";
 
+pub fn failOutOfMemory(ctx: *const Context, outcome: *Outcome) Exit {
+    return outcome.fail(ctx, plan_out_of_memory, .{});
+}
+
 pub fn describeProblem(ctx: *const Context, problem: limine_conf.Problem, conf_display: []const u8) []const u8 {
     var buffer: Io.Writer.Allocating = .init(ctx.arena);
     limine_conf.describe(&buffer.writer, problem, ctx.config.cmdline_macro, conf_display) catch return "out of memory";

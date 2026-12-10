@@ -387,7 +387,7 @@ fn hashIfPresent(io: Io, arena: Allocator, target: Target, name: []const u8, fai
     };
 }
 
-// A kernel name that is no plain file name would point the hashing below the ESP root. The planner refuses such a
+// A kernel name that is no plain file name would point the hashing outside the ESP root. The planner refuses such a
 // record, so its files are not opened.
 fn readExisting(io: Io, arena: Allocator, target: Target, stored: ?record.Record, failure: *ReadFailure) !restore.Existing {
     const kernel = (stored orelse return .{}).kernel;

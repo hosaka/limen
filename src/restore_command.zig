@@ -30,15 +30,15 @@ const RestoreJob = struct {
             return report.failRead(ctx, outcome, err, read_failure);
         input.force = self.force;
 
-        const result = restore.planRestore(ctx.arena, input) catch return outOfMemory(ctx, outcome);
+        const result = restore.planRestore(ctx.arena, input) catch return report.failOutOfMemory(ctx, outcome);
         const planned = switch (result) {
             .ok => |planned| planned,
             .problem => |problem| {
-                const why = describeProblem(ctx, target, conf, env, self.num, problem) catch return outOfMemory(ctx, outcome);
+                const why = describeProblem(ctx, target, conf, env, self.num, problem) catch return report.failOutOfMemory(ctx, outcome);
                 return outcome.fail(ctx, "{s}, nothing was changed", .{why});
             },
         };
-        const preface = restorePreface(ctx.arena, target, self.num, planned) catch return outOfMemory(ctx, outcome);
+        const preface = restorePreface(ctx.arena, target, self.num, planned) catch return report.failOutOfMemory(ctx, outcome);
 
         // limine.conf may only name files that exist (invariant 12.1.3), so the copies land before report.finish
         // writes it.
@@ -50,10 +50,6 @@ const RestoreJob = struct {
         return report.finish(ctx, target, conf, planned.sync_input, .{ .vmlinuz = 0, .initramfs = 0 }, planned.plan, preface, outcome);
     }
 };
-
-fn outOfMemory(ctx: *const Context, outcome: *Outcome) Exit {
-    return outcome.fail(ctx, report.plan_out_of_memory, .{});
-}
 
 /// The display paths of files in the ESP root, joined as "A and B".
 fn joinFiles(arena: Allocator, target: state.Target, names: []const []const u8) Allocator.Error![]const u8 {

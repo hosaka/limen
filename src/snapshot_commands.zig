@@ -79,7 +79,7 @@ const PluginJob = struct {
             },
             // snapper has deleted the snapshot by now, so its record goes even if some of the snapshot is left.
             .delete => ready.snapshots.snapshots = without(ctx.arena, ready.snapshots.snapshots, self.num) catch
-                return outOfMemory(ctx, outcome),
+                return report.failOutOfMemory(ctx, outcome),
             .modify => {},
         }
         return planAndFinish(ctx, .plugin, target, conf, &ready, null, outcome);
@@ -98,10 +98,6 @@ fn without(arena: Allocator, found: []const snapshots.Snapshot, num: u32) Alloca
         if (snapshot.num != num) try kept.append(arena, snapshot);
     }
     return kept.items;
-}
-
-fn outOfMemory(ctx: *const Context, outcome: *Outcome) Exit {
-    return outcome.fail(ctx, report.plan_out_of_memory, .{});
 }
 
 const Ready = struct {
@@ -200,12 +196,12 @@ fn hasEntry(input: snapshots.Input, num: u32) bool {
 /// Plans the sync that carries the change in `ready.snapshots`, then reports or executes it.
 fn planAndFinish(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Conf, ready: *Ready, change: ?Change, outcome: *Outcome) Exit {
     ready.input.snapshots = .{ .active = ready.snapshots };
-    const result = plan_mod.planSync(ctx.arena, ready.input) catch return outOfMemory(ctx, outcome);
+    const result = plan_mod.planSync(ctx.arena, ready.input) catch return report.failOutOfMemory(ctx, outcome);
     const plan = switch (result) {
         .ok => |plan| plan,
         .problem => |problem| return report.failProblem(ctx, target, conf, mode, ready.input, problem, outcome),
     };
-    const preface: report.Preface = if (change) |c| c.preface(ctx.arena, target, plan) catch return outOfMemory(ctx, outcome) else .{};
+    const preface: report.Preface = if (change) |c| c.preface(ctx.arena, target, plan) catch return report.failOutOfMemory(ctx, outcome) else .{};
     return report.finish(ctx, target, conf, ready.input, ready.largest, plan, preface, outcome);
 }
 
@@ -287,14 +283,14 @@ const CaptureJob = struct {
     const CapturePlan = union(enum) { planned: Planned, refused: []const u8, exit: Exit };
 
     fn planCapture(self: CaptureJob, ctx: *const Context, target: state.Target, conf: state.Conf, ready: *Ready, outcome: *Outcome) CapturePlan {
-        const numbers = uniqueSorted(ctx.arena, self.numbers) catch return .{ .exit = outOfMemory(ctx, outcome) };
+        const numbers = uniqueSorted(ctx.arena, self.numbers) catch return .{ .exit = report.failOutOfMemory(ctx, outcome) };
 
         var picked: std.ArrayList(Picked) = .empty;
         var already: std.ArrayList(u32) = .empty;
         for (numbers) |num| {
             switch (self.pick(ctx, ready.*, num, outcome)) {
-                .picked => |chosen| picked.append(ctx.arena, chosen) catch return .{ .exit = outOfMemory(ctx, outcome) },
-                .already => already.append(ctx.arena, num) catch return .{ .exit = outOfMemory(ctx, outcome) },
+                .picked => |chosen| picked.append(ctx.arena, chosen) catch return .{ .exit = report.failOutOfMemory(ctx, outcome) },
+                .already => already.append(ctx.arena, num) catch return .{ .exit = report.failOutOfMemory(ctx, outcome) },
                 .refused => |why| return .{ .refused = why },
                 .exit => |exit| return .{ .exit = exit },
             }
@@ -303,23 +299,23 @@ const CaptureJob = struct {
 
         const hashed = hashSources(ctx, target, ready.snapshots.store, picked.items, outcome) catch |err| switch (err) {
             error.Reported => return .{ .exit = .failure },
-            error.OutOfMemory => return .{ .exit = outOfMemory(ctx, outcome) },
+            error.OutOfMemory => return .{ .exit = report.failOutOfMemory(ctx, outcome) },
         };
         ready.snapshots.captures = hashed.captures;
         ready.input.snapshots = .{ .active = ready.snapshots };
-        const result = plan_mod.planSync(ctx.arena, ready.input) catch return .{ .exit = outOfMemory(ctx, outcome) };
+        const result = plan_mod.planSync(ctx.arena, ready.input) catch return .{ .exit = report.failOutOfMemory(ctx, outcome) };
         const plan = switch (result) {
             .ok => |plan| plan,
             .problem => |problem| switch (problem) {
                 .capture_refused => |refused| return .{
-                    .refused = report.describeRefusal(ctx, target, ready.input, refused) catch return .{ .exit = outOfMemory(ctx, outcome) },
+                    .refused = report.describeRefusal(ctx, target, ready.input, refused) catch return .{ .exit = report.failOutOfMemory(ctx, outcome) },
                 },
                 else => return .{ .exit = report.failProblem(ctx, target, conf, self.mode, ready.input, problem, outcome) },
             },
         };
         printAlready(ctx, already.items);
         const change: Change = .{ .captured = hashed.captured };
-        const preface = change.preface(ctx.arena, target, plan) catch return .{ .exit = outOfMemory(ctx, outcome) };
+        const preface = change.preface(ctx.arena, target, plan) catch return .{ .exit = report.failOutOfMemory(ctx, outcome) };
         return .{ .planned = .{ .plan = plan, .preface = preface } };
     }
 
@@ -452,7 +448,7 @@ const EliminateJob = struct {
             .ready => |ready| ready,
             .exit => |exit| return exit,
         };
-        const numbers = uniqueSorted(ctx.arena, self.numbers) catch return outOfMemory(ctx, outcome);
+        const numbers = uniqueSorted(ctx.arena, self.numbers) catch return report.failOutOfMemory(ctx, outcome);
         for (numbers) |num| {
             if (store.findRecord(ready.snapshots.records, num) == null) return outcome.fail(ctx, "snapshot {d} has no entry, nothing was changed", .{num});
         }

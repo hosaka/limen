@@ -69,7 +69,9 @@ These upstream features are deliberately left out. Some are listed in [Later](#1
 - Parsing and rewriting arbitrary limine.conf content: the upstream config tree parser, machine-id based
   entry targeting, entry sorting, multiple distributions sharing one limine.conf.
 - Installing or registering Limine: `limine-install`, `efibootmgr` boot entries, the fallback loader at
-  `\EFI\BOOT\BOOTX64.EFI`, NVRAM scanning, adding other EFI loaders to the menu.
+  `\EFI\BOOT\BOOTX64.EFI`. limen never writes EFI variables.
+- Adding other systems to the menu itself. `scan` reads the firmware's boot entries and prints Limine entries for the
+  user to paste ([section 6.5](#65-entries-for-other-systems)).
 - Unified kernel images (UKIs).
 - Restore methods other than `replace` (upstream's `rsync` and `opensuse`/`snapper rollback`). `rollback` implements
   `replace` ([section 8.11](#811-rolling-back)).
@@ -90,7 +92,7 @@ intentionally different.
 
 | Upstream | Size | What limen takes from it |
 |---|---|---|
-| [limine-entry-tool](https://gitlab.com/Zesko/limine-entry-tool) (commit `5e6be0c`, 2026-11-15) | ~3,600 lines Java, ~2,100 lines shell | Kernel entries, BLAKE2 verification hashes on paths, limine.conf backup before writes, copying the EFI binary from the limine package. |
+| [limine-entry-tool](https://gitlab.com/Zesko/limine-entry-tool) (commit `5e6be0c`, 2026-11-15) | ~3,600 lines Java, ~2,100 lines shell | Kernel entries, BLAKE2 verification hashes on paths, limine.conf backup before writes, copying the EFI binary from the limine package, the firmware entry scan (`limine-scan`). |
 | [limine-snapper-sync](https://gitlab.com/Zesko/limine-snapper-sync) (commit `f9fc658`, 2026-11-28) | ~6,060 lines Java, ~1,000 lines shell | Snapshot entries, kernel/initramfs store on the ESP with deduplication by hash, space limit, the snapper plugin actions, booting snapshots with an overlay, restoring kernels. |
 
 Files worth reading, relative to each repository root:
@@ -134,6 +136,10 @@ Files worth reading, relative to each repository root:
   enrollment flow, for later.
 - `src/main/java/org/limine/entry/tool/processes/LimineWriter.java` and `MacroReplacer.java`: the full-tree
   rewrite approach that limen avoids with marker blocks.
+- `src/main/java/org/limine/entry/tool/processes/EfiScanner.java` and `Main.java` (`scanEfiEntries`): `limine-scan`.
+  It matches `efibootmgr`'s text output with a regular expression, lets the user pick an entry and rename it, mounts
+  the entry's partition to check that it is FAT, and writes the entry into limine.conf. limen reads the EFI variables
+  itself, asks nothing and prints the entries instead ([section 6.5](#65-entries-for-other-systems)).
 
 The kernel hook whose logic limen takes over lives in the user's chezmoi repo at
 `~/.local/share/chezmoi/system/etc/kernel.d/post-install/executable_60-limine` (installed as
@@ -168,6 +174,14 @@ can be derived (UUIDs, subvolume names, paths) so the tool also works on other s
 - **ESP:** `/dev/nvme1n1p1`, FAT32, 4 GiB (resized from 1 GiB on 2026-12-07), mounted at `/boot`, holds the
   kernels and initramfs directly. NVRAM `Boot0001` "Void Linux" → `\EFI\limine\BOOTX64.EFI`. There is no
   fallback loader in `\EFI\BOOT\`, so a broken `BOOTX64.EFI` makes the machine unbootable without a USB stick.
+- **Firmware boot entries** (**verified** 2026-12-11, read from efivarfs, whose `Boot*` files are mode 0644):
+  `BootOrder` is 0001, 0000, 0002, 0003, 0004 and `BootCurrent` is 0001. Boot0000 "Windows Boot Manager" has a Hard
+  Drive node for GPT partition 1, GUID `d0727da1-f3df-460e-9088-1b7c5703aa49` (`/dev/nvme0n1p1`, Windows' own ESP on
+  the other disk, not mounted), then the file `\EFI\MICROSOFT\BOOT\BOOTMGFW.EFI`, then optional data. The hand-written
+  Windows entry in limine.conf (below) names the file `/EFI/Microsoft/Boot/bootmgfw.efi`. Boot0001 "Void Linux" is
+  Limine on partition `05c87760-04f2-416b-8425-ca9448338b20` (`/dev/nvme1n1p1`). Boot0002 to Boot0004 ("UEFI:CD/DVD
+  Drive", "UEFI:Removable Device", "UEFI:Network Device") are BBS nodes without a file. All five are active.
+  `/sys/class/block/<partition>/uevent` has a `PARTUUID=` line.
 - **Limine:** package `limine-12.11.3_1`. Config at `/boot/EFI/limine/limine.conf`, EFI binary copied there
   from `/usr/share/limine/BOOTX64.EFI`. Documentation is installed at `/usr/share/doc/limine/CONFIG.md`
   (config syntax, paths, hashes, macros) and `USAGE.md` (Secure Boot, `limine enroll-config`).
@@ -340,6 +354,8 @@ src/restore_command.zig   the restore-kernels command: locked run, reading, mess
 src/verify_command.zig    the verify command: the read-only report and the locked repair run
 src/rollback_command.zig  the rollback command: checks, the swap, the kernel restore, --finish
 src/btrfs.zig         the detached top-level mount and the btrfs ioctls of rollback (I/O)
+src/scan_command.zig  the scan command: reading EFI variables, finding mounted partitions, the case walk, messages
+src/scan.zig          firmware boot entry decoding and their rendering as Limine entries (pure)
 src/icon.zig          limen's icon as terminal art for --version: rendering, shimmer and gating
 src/test_support.zig  helpers shared by the tests
 src/fuzz_support.zig  saved fuzz inputs and the text generator of the fuzz tests
@@ -471,6 +487,117 @@ exists and differs, replace it atomically (temporary file in the same directory,
 [section 6.3](#63-writing)) and report it.
 This runs on every `sync` (config `update_efi = yes`, the default). Without a fallback loader, a half-written
 `BOOTX64.EFI` would leave the machine unbootable, so the atomic replace is not optional.
+
+### 6.5 Entries for other systems
+
+`limen scan` is for setting up dual boot. It reads the firmware's boot entries and prints a Limine entry for each one
+that starts another system, ready to paste into limine.conf outside limen's blocks. It writes nothing: not
+limine.conf, not the ESP, and never an EFI variable. What the user pastes is theirs, like every line outside the
+blocks ([section 6.2](#62-what-limen-reads-and-writes)), so `scan` does not look for entries that limine.conf already
+has, and nothing keeps pasted entries in step with the firmware. Upstream's `limine-scan` asks the user to pick an
+entry and rename it, then writes it into limine.conf. `scan` asks nothing and leaves the pasting to the user.
+
+**What it reads.** EFI variables in the global namespace (`8be4df61-93ca-11d2-aa0d-00e098032b8c`) through efivarfs at
+`/sys/firmware/efi/efivars/`, whose boot variables every user can read: `BootOrder`, `BootCurrent`, and the
+`Boot####` variable of each number in `BootOrder`, in that order. Limine's `efi_boot_entry` searches only the entries
+that `BootOrder` lists, so `scan` reads the same ones. A number in `BootOrder` without its variable is skipped.
+
+Each efivarfs file holds the variable's 4 attribute bytes, then an `EFI_LOAD_OPTION` (UEFI specification 2.10,
+section 3.1.3): a 32-bit attribute field, the length of the device path list, the description as a NUL-terminated
+UTF-16 string, the device path list, and optional data, which `scan` ignores. The decoder walks the nodes of the
+first device path. Two kinds matter: a Hard Drive node (type 4, subtype 1) gives the partition, with a GPT partition
+GUID when its signature type is 2, and the File Path nodes (type 4, subtype 4) give the file, joined into one path.
+GUIDs are stored with their first three fields little-endian. A variable that does not decode (a length that runs
+past the end, a description without its NUL, a node shorter than its 4-byte header) is skipped with a warning that
+names it. One broken variable should not hide the others.
+
+**What it leaves out.** An entry is skipped when:
+
+- it is `BootCurrent`, the entry this boot came through, which on a normal boot is Limine itself.
+- it is not active (`LOAD_OPTION_ACTIVE` clear), or its category is not boot (an application entry).
+- it has no File Path node, such as the `UEFI:CD/DVD Drive` placeholders that boot through a BBS node.
+
+Entries with the same description are all printed, and `scan` does not warn about them: the firmware's boot entries
+are the user's to sort out. `efi_boot_entry` cannot tell such entries apart. Limine boots the first entry in
+`BootOrder` with that description, even one that `scan` skips, such as an inactive one, so every pasted
+`efi_boot_entry` entry with that description boots the same firmware entry, whatever its comment says. With
+`-v`, each skipped entry gets a line on stderr with the reason, e.g.
+`limen: skipped Boot0001 "Void Linux": this system booted through it`.
+
+**Two ways to start another system.** Limine has two protocols for it (CONFIG.md, "EFI Chainload protocol" and "EFI
+Boot Entry protocol"):
+
+- `protocol: efi` with `path: guid(<partition GUID>):/<path>` loads the file itself. The path gets no hash suffix: the
+  firmware checks a chainloaded image's signature instead (CONFIG.md, "Paths"), and the other system's updates
+  replace the file. Limine hands the loaded program its partition and path, so shim, GRUB and systemd-boot find the
+  files next to them (Limine 12.11.3, `common/protos/chainload.c`).
+- `protocol: efi_boot_entry` with `entry: <description>` sets the firmware's `BootNext` to that entry and restarts the
+  machine, so the firmware boots it as if it had been picked from its own menu. It costs one more firmware start.
+  Limine finds the entry by its description, ignoring ASCII case, and takes the first match in `BootOrder`
+  (`common/protos/efi_boot_entry.c`). The protocol exists since Limine 11.0.0. An older Limine shows an error when
+  such an entry is chosen, and the other entries still boot.
+
+By default, Windows gets `efi_boot_entry` and every other entry gets `efi`. Windows is the entry whose file path is
+`\EFI\Microsoft\Boot\bootmgfw.efi`, ignoring ASCII case. The reason is BitLocker. Loaded by Limine, Windows' boot
+manager starts after a program that the firmware measures into the TPM and Windows doesn't expect, so BitLocker can
+ask for its recovery key, and again after every Limine update. Through `BootNext`, the firmware starts the boot
+manager itself, as it does without Limine. For other systems the direct load saves a firmware restart.
+
+`--protocol efi` or `--protocol efi_boot_entry` writes every entry in that form, for example for another system that
+seals its disk key to the boot chain too. Only an entry whose file follows a Hard Drive node with a GPT partition
+GUID can be named in a `guid()` path. Any other entry gets `efi_boot_entry`, also under `--protocol efi`, which then
+warns. `--protocol` with another command is a usage error, `'--protocol' only applies to scan`, and so is a value other
+than these two.
+
+**The path's case.** On FAT, Limine matches a name case-insensitively only when it fits the 8.3 short form, and
+longer names must match their case on disk (CONFIG.md, "Paths"). The firmware's path is not always in that case:
+Windows registers `\EFI\MICROSOFT\BOOT\BOOTMGFW.EFI`, while the directory on disk is `Microsoft`. So for an `efi` entry,
+`scan` looks for the partition among the mounted file systems: the block device whose
+`/sys/class/block/<name>/uevent` has `PARTUUID=<partition GUID>`, then a `/proc/self/mountinfo` line with that
+device's major:minor and root `/`. When the partition is mounted, `scan` walks the path from the mount point, matching
+each name ignoring ASCII case, and prints the names as they are on disk. When it cannot check the path (the partition
+is not mounted, or a directory cannot be read), it prints the firmware's path, and warns when a name in it is too long
+for 8.3:
+
+```
+limen: the case of /EFI/MICROSOFT/BOOT/BOOTMGFW.EFI (Boot0000) was not checked, its partition is not mounted. Limine matches long names by case: mount the partition and scan again, or check the path by hand
+```
+
+When the partition is mounted and the file is not on it, `scan` prints the firmware's path and warns that the file is
+missing.
+
+**The output.** stdout holds only the entries, in `BootOrder` order with a blank line between them, indented with 4
+spaces like limen's blocks, so it can be pasted as it is:
+
+```
+$ limen scan
+/Windows Boot Manager
+    comment: firmware entry Boot0000
+    protocol: efi_boot_entry
+    entry: Windows Boot Manager
+
+/Fedora
+    comment: firmware entry Boot0003
+    protocol: efi
+    path: guid(4f68bce3-e8cd-4db1-96e7-fbcaf984b709):/EFI/fedora/shimx64.efi
+```
+
+The title is the description, and the comment names the firmware entry it was made from. Limine reads a
+line that starts with `/` as an entry, and further `/` and `+` signs right after it as nesting and an expanded
+directory, and a value ends at the line's end. A description with a leading `/` or `+`, or with characters that cannot
+stand in one UTF-8 line, needs cleaning: the title is always one line that Limine reads as a top-level entry, and
+`entry:` is the exact description or the entry is not written with `efi_boot_entry`. How to clean them is the
+builder's call.
+
+Messages go to stderr with the `limen:` prefix. With nothing to print, `scan` says
+`limen: no firmware boot entries to add, -v shows the skipped ones` and exits 0. Warnings leave the exit code at 0.
+Without `/sys/firmware/efi/efivars` (a BIOS boot, or efivarfs not mounted), or when `BootOrder` cannot be read, it
+fails with exit 1 and names the path. A missing `BootOrder` variable means no entries.
+
+`scan` needs no root, takes no lock, writes no log line, and needs neither limine.conf nor the ESP. It reads the config
+file like every command, but no key in it applies. It works in a snapshot boot, and `--dry-run` changes nothing,
+because `scan` never writes. `--root` is a usage error, `'--root' does not apply to scan`: the firmware belongs to the
+running machine, not to a system mounted somewhere.
 
 ## 7. Kernel entries
 
@@ -1275,6 +1402,9 @@ Commands:
                        <root>.broken and restore N's kernels (without N: the booted snapshot).
                        --finish, after the reboot, deletes the old root and the kernel files
                        that only it had modules for. --undo puts the old root back.
+  scan                 Print a Limine entry for each firmware boot entry of another system, to
+                       paste into limine.conf. --protocol efi|efi_boot_entry writes every entry
+                       in that form (default: efi_boot_entry for Windows, efi for the rest).
 
 Integration entry points (called by the files in dist/, not meant to be typed):
   kernel-hook [<argument>...]   arguments are accepted and ignored
@@ -1302,7 +1432,9 @@ Exit codes: 0 success or nothing to do (`capture` of snapshots that all have an 
 message says what was and wasn't changed); 2 usage or configuration error. `kernel-hook` and `snapper-plugin`
 map "does not apply" cases to 0 as described in section 9. `verify` also exits 1 when it finds a problem, and
 `verify --repair` when a problem is left that it cannot fix ([section 8.10](#810-verifying-the-store)). `rollback`
-without a number exits 2 when no snapshot with a known number is booted ([section 8.11](#811-rolling-back)).
+without a number exits 2 when no snapshot with a known number is booted ([section 8.11](#811-rolling-back)). `scan`
+exits 0 also when it has nothing to print, and 1 when it cannot read the EFI variables
+([section 6.5](#65-entries-for-other-systems)).
 
 Example `list` output on the target system after M2:
 
@@ -1416,7 +1548,7 @@ The executor must preserve these. Tests should assert them.
    `BOOT*.EFI` next to limine.conf, `<esp>/vmlinuz-*` and `<esp>/initramfs-*.img` (written by `restore-kernels`
    and `rollback`, deleted by `rollback --finish`), `/var/log/limen.log` and the lock file. On btrfs it only
    creates `<root>.broken` and exchanges it with the root subvolume (`rollback`, and `rollback --undo` exchanges them
-   back), and deletes `<root>.broken` (`rollback --finish`).
+   back), and deletes `<root>.broken` (`rollback --finish`). It never writes EFI variables.
 10. Leftover temporary files in `<esp>/limen/` from an interrupted run are deleted by the next mutating run
     (under the lock) that renders the snapshots block from the records. With `snapshots = off`, with inactive
     support or without the snapshots pair, limen leaves `<esp>/limen/` alone, leftovers included.
@@ -1450,7 +1582,7 @@ All mutating commands hold an exclusive lock on `/run/limen.lock` for their whol
 execute). The kernel hook and the snapper plugin can fire at the same time (an hourly snapshot during a kernel
 update), and while snapperd runs one plugin call at a time, a `snapper --no-dbus` client runs its plugins
 alongside snapperd and other clients ([appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)). Wait up
-to 60 seconds with `tryLock` polling, then fail. Read-only commands (`list`, `verify` without `--repair`,
+to 60 seconds with `tryLock` polling, then fail. Read-only commands (`list`, `verify` without `--repair`, `scan`,
 `--dry-run`) take no lock.
 
 Known gap: xbps has no pre-transaction hook, so a snapshot taken while dracut is still writing a new
@@ -1464,7 +1596,9 @@ enough to accept for now.
   and rewriting (quoted values, no `rootflags`, `rootflags` with `subvolid`, duplicate `rootflags`), mountinfo
   parsing (flat, nested, octal escapes, snapshot boot with overlay), info.xml extraction (entities, missing
   fields, `pre`/`post`), record round-trips and rejection of malformed records, config parsing, reserve and
-  pruning arithmetic.
+  pruning arithmetic, firmware boot entry decoding and rendering (the target machine's five `Boot####` variables
+  from section 3 as fixtures, full hardware device paths, several File Path nodes, MBR partitions, malformed
+  variables, odd descriptions).
 - **Golden tests** in `testdata/`: an input limine.conf plus a state description produce an expected
   limine.conf. Cases: a stale kernels block next to hand-written entries; one and several kernels; no
   snapshots; several snapshots; pruning by `max_entries`; pruning by reserve; missing markers; duplicate
@@ -1476,7 +1610,7 @@ enough to accept for now.
   state (`/proc/self/mountinfo` and `/proc/cmdline`) in directly.
 - **Fuzz tests** at the end of the pure modules (`test "fuzz: ..."`), on Zig's built-in fuzzer. Generated but
   realistic input goes to the readers of limine.conf, info.xml, mountinfo, os-release, the config file, records,
-  command lines, arguments and time zones. Each fuzz test checks rules that hold for every input. The chief one:
+  command lines, arguments, time zones and firmware boot entries. Each fuzz test checks rules that hold for every input. The chief one:
   nothing outside limen's blocks changes. `zig build test` replays the saved inputs, `just fuzz run [limit]` fuzzes
   locally, and CI never fuzzes. The setup is described in test/fuzz/README.md and
   docs/superpowers/specs/2026-12-10-fuzzing-design.md.
@@ -1590,6 +1724,32 @@ Acceptance, in the test VM:
 - a failure injected after the exchange puts `/@` back, deletes the copy and leaves limine.conf unchanged;
 - with the nested layout, `limen rollback N` refuses.
 
+**M6: scan.** `scan` and `--protocol` ([section 6.5](#65-entries-for-other-systems)): the `EFI_LOAD_OPTION` decoder,
+the choice of protocol and the rendering in `src/scan.zig`, with unit tests on the target machine's five variables
+(section 3) and a fuzz test, whose rules are that a variable either decodes or is skipped, and that every printed
+entry is one top-level Limine entry. The reading of efivarfs, sysfs and mountinfo and the case walk go in
+`src/scan_command.zig`. Nothing in `scan` is specific to a distribution.
+
+Acceptance, in the test VM, with a second disk that stands in for Windows: a GPT disk with one FAT partition that
+holds a copy of Limine as `/EFI/Microsoft/Boot/bootmgfw.efi`, next to a `limine.conf` whose only entry boots the VM's
+kernel from the first disk with an extra parameter that marks the boot. Limine reads the config next to its binary
+first (CONFIG.md, "Location of the config file"). The test adds a firmware entry "Windows Boot Manager" for it with
+`efibootmgr`, with the path in capitals as Windows writes it. Whether the disk is part of the image or made for each
+run is the builder's call.
+
+- `limen scan` prints that entry with `efi_boot_entry` and leaves out the entry the VM booted through. Pasted into
+  limine.conf as the default entry, it restarts through the firmware into the stand-in, and the VM comes up with the
+  marker on its command line;
+- with the stand-in's partition not mounted, `limen scan --protocol efi` prints the path in capitals and warns. With
+  it mounted, it prints `/EFI/Microsoft/Boot/bootmgfw.efi` as on disk, and that entry boots the stand-in directly;
+- a second firmware entry with the same description is printed too, with its own comment and the same `entry:` line,
+  an inactive one is not, and `limen scan -v` names each skipped entry with its reason. `efibootmgr --create` puts a
+  new entry first in `BootOrder`, where Limine's lookup by description would find it before the stand-in, so these
+  entries come after the boot checks above, or go behind the stand-in in `BootOrder`;
+- in a snapshot boot, `limen scan` prints the same entries.
+
+Then, on the target machine, `limen scan` prints the Windows entry, and Windows boots from it in Limine's menu.
+
 ## 15. Later
 
 Ideas that fit the design; none is part of the MVP.
@@ -1598,8 +1758,6 @@ Ideas that fit the design; none is part of the MVP.
   BLAKE2b hash into `BOOTX64.EFI` after every write. limen already computes the hash; the order matters
   (update the EFI binary first, then enroll), and with Secure Boot every path needs a hash, which live kernel
   entries don't have.
-- `limen scan`: list the firmware's boot entries (dual boot) as Limine entries to paste into limine.conf, as
-  upstream's `limine-scan` offers them.
 - Test VM images for other distributions and configuration variants (section 13 starts with Void).
 - mkinitcpio as a second initramfs generator variant (the natural next one), and other kernel layouts
   (Debian, Arch) with their `dist/` hook directories. Each brings the config key or detection that chooses

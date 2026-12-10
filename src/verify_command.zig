@@ -148,7 +148,7 @@ pub fn readFindings(ctx: *const Context, target: state.Target, conf: ?state.Conf
 
 fn reportPaths(ctx: *const Context, target: state.Target) Allocator.Error!verify_mod.Paths {
     return .{
-        .esp = target.esp_display,
+        .esp = std.mem.trimEnd(u8, target.esp_display, "/"),
         .conf_dir = if (target.conf) |conf| std.fs.path.dirname(conf.display) orelse "" else "",
         .package = try std.fmt.allocPrint(ctx.arena, "{s}/{s}", .{ ctx.root_display, state.package_efi_dir }),
     };
@@ -307,4 +307,31 @@ test "a record whose kernel is no plain file name gets no source" {
     try testing.expect(findings.store[0].source == null);
     try testing.expectEqual(verify_mod.StoreState.missing, findings.store[1].state);
     try testing.expect(findings.store[1].source == null);
+}
+
+test "the report prints store paths like the repair does when the ESP is the root" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    const target: state.Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/", .conf = null };
+    const paths = try reportPaths(&ctx, target);
+    const repair_path = try state.espDisplayPath(arena, target, "limen/store/x");
+    const report_path = try std.fmt.allocPrint(arena, "{s}/limen/store/x", .{paths.esp});
+    try testing.expectEqualStrings("/limen/store/x", repair_path);
+    try testing.expectEqualStrings(repair_path, report_path);
 }

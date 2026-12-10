@@ -46,6 +46,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 --- stdout
 limen: kernel 6.18.67_1 is the default, no older kernels
 limen: /boot/EFI/limine/limine.conf unchanged
+limen: snapshot support is inactive (the root is not the running system), so the store was left as it is
 limen: /boot/limen/store/4d10182beab418f53618d6bd8a179164 is damaged (initramfs of snapshot 1, kernel 6.12.68_1), /boot/initramfs-6.12.68_1.img can restore it
 --- log
 verify: default 6.18.67_1, 0 older, 0 EFI updated, limine.conf unchanged, 1 problem left

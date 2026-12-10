@@ -1052,7 +1052,8 @@ limen: /boot/initramfs-6.18.66_1.img is empty, regenerate it
 limen: checked 4 store files (262 MiB), 2 kernels and 1 EFI binary: 3 problems, re-run with --repair
 ```
 
-The summary counts the distinct store files that records name. With no problems, it ends in `no problems`. Without
+The summary suggests `--repair` only for problems it can fix there. A store problem gets the suggestion in a normal boot
+with snapshot support active and a snapshots block in limine.conf, an EFI difference in any normal boot. The summary counts the distinct store files that records name. With no problems, it ends in `no problems`. Without
 root, a file it cannot read for lack of permission fails the run naming that file, as for any other read failure.
 
 **With `--repair`,** `verify` is a mutating command like `sync`. It needs root, takes the lock, reads everything again
@@ -1061,7 +1062,7 @@ above, which also does everything `sync` does: the EFI binary, the kernels block
 `restored <store file> from <esp file>` for each restored file, then the lines of `sync`, whose dropped entries give
 the reason `store file damaged`, then the problems it cannot fix. Those are an empty live file, and damaged or
 missing store files when `sync` does not render the snapshots block ([section 8.1](#81-when-snapshot-support-is-active)),
-because then the plan does not act on records. It exits 1 when such a problem is left, and 0 otherwise, also when it
+because then the plan does not act on records, and a line before the store problems says why. It exits 1 when such a problem is left, and 0 otherwise, also when it
 dropped entries, as `sync` does: every entry left in limine.conf then boots from intact files, and the dropped ones
 are on stdout and in the log line, which names what it restored and dropped ([section 9.3](#93-logging)). With
 `--dry-run` it hashes and prints what it would restore and drop and the new limine.conf, takes no lock, needs only read

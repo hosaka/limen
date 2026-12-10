@@ -116,7 +116,7 @@ fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Co
     switch (env.support) {
         .active => {},
         .off => return .{ .exit = outcome.refuse(ctx, mode, "snapshot support is not active (snapshots = off), nothing was changed", .{}) },
-        .inactive => |why| return .{ .exit = outcome.refuse(ctx, mode, "snapshot support is not active ({s}), nothing was changed", .{inactiveReason(ctx, why)}) },
+        .inactive => |why| return .{ .exit = outcome.refuse(ctx, mode, "snapshot support is not active ({s}), nothing was changed", .{report.inactiveReason(ctx, why)}) },
     }
 
     var read_failure: state.ReadFailure = undefined;
@@ -149,21 +149,6 @@ fn hasSnapshotsMarker(conf_text: []const u8) bool {
         if (limine_conf.isMarkerLine(line, limine_conf.snapshots_begin) or limine_conf.isMarkerLine(line, limine_conf.snapshots_end)) return true;
     }
     return false;
-}
-
-fn inactiveReason(ctx: *const Context, why: snapshots.Inactive) []const u8 {
-    const snapshots_dir = ctx.config.snapshots_dir;
-    return switch (why) {
-        .not_live_root => "the root is not the running system",
-        .no_snapshots_dir => std.fmt.allocPrint(ctx.arena, "{s} does not exist", .{snapshots_dir}) catch "out of memory",
-        .not_btrfs => std.fmt.allocPrint(ctx.arena, "{s} is not on btrfs", .{snapshots_dir}) catch "out of memory",
-        .other_filesystem => std.fmt.allocPrint(ctx.arena, "{s} is not on the same btrfs file system as /", .{snapshots_dir}) catch "out of memory",
-        .unusable_subvolume_path => std.fmt.allocPrint(
-            ctx.arena,
-            "the subvolume path of {s} has whitespace, a comma, a quote or a control character, which a boot entry cannot carry",
-            .{snapshots_dir},
-        ) catch "out of memory",
-    };
 }
 
 fn uniqueSorted(arena: Allocator, numbers: []const u32) Allocator.Error![]const u32 {

@@ -154,6 +154,17 @@ fn reportPaths(ctx: *const Context, target: state.Target) Allocator.Error!verify
     };
 }
 
+fn storeRepairable(ctx: *const Context, target: state.Target, env: snapshots.Environment) bool {
+    if (env.booted != .normal or env.support != .active) return false;
+    const conf = target.conf orelse return false;
+    var failure: state.ReadFailure = undefined;
+    const text = state.readConfText(ctx.io, ctx.arena, conf, &failure) catch return false;
+    return switch (limine_conf.parse(text, ctx.config.cmdline_macro)) {
+        .ok => |parsed| parsed.snapshots != null,
+        .problem => false,
+    };
+}
+
 pub fn verify(ctx: *const Context, repair: bool) Exit {
     if (repair) return commands.runLocked(ctx, .interactive, "verify", .refuse, RepairJob{});
     var read_failure: state.ReadFailure = undefined;
@@ -179,7 +190,8 @@ pub fn verify(ctx: *const Context, repair: bool) Exit {
         report.printReadFailure(ctx, error.OutOfMemory, read_failure);
         return .failure;
     };
-    verify_mod.writeReport(ctx.out, findings, paths, env.booted == .normal) catch return .failure;
+    const repairable: verify_mod.Repairable = .{ .store = storeRepairable(ctx, target, env), .efi = env.booted == .normal };
+    verify_mod.writeReport(ctx.out, findings, paths, repairable) catch return .failure;
     return if (verify_mod.problemCount(findings) > 0) .failure else .ok;
 }
 
@@ -202,6 +214,14 @@ fn restorePreface(arena: Allocator, target: state.Target, restores: []const snap
         .withheld = "the entries it was repairing",
         .failure_suffix = ", run limen verify --repair again",
         .log_suffix = if (left == 0) "" else try std.fmt.allocPrint(arena, ", {d} {s} left", .{ left, if (left == 1) "problem" else "problems" }),
+    };
+}
+
+fn storeLeftReason(ctx: *const Context, env: snapshots.Environment, conf: state.Conf) []const u8 {
+    return switch (env.support) {
+        .inactive => |why| std.fmt.allocPrint(ctx.arena, "snapshot support is inactive ({s})", .{report.inactiveReason(ctx, why)}) catch "snapshot support is inactive",
+        .off => "snapshots = off",
+        .active => std.fmt.allocPrint(ctx.arena, "{s} has no snapshots block", .{conf.display}) catch "limine.conf has no snapshots block",
     };
 }
 
@@ -239,6 +259,9 @@ const RepairJob = struct {
         const exit = report.finish(ctx, target, conf, input, snapshot_read.largest, plan, preface, outcome);
         if (exit == .failure or left == 0) return exit;
         const paths = reportPaths(ctx, target) catch return report.failOutOfMemory(ctx, outcome);
+        if (!records_planned and verify_mod.storeProblems(findings) > 0) {
+            ctx.out.print("limen: {s}, so the store was left as it is\n", .{storeLeftReason(ctx, env, conf)}) catch {};
+        }
         verify_mod.writeLeftProblems(ctx.out, findings, paths, records_planned) catch {};
         return .failure;
     }

@@ -24,6 +24,7 @@ pub const EmptyFile = struct { name: []const u8, role: layout.FileRole };
 pub const EfiCheck = struct { name: []const u8, differs: bool };
 pub const Findings = struct { store: []const StoreCheck, empty: []const EmptyFile, kernels: usize, efi: []const EfiCheck };
 pub const Paths = struct { esp: []const u8, conf_dir: []const u8, package: []const u8 };
+pub const Repairable = struct { store: bool, efi: bool };
 pub const Repair = struct { damaged: []const []const u8, restorable: []const snapshots.NewFile };
 
 const Building = struct {
@@ -87,7 +88,7 @@ fn isStoreProblem(check: StoreCheck) bool {
     return check.state != .intact;
 }
 
-fn storeProblems(findings: Findings) usize {
+pub fn storeProblems(findings: Findings) usize {
     var count: usize = 0;
     for (findings.store) |check| {
         if (isStoreProblem(check)) count += 1;
@@ -167,7 +168,7 @@ fn storeBytes(findings: Findings) u64 {
     return total;
 }
 
-fn writeSummary(w: *Io.Writer, findings: Findings, repair_possible: bool) Io.Writer.Error!void {
+fn writeSummary(w: *Io.Writer, findings: Findings, repairable: Repairable) Io.Writer.Error!void {
     const parts = [_]usize{ findings.store.len, findings.kernels, findings.efi.len };
     var present: usize = 0;
     for (parts) |count| {
@@ -195,15 +196,16 @@ fn writeSummary(w: *Io.Writer, findings: Findings, repair_possible: bool) Io.Wri
     const problems = problemCount(findings);
     if (problems == 0) return w.writeAll(": no problems\n");
     try w.print(": {d} {s}", .{ problems, plural(problems, "problem", "problems") });
-    if (repair_possible and storeProblems(findings) + efiProblems(findings) > 0) try w.writeAll(", re-run with --repair");
+    const fixable = (repairable.store and storeProblems(findings) > 0) or (repairable.efi and efiProblems(findings) > 0);
+    if (fixable) try w.writeAll(", re-run with --repair");
     try w.writeByte('\n');
 }
 
-pub fn writeReport(w: *Io.Writer, findings: Findings, paths: Paths, repair_possible: bool) Io.Writer.Error!void {
+pub fn writeReport(w: *Io.Writer, findings: Findings, paths: Paths, repairable: Repairable) Io.Writer.Error!void {
     try writeStoreLines(w, findings, paths);
     try writeEmptyLines(w, findings, paths);
     try writeEfiLines(w, findings, paths);
-    try writeSummary(w, findings, repair_possible);
+    try writeSummary(w, findings, repairable);
 }
 
 pub fn leftProblemCount(findings: Findings, records_planned: bool) usize {
@@ -239,13 +241,14 @@ fn named(role: layout.FileRole, nums: []const u32, kernels: []const []const u8) 
     return .{ .name = "0123456789abcdef0123456789abcdef", .digest = digestOf('a'), .role = role, .nums = nums, .kernels = kernels };
 }
 
-fn render(findings: Findings, repair_possible: bool) ![]const u8 {
+fn render(findings: Findings, repairable: Repairable) ![]const u8 {
     var aw: Io.Writer.Allocating = .init(testing.allocator);
     errdefer aw.deinit();
-    try writeReport(&aw.writer, findings, test_paths, repair_possible);
+    try writeReport(&aw.writer, findings, test_paths, repairable);
     return aw.toOwnedSlice();
 }
 
+const all_repairable: Repairable = .{ .store = true, .efi = true };
 const test_paths: Paths = .{ .esp = "/boot", .conf_dir = "/boot/EFI/limine", .package = "/usr/share/limine" };
 const store_name = "0123456789abcdef0123456789abcdef";
 
@@ -301,7 +304,7 @@ test "the report names each problem and what can restore it" {
         .kernels = 2,
         .efi = &.{.{ .name = "BOOTX64.EFI", .differs = true }},
     };
-    const out = try render(findings, true);
+    const out = try render(findings, all_repairable);
     defer testing.allocator.free(out);
     try testing.expectEqualStrings(
         "limen: /boot/limen/store/" ++ store_name ++ " is damaged (initramfs of snapshot 4, kernel 6.18.67_1), /boot/initramfs-6.18.67_1.img can restore it\n" ++
@@ -326,19 +329,19 @@ test "the report lists several snapshots and kernels of one store file" {
         .kernels = 0,
         .efi = &.{},
     };
-    const out = try render(findings, true);
+    const out = try render(findings, all_repairable);
     defer testing.allocator.free(out);
     try testing.expectStringStartsWith(out, "limen: /boot/limen/store/" ++ store_name ++ " is damaged (vmlinuz of snapshots 2, 3 and 5, kernels 6.12.68_1, 6.18.67_1 and 6.6.1_1), no file");
 }
 
 test "the summary leaves out what was not checked" {
     const kernel_only: Findings = .{ .store = &.{}, .empty = &.{}, .kernels = 1, .efi = &.{} };
-    const out = try render(kernel_only, true);
+    const out = try render(kernel_only, all_repairable);
     defer testing.allocator.free(out);
     try testing.expectEqualStrings("limen: checked 1 kernel: no problems\n", out);
 
     const nothing: Findings = .{ .store = &.{}, .empty = &.{}, .kernels = 0, .efi = &.{} };
-    const none = try render(nothing, true);
+    const none = try render(nothing, all_repairable);
     defer testing.allocator.free(none);
     try testing.expectEqualStrings("limen: nothing to check\n", none);
 }
@@ -350,7 +353,7 @@ test "only problems that --repair can fix suggest it" {
         .kernels = 1,
         .efi = &.{},
     };
-    const out = try render(empty_only, true);
+    const out = try render(empty_only, all_repairable);
     defer testing.allocator.free(out);
     try testing.expectEqualStrings(
         "limen: /boot/initramfs-6.18.66_1.img is empty, regenerate it\n" ++
@@ -364,9 +367,29 @@ test "only problems that --repair can fix suggest it" {
         .kernels = 0,
         .efi = &.{},
     };
-    const without = try render(damaged, false);
+    const without = try render(damaged, .{ .store = false, .efi = true });
     defer testing.allocator.free(without);
     try testing.expectStringEndsWith(without, "limen: checked 1 store file (0 MiB): 1 problem\n");
+}
+
+test "an EFI difference suggests --repair where it can act, a store problem only where records can be restored" {
+    const efi_only: Findings = .{ .store = &.{}, .empty = &.{}, .kernels = 0, .efi = &.{.{ .name = "BOOTX64.EFI", .differs = true }} };
+    const suggested = try render(efi_only, .{ .store = false, .efi = true });
+    defer testing.allocator.free(suggested);
+    try testing.expectStringEndsWith(suggested, "1 EFI binary: 1 problem, re-run with --repair\n");
+    const not_suggested = try render(efi_only, .{ .store = true, .efi = false });
+    defer testing.allocator.free(not_suggested);
+    try testing.expectStringEndsWith(not_suggested, "1 EFI binary: 1 problem\n");
+
+    const damaged: Findings = .{
+        .store = &.{.{ .file = named(.vmlinuz, &.{1}, &.{"6.18.67_1"}), .state = .damaged, .size = 0 }},
+        .empty = &.{},
+        .kernels = 0,
+        .efi = &.{},
+    };
+    const store_suggested = try render(damaged, .{ .store = true, .efi = false });
+    defer testing.allocator.free(store_suggested);
+    try testing.expectStringEndsWith(store_suggested, "1 store file (0 MiB): 1 problem, re-run with --repair\n");
 }
 
 test "the repair's input holds the damaged files and every file a source can restore" {

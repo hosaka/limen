@@ -11,6 +11,7 @@ pub const Options = struct {
     root: []const u8 = "/",
     cmdline: ?[]const u8 = null,
     force: bool = false,
+    repair: bool = false,
     numbers: []const u32 = &.{},
     plugin_args: []const []const u8 = &.{},
 };
@@ -47,7 +48,9 @@ pub const help_text =
     \\                       rollback. --force replaces a different file with the same
     \\                       name.
     \\  verify               Re-hash the store files of the snapshot entries and check
-    \\                       the kernel files and the EFI binary.
+    \\                       the kernel files and the EFI binary. --repair restores
+    \\                       damaged store files from matching ESP files, drops the
+    \\                       entries it cannot repair and does what sync does.
     \\
     \\Integration entry points (run by hooks and plugins, not meant to be typed):
     \\  kernel-hook [<argument>...]
@@ -104,6 +107,11 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
         }
         if (std.mem.eql(u8, arg, "--force")) {
             options.force = true;
+            continue;
+        }
+
+        if (std.mem.eql(u8, arg, "--repair")) {
+            options.repair = true;
             continue;
         }
 
@@ -168,6 +176,7 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
     if (options.force and chosen != .capture and chosen != .restore_kernels) {
         return .{ .usage_error = "'--force' only applies to capture and restore-kernels" };
     }
+    if (options.repair and chosen != .verify) return .{ .usage_error = "'--repair' only applies to verify" };
     if (chosen == .restore_kernels) {
         if (numbers.items.len == 0) return .{ .usage_error = "'restore-kernels' needs a snapshot number" };
         if (numbers.items.len > 1) return .{ .usage_error = "'restore-kernels' takes one snapshot number" };
@@ -249,6 +258,7 @@ test "usage errors" {
         .{ .args = &.{"restore-kernels"}, .message = "'restore-kernels' needs a snapshot number" },
         .{ .args = &.{ "restore-kernels", "1", "2" }, .message = "'restore-kernels' takes one snapshot number" },
         .{ .args = &.{ "sync", "--force" }, .message = "'--force' only applies to capture and restore-kernels" },
+        .{ .args = &.{ "sync", "--repair" }, .message = "'--repair' only applies to verify" },
         .{ .args = &.{ "eliminate", "4", "--force" }, .message = "'--force' only applies to capture and restore-kernels" },
     };
     for (cases) |c| try testing.expectEqualStrings(c.message, (try parse(arena, c.args)).usage_error);
@@ -279,6 +289,16 @@ test "capture and eliminate take snapshot numbers" {
     const eliminated = try parse(arena, &.{ "eliminate", "7" });
     try testing.expectEqual(Command.eliminate, eliminated.run.command);
     try testing.expectEqualSlices(u32, &.{7}, eliminated.run.options.numbers);
+}
+
+test "verify takes --repair" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const repaired = try parse(arena, &.{ "verify", "--repair" });
+    try testing.expectEqual(Command.verify, repaired.run.command);
+    try testing.expect(repaired.run.options.repair);
+    try testing.expect(!(try parse(arena, &.{"verify"})).run.options.repair);
 }
 
 test "restore-kernels takes one snapshot number and --force" {
@@ -326,6 +346,7 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
         "--cmdline=a\nb", "sync",            "list",        "init",             "capture",
         "eliminate",      "restore-kernels", "kernel-hook", "snapper-plugin",   "verify",
         "4",              "007",             "4294967296",  "-x",               "",
+        "--repair",
     };
     var random_bufs: [8][32]u8 = undefined;
     var args: [8][]const u8 = undefined;
@@ -351,6 +372,7 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
                 try testing.expect(std.mem.trim(u8, value, " \t").len > 0);
             }
             if (options.force) try testing.expect(command == .capture or command == .restore_kernels);
+            if (options.repair) try testing.expectEqual(Command.verify, command);
             if (options.plugin_args.len > 0) try testing.expectEqual(Command.snapper_plugin, command);
         },
     }

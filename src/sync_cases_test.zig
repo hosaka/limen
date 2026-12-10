@@ -239,7 +239,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
         .snapper_plugin => snapshot_commands.snapperPlugin(&ctx, options.plugin_args),
         .restore_kernels => restore_command.restoreKernels(&ctx, options.numbers[0], options.force),
-        .verify => verify_command.verify(&ctx),
+        .verify => verify_command.verify(&ctx, options.repair),
         else => return error.UnsupportedCaseCommand,
     };
     return .{ .exit = exit, .out = out.written(), .err = err.written() };
@@ -301,13 +301,13 @@ fn runCase(arena: Allocator, case: Case) !void {
         if (case.expected == null) {
             try testing.expectEqualStrings(input, final_conf);
             try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
-            if (setup.invocation.command == .verify) try expectNoLogOrLock(root);
+            if (setup.invocation.command == .verify and !setup.invocation.options.repair) try expectNoLogOrLock(root);
             return;
         }
     }
 
     const command = setup.invocation.command;
-    if (command == .list or command == .verify) {
+    if (command == .list or (command == .verify and !setup.invocation.options.repair)) {
         try testing.expectEqual(context.Exit.ok, first.exit);
         try testing.expectEqualStrings(case.stdout orelse return error.MissingStdout, first.out);
         try testing.expectEqualStrings(case.stderr orelse "", first.err);

@@ -78,10 +78,11 @@ pub fn failRead(ctx: *const Context, outcome: *Outcome, err: anyerror, failure: 
     return outcome.fail(ctx, "{s}", .{readFailureMessage(ctx, err, failure)});
 }
 
-pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failure: execute_mod.Failure, suffix: []const u8) Exit {
+pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failure: execute_mod.Failure, preface: Preface) Exit {
+    const suffix = preface.failure_suffix;
     if (failure.deleting) {
         const conf_state = if (failure.interim)
-            "was updated without the new entries"
+            std.fmt.allocPrint(ctx.arena, "was updated without {s}", .{preface.withheld}) catch "was updated"
         else if (failure.conf_replaced)
             "was updated"
         else
@@ -89,7 +90,7 @@ pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failu
         return outcome.fail(ctx, "could not delete {s}: {s}, {s} {s}{s}", .{ failure.path, reason(failure.err), conf.display, conf_state, suffix });
     }
     if (failure.interim) {
-        return outcome.fail(ctx, "could not write {s}: {s}, {s} was updated without the new entries{s}", .{ failure.path, reason(failure.err), conf.display, suffix });
+        return outcome.fail(ctx, "could not write {s}: {s}, {s} was updated without {s}{s}", .{ failure.path, reason(failure.err), conf.display, preface.withheld, suffix });
     }
     if (failure.conf_replaced) {
         return outcome.fail(ctx, "could not sync {s} after replacing it: {s}{s}", .{ conf.display, reason(failure.err), suffix });
@@ -196,6 +197,8 @@ pub const Preface = struct {
     log_suffix: []const u8 = "",
     /// Put after the message when carrying out the plan fails, for what the command changed before it.
     failure_suffix: []const u8 = "",
+    /// What a conf updated between the two phases lacks.
+    withheld: []const u8 = "the new entries",
 };
 
 /// Explains, prints (dry run) or executes a plan and reports it, with the command's preface first.
@@ -248,7 +251,7 @@ pub fn finish(
     execute_mod.execute(ctx.io, ctx.arena, target, conf, plan, &failure) catch {
         printUpdatedEfi(ctx, conf_dir_display, plan.efi_updates[0..failure.efi_written]);
         if (failure.deleting or failure.interim) printDrops(ctx.out, plan.drops) catch {};
-        return failWrite(ctx, outcome, conf, failure, preface.failure_suffix);
+        return failWrite(ctx, outcome, conf, failure, preface);
     };
 
     ctx.out.writeAll(preface.done) catch {};

@@ -89,7 +89,8 @@ pub fn main(init: std.process.Init) !void {
             const privileged = std.os.linux.geteuid() == 0;
             // The integration entry points first find out whether they apply, then check for root themselves.
             const entry_point = command == .kernel_hook or command == .snapper_plugin;
-            if (command != .list and command != .verify and !entry_point and !options.dry_run and !privileged) {
+            const reads_only = command == .list or (command == .verify and !options.repair);
+            if (!reads_only and !entry_point and !options.dry_run and !privileged) {
                 report.printNeedsRoot(stderr, command_name);
                 break :blk 1;
             }
@@ -114,7 +115,7 @@ pub fn main(init: std.process.Init) !void {
                 .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),
                 .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
                 .restore_kernels => restore_command.restoreKernels(&ctx, options.numbers[0], options.force),
-                .verify => verify_command.verify(&ctx),
+                .verify => verify_command.verify(&ctx, options.repair),
                 .kernel_hook => commands.sync(&ctx, .hook),
                 .snapper_plugin => snapshot_commands.snapperPlugin(&ctx, options.plugin_args),
             });

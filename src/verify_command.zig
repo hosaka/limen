@@ -6,6 +6,7 @@ const testing = std.testing;
 const context = @import("context.zig");
 const Context = context.Context;
 const Exit = context.Exit;
+const Outcome = context.Outcome;
 const state = @import("state.zig");
 const store = @import("store.zig");
 const record = @import("record.zig");
@@ -13,6 +14,8 @@ const layout = @import("layout.zig");
 const restore = @import("restore.zig");
 const snapshots = @import("snapshots.zig");
 const commands = @import("commands.zig");
+const plan_mod = @import("plan.zig");
+const limine_conf = @import("limine_conf.zig");
 const esp_files = @import("esp.zig");
 const report = @import("report.zig");
 const verify_mod = @import("verify.zig");
@@ -143,7 +146,16 @@ pub fn readFindings(ctx: *const Context, target: state.Target, conf: ?state.Conf
     return .{ .store = checks, .empty = kernel_files.empty, .kernels = kernel_files.kernels, .efi = efi };
 }
 
-pub fn verify(ctx: *const Context) Exit {
+fn reportPaths(ctx: *const Context, target: state.Target) Allocator.Error!verify_mod.Paths {
+    return .{
+        .esp = target.esp_display,
+        .conf_dir = if (target.conf) |conf| std.fs.path.dirname(conf.display) orelse "" else "",
+        .package = try std.fmt.allocPrint(ctx.arena, "{s}/{s}", .{ ctx.root_display, state.package_efi_dir }),
+    };
+}
+
+pub fn verify(ctx: *const Context, repair: bool) Exit {
+    if (repair) return commands.runLocked(ctx, .interactive, "verify", .refuse, RepairJob{});
     var read_failure: state.ReadFailure = undefined;
     const target = state.openTarget(ctx.io, ctx.arena, ctx.root, ctx.root_display, ctx.config, &read_failure) catch |err| {
         report.printReadFailure(ctx, err, read_failure);
@@ -163,18 +175,74 @@ pub fn verify(ctx: *const Context) Exit {
         report.printReadFailure(ctx, err, read_failure);
         return .failure;
     };
-    const package = std.fmt.allocPrint(ctx.arena, "{s}/{s}", .{ ctx.root_display, state.package_efi_dir }) catch {
+    const paths = reportPaths(ctx, target) catch {
         report.printReadFailure(ctx, error.OutOfMemory, read_failure);
         return .failure;
-    };
-    const paths: verify_mod.Paths = .{
-        .esp = target.esp_display,
-        .conf_dir = if (target.conf) |conf| std.fs.path.dirname(conf.display) orelse "" else "",
-        .package = package,
     };
     verify_mod.writeReport(ctx.out, findings, paths, env.booted == .normal) catch return .failure;
     return if (verify_mod.problemCount(findings) > 0) .failure else .ok;
 }
+
+fn restorePreface(arena: Allocator, target: state.Target, restores: []const snapshots.NewFile, left: usize) Allocator.Error!report.Preface {
+    var planned: Io.Writer.Allocating = .init(arena);
+    var done: Io.Writer.Allocating = .init(arena);
+    var log: Io.Writer.Allocating = .init(arena);
+    for (restores, 0..) |restored, i| {
+        const name = restored.digest[0..store.name_len];
+        const store_path = try state.espDisplayPath(arena, target, try std.fmt.allocPrint(arena, "{s}/{s}", .{ store.store_dir, name }));
+        const source = try state.espDisplayPath(arena, target, restored.source);
+        planned.writer.print("limen: would restore {s} from {s}\n", .{ store_path, source }) catch return error.OutOfMemory;
+        done.writer.print("limen: restored {s} from {s}\n", .{ store_path, source }) catch return error.OutOfMemory;
+        log.writer.print("{s}restored {s} from {s}", .{ if (i == 0) "" else ", ", name, restored.source }) catch return error.OutOfMemory;
+    }
+    return .{
+        .planned = planned.written(),
+        .done = done.written(),
+        .log = log.written(),
+        .withheld = "the entries it was repairing",
+        .failure_suffix = ", run limen verify --repair again",
+        .log_suffix = if (left == 0) "" else try std.fmt.allocPrint(arena, ", {d} {s} left", .{ left, if (left == 1) "problem" else "problems" }),
+    };
+}
+
+const RepairJob = struct {
+    pub fn run(_: RepairJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+        var read_failure: state.ReadFailure = undefined;
+        const findings = readFindings(ctx, target, conf, env, &read_failure) catch |err| return report.failRead(ctx, outcome, err, read_failure);
+        var input = state.readSyncInput(ctx.io, ctx.arena, target, conf, ctx.config, &read_failure) catch |err| {
+            return report.failRead(ctx, outcome, err, read_failure);
+        };
+        input.booted = env.booted;
+        switch (limine_conf.parse(input.conf_text, input.macro_name)) {
+            .ok => |parsed| report.warnRootSubvolume(ctx, conf.display, parsed.macro_value),
+            .problem => {},
+        }
+        var snapshot_read = commands.readSnapshotInput(ctx, target, input, env, ctx.verbose, &.{}, &read_failure) catch |err| {
+            return report.failRead(ctx, outcome, err, read_failure);
+        };
+        const records_planned = snapshot_read.snapshots == .active;
+        if (records_planned) {
+            const repair = verify_mod.repairInput(ctx.arena, findings) catch return report.failOutOfMemory(ctx, outcome);
+            snapshot_read.snapshots.active.damaged = repair.damaged;
+            snapshot_read.snapshots.active.restorable = repair.restorable;
+        }
+        input.snapshots = snapshot_read.snapshots;
+        input.temporary_files = snapshot_read.temporary_files;
+
+        const result = plan_mod.planSync(ctx.arena, input) catch return report.failOutOfMemory(ctx, outcome);
+        const plan = switch (result) {
+            .ok => |plan| plan,
+            .problem => |problem| return report.failProblem(ctx, target, conf, .interactive, input, problem, outcome),
+        };
+        const left = verify_mod.leftProblemCount(findings, records_planned);
+        const preface = restorePreface(ctx.arena, target, plan.restores, left) catch return report.failOutOfMemory(ctx, outcome);
+        const exit = report.finish(ctx, target, conf, input, snapshot_read.largest, plan, preface, outcome);
+        if (exit == .failure or left == 0) return exit;
+        const paths = reportPaths(ctx, target) catch return report.failOutOfMemory(ctx, outcome);
+        verify_mod.writeLeftProblems(ctx.out, findings, paths, records_planned) catch {};
+        return .failure;
+    }
+};
 
 test "a record whose kernel is no plain file name gets no source" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);

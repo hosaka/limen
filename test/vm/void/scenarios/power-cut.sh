@@ -9,8 +9,10 @@ expected=$RUN_DIR/expected.conf
 
 void_install_snapshot_support
 vm_copy_out "$conf" "$managed"
-awk '/^# END limen kernels$/ { inside = 0 } !inside { print } /^# BEGIN limen kernels$/ { inside = 1 }' \
-  "$managed" >"$edited"
+# The added comment makes the text differ from init's, which limine.conf.old already holds, so the check of .old
+# below fails if limen's write of it is lost.
+awk '/^# END limen kernels$/ { inside = 0 } !inside { print } /^# BEGIN limen kernels$/ { inside = 1 }
+  END { print "# power-cut" }' "$managed" >"$edited"
 void_fill_block "$V" <"$edited" >"$expected"
 vm_copy_in "$edited" /root/edited.conf
 vm_ok "cat /root/edited.conf >$conf && sync"
@@ -20,9 +22,8 @@ vm_copy_out "$conf" "$RUN_DIR/after-sync.conf"
 assert_files_eq "$expected" "$RUN_DIR/after-sync.conf" "limine.conf after a power cut right after limen sync"
 vm_copy_out "$conf.old" "$RUN_DIR/after-sync.conf.old"
 assert_files_eq "$edited" "$RUN_DIR/after-sync.conf.old" "limine.conf.old after a power cut right after limen sync"
-vm_run "limen sync"
-assert_eq 0 "$VM_STATUS" "the status of limen sync after the power cut"
-[[ ${VM_STDOUT##*$'\n'} == *unchanged ]] || fail "limen sync after the power cut changed something:"$'\n'"$VM_STDOUT"
+out=$(vm_ok "limen sync")
+[[ ${out##*$'\n'} == *unchanged ]] || fail "limen sync after the power cut changed something:"$'\n'"$out"
 
 # eliminate takes the record and the store files away, so the capture by hand writes each of them under a new name.
 N=$(vm_ok "snapper -c root create -p -d power-cut")
@@ -44,6 +45,5 @@ while read -r sum path; do
 done <<<"$sums"
 vm_copy_out "$conf" "$RUN_DIR/after-capture.conf"
 assert_files_eq "$captured" "$RUN_DIR/after-capture.conf" "limine.conf$after"
-vm_run "limen sync"
-assert_eq 0 "$VM_STATUS" "the status of limen sync$after"
-[[ ${VM_STDOUT##*$'\n'} == *unchanged ]] || fail "limen sync$after changed something:"$'\n'"$VM_STDOUT"
+out=$(vm_ok "limen sync")
+[[ ${out##*$'\n'} == *unchanged ]] || fail "limen sync$after changed something:"$'\n'"$out"

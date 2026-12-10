@@ -163,8 +163,11 @@ test "writeAndRename reports the rename only once the name holds the new bytes" 
     var renamed = false;
     try testing.expectError(error.IsDir, writeAndRename(io, tmp.dir, "x", "a", &renamed));
     try testing.expect(!renamed);
-    try writeAndRename(io, tmp.dir, "y", "a", &renamed);
+    try test_support.writeFile(tmp.dir, "y", "old");
+    try writeAndRename(io, tmp.dir, "y", "new", &renamed);
     try testing.expect(renamed);
+    var buf: [8]u8 = undefined;
+    try testing.expectEqualStrings("new", try tmp.dir.readFile(io, "y", &buf));
     var it = tmp.dir.iterate();
     var count: usize = 0;
     while (try it.next(io)) |_| count += 1;

@@ -63,6 +63,7 @@ limen [options] <command>
 | `capture <N>...`              | Give snapper snapshot N an entry: store its kernel and initramfs on the ESP and add the entry. |
 | `eliminate <N>...`            | Remove the entry of snapshot N. The snapshot itself is kept.         |
 | `restore-kernels <N>`         | Copy snapshot N's kernel and initramfs back to the ESP root and make the kernel entries match N's modules, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
+| `verify`                      | Re-read the store files of the snapshot entries from the ESP and check the kernel files and the EFI binary, see [Checking the store](#checking-the-store). |
 | `kernel-hook [<argument>...]` | Entry point for kernel hook scripts, not meant to be typed.          |
 | `snapper-plugin <action> <subvolume> <fstype> <number>` | Entry point for the snapper plugin, not meant to be typed. |
 
@@ -73,6 +74,7 @@ limen [options] <command>
 | `-r`, `--root DIR`    | Operate on the system mounted at DIR (default `/`), its snapshot entries are left as they are. |
 | `--cmdline VALUE`     | The value of the command line macro, only for `init`.                   |
 | `--force`             | Capture a snapshot again that already has an entry (`capture`), or replace a different file with the same name (`restore-kernels`). |
+| `--repair`            | Restore damaged store files from matching ESP files and drop the entries it cannot repair, only for `verify`. |
 | `-v`, `--verbose`     | Explain decisions.                                                      |
 | `-h`, `--help`        | Show the help.                                                          |
 | `-V`, `--version`     | Show the version (with limen's icon when run in a terminal).            |
@@ -225,6 +227,18 @@ Without root, `list` may not be able to read the snapshots. It then still shows 
 When the plugin fails, for example because the ESP has no room for a snapshot's kernel and initramfs above the reserve, snapper prints `Server-side plugin '/usr/lib/snapper/plugins/50-limen' failed.` and exits 1, but it still creates or deletes the snapshot. snapper does not show the plugin's output: the reason is in `/var/log/limen.log`, or in `/var/log/snapper.log` when limen could not start at all, for example because `/etc/limen.conf` is invalid. After fixing the cause, `sudo limen capture <N>` adds a missing entry, and `sudo limen sync` drops the entry of a snapshot that is gone.
 
 To stop using snapshot entries, remove the two marker lines of the snapshots block along with the entries between them, or set `snapshots = off` in `/etc/limen.conf`, which keeps the marker lines and empties the block. The plugin then only logs that it has nothing to do. Either way, the records and the store in `<esp>/limen/` stay until you remove them: run `sudo limen eliminate <N>` for each snapshot with an entry first, while the block is still in use, or delete `<esp>/limen` afterwards.
+
+### Checking the store
+
+FAT keeps no checksums, so a store file can go bad unnoticed until its entry is booted. Run `sudo limen verify` by hand before a risky update or a rollback. It reads the files from the device, not from memory, changes nothing and exits 1 when it found a problem.
+
+```
+$ sudo limen verify
+limen: /boot/limen/store/3f2a91c04b7e8d10a2f3e4b5c6d7e8f9 is damaged (initramfs of snapshot 4, kernel 6.18.67_1), /boot/initramfs-6.18.67_1.img can restore it
+limen: checked 4 store files (262 MiB), 2 kernels and 1 EFI binary: 1 problem, re-run with --repair
+```
+
+`sudo limen verify --repair` restores a damaged store file from the kernel files in `/boot` when they still match, drops the entries it cannot repair and otherwise does what `sync` does. An empty kernel file is only reported.
 
 ## Rolling back to a snapshot
 

@@ -45,9 +45,15 @@ pub fn hashFile(io: Io, dir: Dir, name: []const u8) !record.Digest {
 // that did not land as hashed is caught. The read may come from the page cache, so what the device holds is left to
 // Limine's hash check at boot.
 pub fn copyVerified(io: Io, src: Dir, src_name: []const u8, store: Dir, expected: record.Digest) !u64 {
+    return copyVerifiedTo(io, src, src_name, store, store, expected[0..name_len], expected);
+}
+
+// The temporary file lives in `staging`, so an interrupted copy leaves it where the store listing treats it as a
+// leftover, not in `dest`.
+pub fn copyVerifiedTo(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest: Dir, dest_name: []const u8, expected: record.Digest) !u64 {
     const source = try src.openFile(io, src_name, .{});
     defer source.close(io);
-    var af = try store.createFileAtomic(io, expected[0..name_len], .{ .replace = true });
+    var af = try staging.createFileAtomic(io, dest_name, .{ .replace = true });
     defer af.deinit(io);
 
     var hasher: Blake2b512 = .init(.{});
@@ -66,15 +72,22 @@ pub fn copyVerified(io: Io, src: Dir, src_name: []const u8, store: Dir, expected
     if (!std.mem.eql(u8, &copied, &expected)) return error.SourceChanged;
     try af.file.sync(io);
     const temp_name = std.fmt.hex(af.file_basename_hex);
-    const copy = try store.openFile(io, &temp_name, .{});
+    const copy = try staging.openFile(io, &temp_name, .{});
     defer copy.close(io);
     const read_back = try hashStream(io, copy);
     if (!std.mem.eql(u8, &read_back, &expected)) return error.CopyCorrupt;
     // fsync on a directory needs a real handle, not the O_PATH one a caller may pass. Opening it before the rename
     // keeps a failure here from leaving a published file behind.
-    var syncable = try store.openDir(io, ".", .{ .iterate = true });
+    var syncable = try dest.openDir(io, ".", .{ .iterate = true });
     defer syncable.close(io);
-    try af.replace(io);
+    // Atomic.replace only renames within one directory. A failed rename leaves the flags set so deinit removes the
+    // temporary file.
+    if (af.file_open) {
+        af.file.close(io);
+        af.file_open = false;
+    }
+    try Dir.rename(staging, &temp_name, dest, dest_name, io);
+    af.file_exists = false;
     try esp.syncDir(io, syncable);
     return written;
 }
@@ -238,6 +251,44 @@ test "a source that changed leaves nothing behind" {
     const wrong: record.Digest = @splat('0');
     try testing.expectError(error.SourceChanged, copyVerified(testing.io, src, "limen.txt", tmp.dir, wrong));
     try testing.expectEqual(@as(usize, 0), try countEntries(tmp.dir));
+}
+
+test "a staged copy is published under its name in another directory" {
+    var src = try openHashDir();
+    defer src.close(testing.io);
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, store_dir);
+    var staging = try tmp.dir.openDir(testing.io, store_dir, .{ .iterate = true });
+    defer staging.close(testing.io);
+    var expected: record.Digest = undefined;
+    @memcpy(&expected, limen_expected_digest);
+    try testing.expectEqual(@as(u64, 6), try copyVerifiedTo(testing.io, src, "limen.txt", staging, tmp.dir, "vmlinuz-6.18.60_1", expected));
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("limen\n", try tmp.dir.readFile(testing.io, "vmlinuz-6.18.60_1", &buf));
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const listing = try listStore(testing.io, arena_state.allocator(), tmp.dir);
+    try testing.expectEqual(@as(usize, 0), listing.files.len);
+    try testing.expectEqual(@as(usize, 0), listing.temporary.len);
+}
+
+test "a copy that does not match leaves the destination alone" {
+    var src = try openHashDir();
+    defer src.close(testing.io);
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, store_dir);
+    var staging = try tmp.dir.openDir(testing.io, store_dir, .{ .iterate = true });
+    defer staging.close(testing.io);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "present", .data = "old" });
+    const wrong: record.Digest = @splat('0');
+    try testing.expectError(error.SourceChanged, copyVerifiedTo(testing.io, src, "limen.txt", staging, tmp.dir, "present", wrong));
+    try testing.expectError(error.SourceChanged, copyVerifiedTo(testing.io, src, "limen.txt", staging, tmp.dir, "absent", wrong));
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("old", try tmp.dir.readFile(testing.io, "present", &buf));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "absent", .{}));
+    try testing.expectEqual(@as(usize, 0), try countEntries(staging));
 }
 
 fn countEntries(dir: Dir) !usize {

@@ -7,6 +7,7 @@ const plan = @import("plan.zig");
 const esp = @import("esp.zig");
 const store = @import("store.zig");
 const record = @import("record.zig");
+const restore = @import("restore.zig");
 
 pub const Failure = struct {
     path: []const u8,
@@ -17,6 +18,8 @@ pub const Failure = struct {
     deleting: bool,
     /// limine.conf holds the plan's interim text: without the dropped entries and without the new ones.
     interim: bool,
+    /// Copies that landed in the ESP root before a restore failed.
+    restored: usize,
 };
 
 pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf, p: plan.Plan, failure: *Failure) error{Failed}!void {
@@ -24,6 +27,7 @@ pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf,
     failure.efi_written = 0;
     failure.deleting = false;
     failure.interim = false;
+    failure.restored = 0;
     if (p.interim_conf) |interim| return executeFreeingFirst(io, arena, target, conf, p, interim, failure);
 
     // limine.conf may only name files that exist (invariant 12.1.3): what it will name lands first, what it
@@ -121,6 +125,18 @@ fn deleteFromEsp(io: Io, arena: Allocator, target: state.Target, path: []const u
         error.FileNotFound => {},
         else => return failAt(failure, arena, target, path, err),
     };
+}
+
+pub fn restoreFiles(io: Io, arena: Allocator, target: state.Target, copies: []const restore.Copy, failure: *Failure) error{Failed}!void {
+    failure.restored = 0;
+    var store_dir = target.esp.openDir(io, store.store_dir, .{ .iterate = true }) catch |err|
+        return failAt(failure, arena, target, store.store_dir, err);
+    defer store_dir.close(io);
+    for (copies) |copy| {
+        _ = store.copyVerifiedTo(io, store_dir, copy.digest[0..store.name_len], store_dir, target.esp, copy.name, copy.digest) catch |err|
+            return failAt(failure, arena, target, copy.name, if (err == error.SourceChanged) error.StoreFileDamaged else err);
+        failure.restored += 1;
+    }
 }
 
 fn failAt(failure: *Failure, arena: Allocator, target: state.Target, esp_path: []const u8, err: anyerror) error{Failed} {
@@ -405,4 +421,58 @@ test "an interim text equal to limine.conf leaves the backup to the final write"
     try testing.expectEqualStrings("new\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
     try testing.expectEqualStrings("old\n", try readOrMissing(arena, tmp.dir, "limine.conf.old"));
     try testing.expect(!try exists(tmp.dir, store.store_dir ++ "/" ++ &unreferenced_name));
+}
+
+fn writeStoreFile(tmp: *testing.TmpDir, bytes: []const u8) !record.Digest {
+    try tmp.dir.createDirPath(testing.io, store.store_dir);
+    var dir = try tmp.dir.openDir(testing.io, store.store_dir, .{});
+    defer dir.close(testing.io);
+    var hasher: store.Blake2b512 = .init(.{});
+    hasher.update(bytes);
+    var raw: [store.Blake2b512.digest_length]u8 = undefined;
+    hasher.final(&raw);
+    const digest = std.fmt.bytesToHex(raw, .lower);
+    try dir.writeFile(testing.io, .{ .sub_path = digest[0..store.name_len], .data = bytes });
+    return digest;
+}
+
+test "restoreFiles copies store files into the ESP root" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    const kernel = try writeStoreFile(&tmp, "kernel");
+    const initrd = try writeStoreFile(&tmp, "initrd");
+    const copies = [_]restore.Copy{
+        .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6 },
+        .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6 },
+    };
+    var failure: Failure = undefined;
+    try restoreFiles(io, arena_state.allocator(), testTarget(&tmp), &copies, &failure);
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("kernel", try tmp.dir.readFile(io, "vmlinuz-6.18.60_1", &buf));
+    try testing.expectEqualStrings("initrd", try tmp.dir.readFile(io, "initramfs-6.18.60_1.img", &buf));
+}
+
+test "restoreFiles names a damaged store file" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    const kernel = try writeStoreFile(&tmp, "kernel");
+    const initrd = try writeStoreFile(&tmp, "initrd");
+    var dir = try tmp.dir.openDir(io, store.store_dir, .{});
+    defer dir.close(io);
+    try dir.writeFile(io, .{ .sub_path = initrd[0..store.name_len], .data = "damaged" });
+    const copies = [_]restore.Copy{
+        .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6 },
+        .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6 },
+    };
+    var failure: Failure = undefined;
+    try testing.expectError(error.Failed, restoreFiles(io, arena_state.allocator(), testTarget(&tmp), &copies, &failure));
+    try testing.expectEqual(error.StoreFileDamaged, failure.err);
+    try testing.expect(std.mem.endsWith(u8, failure.path, "/initramfs-6.18.60_1.img"));
+    try testing.expectEqual(1, failure.restored);
 }

@@ -16,8 +16,13 @@ pub fn reason(err: anyerror) []const u8 {
         error.UnknownFormat => "unknown record format",
         error.SourceChanged => "the source changed while it was copied",
         error.CopyCorrupt => "the copy did not read back the same",
+        error.StoreFileDamaged => "the store file does not match its digest",
         else => @errorName(err),
     };
+}
+
+test "a damaged store file reads as a sentence" {
+    try std.testing.expectEqualStrings("the store file does not match its digest", reason(error.StoreFileDamaged));
 }
 
 test "known errors read as sentences" {

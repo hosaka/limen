@@ -1,3 +1,0 @@
-kind: Added
-body: restore-kernels N copies snapshot N's stored kernel and initramfs back to the ESP root and makes the kernel entries match N's modules, for a rollback to that snapshot
-time: 2026-12-10T14:00:50.593510447+09:00

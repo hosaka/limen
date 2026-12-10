@@ -452,7 +452,11 @@ Indentation inside entries is 4 spaces. Line endings are LF.
    limine.conf.
 4. Sync the file again, then the directory. On FAT the rename leaves the file's start cluster and size in its inode
    until that inode is written, and a directory sync does not write it, so without the second sync a power cut in
-   the next 30 seconds or so could leave limine.conf empty or pointing at the space the old file freed.
+   the next 30 seconds or so could leave limine.conf empty or pointing at the space the old file freed. FAT has no
+   sync order that closes both windows: the file first leaves the temporary's entry naming the new file's clusters
+   until the directory sync, the directory first leaves limine.conf on the freed space until the file sync. So the
+   order is chosen per path. The file goes first here, for the EFI binary and for the records, and the directory
+   goes first for store copies ([section 8.4](#84-capture-and-eliminate)).
 
 If anything fails before step 3 completes, limine.conf is unchanged and limen says so.
 
@@ -608,10 +612,13 @@ For each N:
    size, nothing is written to the store. This is the common case (an hourly timeline snapshot with an
    unchanged kernel) and must stay cheap and quiet. Otherwise the executor copies the file to a temporary file
    in `store/` while hashing it again, syncs it, reads the copy back and hashes it, and renames it into place
-   only when all three digests match, then syncs the file again and the store directory, as for limine.conf
-   ([section 6.3](#63-writing)). A mismatch (including a source that changed between the two reads, e.g.
-   dracut still writing it) deletes the copy and fails. A file that several captures of one run need is copied
-   once, and its bytes count for the first of them.
+   only when all three digests match. Then it syncs the store directory, and the file again as for limine.conf
+   ([section 6.3](#63-writing)). The directory comes first, as for a restored kernel
+   ([section 8.9](#89-restoring-kernels)): a temporary entry that outlived a power cut next to the published one
+   would name the same clusters, which the next run frees when it deletes the leftover. A power cut between the
+   two syncs can leave the store file empty, which the size check copies again. A mismatch (including a source
+   that changed between the two reads, e.g. dracut still writing it) deletes the copy and fails. A file that
+   several captures of one run need is copied once, and its bytes count for the first of them.
 4. Plan the rest of `sync` with `records/N` added (render, prune, gc; [section 8.5](#85-space-guard-and-pruning)).
    A capture that pruning would drop in the same run fails instead (section 8.5).
 5. Execute: store copies and `records/N` (written atomically) before limine.conf, deletions after it

@@ -86,7 +86,7 @@ pub fn writeAndRename(io: Io, dir: Dir, name: []const u8, bytes: []const u8, ren
     var af = try dir.createFileAtomic(io, name, .{ .replace = true });
     defer af.deinit(io);
     try af.file.writeStreamingAll(io, bytes);
-    // File.Atomic.replace does not fsync: the data must be durable before the rename publishes it.
+    // The data must be on the device before the rename publishes it.
     try af.file.sync(io);
     // On FAT the rename leaves the moved file's start cluster and size in its inode until that inode is written, and
     // a directory sync does not write it. So the file is synced again after the rename, through the handle that

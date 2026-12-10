@@ -86,14 +86,14 @@ pub fn copyVerifiedTo(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest
     // temporary file.
     try Dir.rename(staging, &temp_name, dest, dest_name, io);
     af.file_exists = false;
-    // On FAT a rename across directories writes both entries. The staging one is synced first: a staging entry that
-    // outlives a power cut next to the published one names the same clusters, and the next run deletes it as a
-    // leftover.
-    if (staging_syncable) |dir| try esp.syncDir(io, dir);
+    // On FAT a temporary entry that outlives a power cut next to the published one names the same clusters, and the
+    // next run frees them when it deletes the temporary as a leftover. So the directory holding the temporary is
+    // synced before the file sync below puts the clusters into the published entry.
+    try esp.syncDir(io, staging_syncable orelse dest_syncable);
     // On FAT the rename leaves the moved file's start cluster and size in its inode until that inode is written, and
     // a directory sync does not write it. So the file, still open, is synced again.
     try af.file.sync(io);
-    try esp.syncDir(io, dest_syncable);
+    if (staging_syncable != null) try esp.syncDir(io, dest_syncable);
     return written;
 }
 

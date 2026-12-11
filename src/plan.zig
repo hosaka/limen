@@ -24,6 +24,8 @@ pub const SyncInput = struct {
     snapshots: Snapshots = .copy,
     /// Leftovers of an interrupted run, relative to the ESP; deleted only when the snapshots block is planned.
     temporary_files: []const []const u8 = &.{},
+    /// Names in the ESP root of files that no entry names, which the run deletes.
+    esp_deletes: []const []const u8 = &.{},
 };
 
 /// `source` is the file's name in the ESP root.
@@ -54,6 +56,8 @@ pub const Plan = struct {
     record_deletes: []const u32 = &.{},
     store_deletes: []const []const u8 = &.{},
     temporary_deletes: []const []const u8 = &.{},
+    /// Names in the ESP root.
+    esp_deletes: []const []const u8 = &.{},
     drops: []const snapshots.Drop = &.{},
     /// Set when the snapshots block was planned.
     snapshot_entries: ?SnapshotEntries = null,
@@ -90,6 +94,7 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
         .new_conf = null,
         .kernels = input.discovery.kernels,
         .skipped = input.discovery.skipped,
+        .esp_deletes = input.esp_deletes,
     };
 
     var snapshot_entries: ?[]const u8 = null;

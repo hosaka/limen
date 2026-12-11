@@ -301,6 +301,8 @@ pub const SnapshotState = struct {
     store_files: []const store.StoreFile,
     /// Relative to the ESP.
     temporary_files: []const []const u8,
+    /// The files in the ESP root, which `largest` comes from.
+    esp_files: []const layout.EspFile,
     largest: layout.Sizes,
     tz: ?*const std.tz.Tz,
 };
@@ -373,6 +375,7 @@ pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Confi
         .missing_modules = try recordsMissingModules(io, arena, target, config, found, records.records, failure),
         .store_files = store_files,
         .temporary_files = temporary.items,
+        .esp_files = esp_root_files,
         .largest = layout.largestFiles(.{ .esp_files = esp_root_files, .versions_with_modules = &.{} }),
         .tz = tz,
     };

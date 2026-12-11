@@ -230,7 +230,7 @@ const RepairJob = struct {
         const findings = readFindings(ctx, target, conf, env, &read_failure) catch |err| return report.failRead(ctx, outcome, err, read_failure);
         const repair = verify_mod.repairInput(ctx.arena, findings) catch return report.failOutOfMemory(ctx, outcome);
         var preface: report.Preface = .{};
-        const planned = switch (commands.readAndPlan(ctx, target, conf, env, .interactive, repair, &preface, outcome)) {
+        const planned = switch (commands.readAndPlan(ctx, target, conf, env, .interactive, .{ .repair = repair }, &preface, outcome)) {
             .planned => |planned| planned,
             .exit => |exit| return exit,
         };

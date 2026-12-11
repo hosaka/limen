@@ -58,7 +58,7 @@ fn executeFreeingFirst(io: Io, arena: Allocator, target: state.Target, conf: sta
     // A FAT file sync writes the allocation table but not the directory entry of a deleted file. Without this
     // sync a power cut could leave a deleted name pointing at clusters a copy now uses, and the next run would
     // free them twice.
-    try syncDeletions(io, arena, target, failure);
+    try syncDeletions(io, arena, target, p.esp_deletes.len > 0, failure);
     failure.deleting = false;
 
     try writeStore(io, arena, target, p, failure);
@@ -106,14 +106,16 @@ fn replaceConf(io: Io, arena: Allocator, conf: state.Conf, old_text: []const u8,
 // A deletion lost in a crash is planned again by the next run, so the directories are not synced after it.
 fn deleteUnreferenced(io: Io, arena: Allocator, target: state.Target, p: plan.Plan, failure: *Failure) error{Failed}!void {
     failure.deleting = true;
+    for (p.esp_deletes) |name| try deleteFromEsp(io, arena, target, name, failure);
     for (p.record_deletes) |num| try deleteFromEsp(io, arena, target, try recordPath(arena, num, failure), failure);
     for (p.store_deletes) |name| try deleteFromEsp(io, arena, target, try storePath(arena, name, failure), failure);
     for (p.store_replaces) |name| try deleteFromEsp(io, arena, target, try storePath(arena, name, failure), failure);
     for (p.temporary_deletes) |path| try deleteFromEsp(io, arena, target, path, failure);
 }
 
-fn syncDeletions(io: Io, arena: Allocator, target: state.Target, failure: *Failure) error{Failed}!void {
+fn syncDeletions(io: Io, arena: Allocator, target: state.Target, deleted_in_esp_root: bool, failure: *Failure) error{Failed}!void {
     failure.syncing = true;
+    if (deleted_in_esp_root) esp.syncDir(io, target.esp) catch |err| return fail(failure, arena, &.{target.esp_display}, err);
     for ([_][]const u8{ store.store_dir, store.records_dir }) |path| {
         // A directory fsync needs a real handle, which on this platform means opening it with iterate.
         var dir = target.esp.openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
@@ -457,6 +459,41 @@ test "a capture that frees store files deletes them before it copies" {
     try testing.expectEqualStrings("old\n", try readOrMissing(arena, tmp.dir, "limine.conf.old"));
     try testing.expect(try exists(tmp.dir, store.records_dir ++ "/7"));
     try testing.expect(!failure.interim);
+}
+
+test "kernel files the plan deletes go after limine.conf" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    const target = testTarget(&tmp);
+    var failure: Failure = undefined;
+    try tmp.dir.writeFile(io, .{ .sub_path = "limine.conf", .data = "old\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "vmlinuz-x", .data = "kernel" });
+    var p = testPlan(&.{}, "new\n");
+    p.esp_deletes = &.{"vmlinuz-x"};
+
+    try tmp.dir.createDir(io, "limine.conf.old", .default_dir);
+    try testing.expectError(error.Failed, execute(io, arena, target, target.conf.?, p, &failure));
+    try testing.expect(try exists(tmp.dir, "vmlinuz-x"));
+
+    try tmp.dir.deleteDir(io, "limine.conf.old");
+    try execute(io, arena, target, target.conf.?, p, &failure);
+    try testing.expectEqualStrings("new\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
+    try testing.expect(!try exists(tmp.dir, "vmlinuz-x"));
+
+    // The interim limine.conf keeps the new kernels block, which names no deleted kernel, so the first phase deletes
+    // the kernel files. A digest the source does not have makes the copy fail, which shows what happened before it.
+    try populateLimen(tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "vmlinuz-x", .data = "kernel" });
+    var two_phase = try twoPhasePlan(arena, @splat('0'));
+    two_phase.esp_deletes = &.{"vmlinuz-x"};
+    try testing.expectError(error.Failed, execute(io, arena, target, target.conf.?, two_phase, &failure));
+    try testing.expect(failure.interim);
+    try testing.expectEqualStrings("interim\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
+    try testing.expect(!try exists(tmp.dir, "vmlinuz-x"));
 }
 
 test "an interim text equal to limine.conf leaves the backup to the final write" {

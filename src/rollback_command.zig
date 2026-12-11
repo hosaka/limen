@@ -11,6 +11,7 @@ const Context = context.Context;
 const Exit = context.Exit;
 const Outcome = context.Outcome;
 const execute = @import("execute.zig");
+const layout = @import("layout.zig");
 const mountinfo = @import("mountinfo.zig");
 const report = @import("report.zig");
 const restore = @import("restore.zig");
@@ -23,9 +24,9 @@ const test_support = @import("test_support.zig");
 const reason = @import("reason.zig").reason;
 
 pub fn dispatch(ctx: *const Context, options: cli.Options) Exit {
-    if (options.finish or options.undo) {
-        const command = if (options.finish) "rollback --finish" else "rollback --undo";
-        ctx.err.print("limen: '{s}' is not implemented yet\n", .{command}) catch {};
+    if (options.finish) return finish(ctx);
+    if (options.undo) {
+        ctx.err.writeAll("limen: 'rollback --undo' is not implemented yet\n") catch {};
         return .failure;
     }
     return rollback(ctx, if (options.numbers.len > 0) options.numbers[0] else null);
@@ -300,6 +301,99 @@ fn rollbackPreface(
     };
 }
 
+pub fn finish(ctx: *const Context) Exit {
+    return commands.runLocked(ctx, .interactive, "rollback --finish", .normal_only, FinishJob{});
+}
+
+const FinishJob = struct {
+    pub fn run(_: FinishJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+        if (supportPrefix(ctx, env, outcome) == null) return .failure;
+
+        var read_failure: state.ReadFailure = undefined;
+        const conf_text = state.readConfText(ctx.io, ctx.arena, conf, &read_failure) catch |err| return report.failRead(ctx, outcome, err, read_failure);
+        const macro_value = switch (restore.rootOfConf(conf_text, ctx.config.cmdline_macro)) {
+            .by_path => |value| value,
+            .problem => |problem| {
+                // The snapshot number only appears in problems of a record, which rootOfConf never reports.
+                const why = restore_command.describeProblem(ctx, target, conf, env, 0, problem) catch return report.failOutOfMemory(ctx, outcome);
+                return outcome.fail(ctx, "{s}, nothing was changed", .{why});
+            },
+        };
+        const root_names = rootNames(ctx, conf, macro_value, outcome) orelse return .failure;
+        // A boot of the old root by hand, to recover a file from it, must never delete the root it runs from.
+        const running = runningRoot(ctx) catch return report.failOutOfMemory(ctx, outcome);
+        if (rollback_mod.finishRootProblem(root_names, running)) |problem|
+            return outcome.fail(ctx, "{s}, nothing was changed", .{describe(ctx, problem)});
+
+        const top_level = TopLevel.open(ctx, &.{root_names.broken}, &.{root_names.broken}, outcome) orelse return .failure;
+        defer top_level.close();
+        const finish_top = rollback_mod.finishTop(ctx.arena, root_names, top_level.top) catch return report.failOutOfMemory(ctx, outcome);
+        const delete_broken = switch (finish_top) {
+            .delete_broken => |delete| delete,
+            .problem => |problem| return outcome.fail(ctx, "{s}, nothing was changed", .{describe(ctx, problem)}),
+        };
+
+        var sync_preface: report.Preface = .{};
+        const planned = switch (commands.readAndPlan(ctx, target, conf, env, .interactive, .{ .delete_skipped = true }, &sync_preface, outcome)) {
+            .planned => |planned| planned,
+            .exit => |exit| return exit,
+        };
+        const preface = finishPreface(ctx.arena, target, root_names, planned.deleted_kernels, delete_broken) catch
+            return report.failOutOfMemory(ctx, outcome);
+        report.explain(ctx, target, conf, planned.input, planned.largest, planned.plan);
+        if (ctx.dry_run) {
+            report.printPlanned(ctx, target, conf, planned.input, planned.plan, preface);
+            return .ok;
+        }
+
+        // The old root goes last, so that a failure on the ESP leaves it in place for the next run to delete.
+        var failure: execute.Failure = undefined;
+        execute.execute(ctx.io, ctx.arena, target, conf, planned.plan, &failure) catch
+            return report.failExecution(ctx, target, conf, planned.input, planned.plan, failure, preface, outcome);
+        if (delete_broken) top_level.destroy(ctx.io, root_names.broken) catch |err| return outcome.fail(
+            ctx,
+            "could not delete the old root {s}: {s}, run 'limen rollback --finish' again to delete it",
+            .{ root_names.broken, reason(err) },
+        );
+        return report.printDone(ctx, target, conf, planned.input, planned.plan, preface, outcome);
+    }
+};
+
+fn finishPreface(
+    arena: Allocator,
+    target: state.Target,
+    root_names: rollback_mod.Names,
+    deleted_kernels: []const layout.Kernel,
+    delete_broken: bool,
+) Allocator.Error!report.Preface {
+    if (deleted_kernels.len == 0 and !delete_broken) {
+        const nothing = "limen: nothing to finish\n";
+        return .{ .planned = nothing, .done = nothing, .log = "nothing to finish" };
+    }
+    var planned: Io.Writer.Allocating = .init(arena);
+    var done: Io.Writer.Allocating = .init(arena);
+    var deleted: std.ArrayList([]const u8) = .empty;
+    for (deleted_kernels) |kernel| {
+        const names = try rollback_mod.skippedFiles(arena, &.{kernel});
+        const files = try restore_command.joinFiles(arena, target, names);
+        planned.writer.print("limen: would delete {s} (no modules for {s})\n", .{ files, kernel.version }) catch return error.OutOfMemory;
+        done.writer.print("limen: deleted {s} (no modules for {s})\n", .{ files, kernel.version }) catch return error.OutOfMemory;
+        try deleted.appendSlice(arena, names);
+    }
+    if (delete_broken) {
+        planned.writer.print("limen: would delete the old root {s}\n", .{root_names.broken}) catch return error.OutOfMemory;
+        done.writer.print("limen: deleted the old root {s}\n", .{root_names.broken}) catch return error.OutOfMemory;
+        try deleted.append(arena, try std.fmt.allocPrint(arena, "the old root {s}", .{root_names.broken}));
+    }
+    var log: Io.Writer.Allocating = .init(arena);
+    log.writer.writeAll("deleted ") catch return error.OutOfMemory;
+    for (deleted.items, 0..) |item, i| {
+        if (i > 0) log.writer.writeAll(if (i == deleted.items.len - 1) " and " else ", ") catch return error.OutOfMemory;
+        log.writer.writeAll(item) catch return error.OutOfMemory;
+    }
+    return .{ .planned = planned.written(), .done = done.written(), .log = log.written() };
+}
+
 /// The subvolume prefix of the snapshots, after failing the run when snapshot support is not active.
 fn supportPrefix(ctx: *const Context, env: snapshots.Environment, outcome: *Outcome) ?[]const u8 {
     if (report.inactiveSupport(ctx, env.support)) |inactive| {
@@ -330,14 +424,17 @@ fn bootOf(ctx: *const Context, env: snapshots.Environment) Allocator.Error!rollb
     return switch (env.booted) {
         .snapshot => .snapshot,
         .replaced_root => |running| .{ .replaced = running },
-        .normal => {
-            const live = ctx.live orelse return .{ .normal = .{ .running = null, .booted = null } };
-            return .{ .normal = .{
-                .running = rollback_mod.runningRoot(try mountinfo.parse(ctx.arena, live.mountinfo)),
-                .booted = cmdline.rootflagsSubvol(live.cmdline),
-            } };
-        },
+        .normal => .{ .normal = .{
+            .running = try runningRoot(ctx),
+            .booted = if (ctx.live) |live| cmdline.rootflagsSubvol(live.cmdline) else null,
+        } },
     };
+}
+
+/// The subvolume the running system's `/` is mounted from, null when that is not a btrfs subvolume.
+fn runningRoot(ctx: *const Context) Allocator.Error!?[]const u8 {
+    const live = ctx.live orelse return null;
+    return rollback_mod.runningRoot(try mountinfo.parse(ctx.arena, live.mountinfo));
 }
 
 fn describe(ctx: *const Context, problem: rollback_mod.Problem) []const u8 {
@@ -600,6 +697,44 @@ test "putting the old root back syncs once more after a failed sync" {
     try testing.expectEqual(PutBack{ .failed = error.DeviceBusy }, putBack(testing.io, &not_exchanged, names));
     try testing.expectEqual(0, not_exchanged.syncs);
     try testing.expect(!not_exchanged.destroyed);
+}
+
+test "finishing names every deleted file and the old root" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const target: state.Target = .{ .root = undefined, .root_display = "", .esp = undefined, .esp_display = "/boot", .conf = null };
+    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const kernels = [_]layout.Kernel{
+        .{
+            .version = "6.18.67_1",
+            .vmlinuz = .{ .name = "vmlinuz-6.18.67_1", .size = 1 },
+            .initramfs = .{ .name = "initramfs-6.18.67_1.img", .size = 1 },
+        },
+        .{ .version = "6.18.66_1", .vmlinuz = .{ .name = "vmlinuz-6.18.66_1", .size = 1 }, .initramfs = null },
+    };
+
+    const all = try finishPreface(arena, target, names, &kernels, true);
+    try testing.expectEqualStrings(
+        "limen: would delete /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)\n" ++
+            "limen: would delete /boot/vmlinuz-6.18.66_1 (no modules for 6.18.66_1)\n" ++
+            "limen: would delete the old root /@.broken\n",
+        all.planned,
+    );
+    try testing.expectEqualStrings(
+        "limen: deleted /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)\n" ++
+            "limen: deleted /boot/vmlinuz-6.18.66_1 (no modules for 6.18.66_1)\n" ++
+            "limen: deleted the old root /@.broken\n",
+        all.done,
+    );
+    try testing.expectEqualStrings("deleted vmlinuz-6.18.67_1, initramfs-6.18.67_1.img, vmlinuz-6.18.66_1 and the old root /@.broken", all.log);
+    try testing.expectEqualStrings("deleted vmlinuz-6.18.66_1", (try finishPreface(arena, target, names, kernels[1..], false)).log);
+    try testing.expectEqualStrings("deleted the old root /@.broken", (try finishPreface(arena, target, names, &.{}, true)).log);
+
+    const nothing = try finishPreface(arena, target, names, &.{}, false);
+    try testing.expectEqualStrings("limen: nothing to finish\n", nothing.planned);
+    try testing.expectEqualStrings("limen: nothing to finish\n", nothing.done);
+    try testing.expectEqualStrings("nothing to finish", nothing.log);
 }
 
 test "the problems no golden case reaches read as the spec words them" {

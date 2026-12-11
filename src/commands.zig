@@ -21,6 +21,7 @@ const test_support = @import("test_support.zig");
 const initramfs = @import("initramfs.zig");
 const report = @import("report.zig");
 const verify_mod = @import("verify.zig");
+const rollback = @import("rollback.zig");
 const reason = @import("reason.zig").reason;
 
 /// The snapshot environment of the running system, whose `snapshots_dir` lies under the root.
@@ -130,6 +131,7 @@ fn appendLog(ctx: *const Context, command: []const u8, outcome: []const u8) void
 pub const SnapshotRead = struct {
     snapshots: plan_mod.Snapshots = .copy,
     temporary_files: []const []const u8 = &.{},
+    esp_files: []const layout.EspFile = &.{},
     largest: layout.Sizes = .{ .vmlinuz = 0, .initramfs = 0 },
 };
 
@@ -164,6 +166,7 @@ pub fn readSnapshotInput(
     return .{
         .snapshots = .{ .active = activeSnapshotInput(ctx, read, space.free, input.title, parsed.macro_value, subvol_prefix) },
         .temporary_files = read.temporary_files,
+        .esp_files = read.esp_files,
         .largest = read.largest,
     };
 }
@@ -194,25 +197,34 @@ pub fn activeSnapshotInput(
     };
 }
 
+/// What a command that includes the sync changes in what the sync plans.
+pub const Amend = struct {
+    /// The damaged and restorable store files, for verify's repair.
+    repair: ?verify_mod.Repair = null,
+    /// Deletes the files of the kernels the sync skips and counts their space as free, for rollback --finish.
+    delete_skipped: bool = false,
+};
+
 pub const Planned = struct {
     input: plan_mod.SyncInput,
     plan: plan_mod.Plan,
     largest: layout.Sizes,
     records_planned: bool,
+    /// The skipped kernels whose files the plan deletes.
+    deleted_kernels: []const layout.Kernel = &.{},
 };
 
 pub const ReadAndPlan = union(enum) { planned: Planned, exit: Exit };
 
-/// Reads limine.conf and the snapshot state and plans the sync, which verify's repair shares with `sync`: `repair`
-/// amends the active snapshot input with the damaged and restorable store files before planning. A failure is
-/// reported through `outcome` and comes back as the exit.
+/// Reads limine.conf and the snapshot state and plans the sync, which verify's repair and rollback --finish share
+/// with `sync`, amended as `amend` says. A failure is reported through `outcome` and comes back as the exit.
 pub fn readAndPlan(
     ctx: *const Context,
     target: state.Target,
     conf: state.Conf,
     env: snapshots.Environment,
     mode: Mode,
-    repair: ?verify_mod.Repair,
+    amend: Amend,
     preface: *report.Preface,
     outcome: *Outcome,
 ) ReadAndPlan {
@@ -235,12 +247,8 @@ pub fn readAndPlan(
         break :fallback SnapshotRead{};
     };
     const records_planned = snapshot_read.snapshots == .active;
-    if (records_planned) {
-        if (repair) |amend| {
-            snapshot_read.snapshots.active.damaged = amend.damaged;
-            snapshot_read.snapshots.active.restorable = amend.restorable;
-        }
-    }
+    const largest = amendInput(ctx, &input, &snapshot_read, amend) catch
+        return .{ .exit = withLogSuffix(ctx, outcome, preface.*, report.failOutOfMemory(ctx, outcome)) };
     input.snapshots = snapshot_read.snapshots;
     input.temporary_files = snapshot_read.temporary_files;
 
@@ -250,12 +258,46 @@ pub fn readAndPlan(
         .ok => |planned| planned,
         .problem => |problem| return .{ .exit = withLogSuffix(ctx, outcome, preface.*, report.failProblem(ctx, target, conf, mode, input, problem, outcome)) },
     };
-    return .{ .planned = .{ .input = input, .plan = planned, .largest = snapshot_read.largest, .records_planned = records_planned } };
+    var deleted_kernels: []const layout.Kernel = &.{};
+    if (amend.delete_skipped) {
+        // No warning names a skipped kernel whose files the run deletes.
+        deleted_kernels = input.discovery.skipped;
+        input.discovery.skipped = &.{};
+    }
+    return .{ .planned = .{
+        .input = input,
+        .plan = planned,
+        .largest = largest,
+        .records_planned = records_planned,
+        .deleted_kernels = deleted_kernels,
+    } };
+}
+
+/// Amends the sync input and the snapshot read before planning, and returns the largest kernel files that the
+/// automatic reserve is computed from.
+fn amendInput(ctx: *const Context, input: *plan_mod.SyncInput, snapshot_read: *SnapshotRead, amend: Amend) Allocator.Error!layout.Sizes {
+    if (amend.delete_skipped) input.esp_deletes = try rollback.skippedFiles(ctx.arena, input.discovery.skipped);
+    switch (snapshot_read.snapshots) {
+        .copy, .empty => {},
+        .active => |*active| {
+            if (amend.repair) |repair| {
+                active.damaged = repair.damaged;
+                active.restorable = repair.restorable;
+            }
+            if (amend.delete_skipped) {
+                const space = try rollback.finishSpace(ctx.arena, snapshot_read.esp_files, input.esp_deletes);
+                active.free += space.freed;
+                active.reserve = reserve.bytes(ctx.config.reserve, space.largest);
+                return space.largest;
+            }
+        },
+    }
+    return snapshot_read.largest;
 }
 
 fn syncLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, mode: Mode, outcome: *Outcome) Exit {
     var preface: report.Preface = .{};
-    const planned = switch (readAndPlan(ctx, target, conf, env, mode, null, &preface, outcome)) {
+    const planned = switch (readAndPlan(ctx, target, conf, env, mode, .{}, &preface, outcome)) {
         .planned => |planned| planned,
         .exit => |exit| return exit,
     };

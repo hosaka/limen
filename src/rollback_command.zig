@@ -11,6 +11,7 @@ const Context = context.Context;
 const Exit = context.Exit;
 const Outcome = context.Outcome;
 const execute = @import("execute.zig");
+const join = @import("join.zig");
 const layout = @import("layout.zig");
 const mountinfo = @import("mountinfo.zig");
 const report = @import("report.zig");
@@ -465,13 +466,10 @@ fn finishPrefaces(
 
 fn deletedLog(arena: Allocator, deleted: []const []const u8) Allocator.Error![]const u8 {
     if (deleted.len == 0) return "";
-    var log: std.ArrayList(u8) = .empty;
-    try log.appendSlice(arena, "deleted ");
-    for (deleted, 0..) |item, i| {
-        if (i > 0) try log.appendSlice(arena, if (i == deleted.len - 1) " and " else ", ");
-        try log.appendSlice(arena, item);
-    }
-    return log.items;
+    var log: Io.Writer.Allocating = .init(arena);
+    log.writer.writeAll("deleted ") catch return error.OutOfMemory;
+    join.write(&log.writer, deleted, "{s}") catch return error.OutOfMemory;
+    return log.written();
 }
 
 pub fn undo(ctx: *const Context) Exit {
@@ -721,7 +719,7 @@ fn writeProblem(w: *Io.Writer, macro_name: []const u8, problem: rollback_mod.Pro
         .broken_exists => |broken| try w.print("{s} exists from an earlier rollback, run 'limen rollback --finish' to delete it", .{broken}),
         .no_broken => |broken| try w.print("no rollback to undo, {s} does not exist", .{broken}),
         .nested_in_broken => |nested| {
-            for (nested.nested, 0..) |path, i| try w.print("{s}{s}", .{ if (i == 0) "" else " and ", path });
+            try join.write(w, nested.nested, "{s}");
             if (nested.nested.len == 1) {
                 try w.print(" is a subvolume, move it into {s} or delete it", .{nested.root});
             } else {
@@ -1486,6 +1484,10 @@ test "the problems no golden case reaches read as the spec words them" {
     try testing.expectEqualStrings(
         "/@.broken/a and /@.broken/b are subvolumes, move them into /@ or delete them",
         describe(&ctx, .{ .nested_in_broken = .{ .nested = &.{ "/@.broken/a", "/@.broken/b" }, .root = "/@" } }),
+    );
+    try testing.expectEqualStrings(
+        "/@.broken/a, /@.broken/b and /@.broken/c are subvolumes, move them into /@ or delete them",
+        describe(&ctx, .{ .nested_in_broken = .{ .nested = &.{ "/@.broken/a", "/@.broken/b", "/@.broken/c" }, .root = "/@" } }),
     );
     try testing.expectEqualStrings(
         "/@.broken is the default subvolume of the file system, make /@ the default first with 'btrfs subvolume set-default /'",

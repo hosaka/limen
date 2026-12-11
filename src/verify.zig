@@ -6,6 +6,7 @@ const record = @import("record.zig");
 const store = @import("store.zig");
 const layout = @import("layout.zig");
 const snapshots = @import("snapshots.zig");
+const join = @import("join.zig");
 const list = @import("list.zig");
 const fuzz_support = @import("fuzz_support.zig");
 
@@ -113,13 +114,6 @@ fn plural(count: usize, singular: []const u8, many: []const u8) []const u8 {
     return if (count == 1) singular else many;
 }
 
-fn writeJoined(w: *Io.Writer, items: anytype, comptime fmt: []const u8) Io.Writer.Error!void {
-    for (items, 0..) |item, index| {
-        if (index > 0) try w.writeAll(if (index == items.len - 1) " and " else ", ");
-        try w.print(fmt, .{item});
-    }
-}
-
 fn writeStoreLine(w: *Io.Writer, check: StoreCheck, paths: Paths) Io.Writer.Error!void {
     const file = check.file;
     try w.print("limen: {s}/{s}/{s} is {s} ({s} of {s} ", .{
@@ -130,9 +124,9 @@ fn writeStoreLine(w: *Io.Writer, check: StoreCheck, paths: Paths) Io.Writer.Erro
         @tagName(file.role),
         plural(file.nums.len, "snapshot", "snapshots"),
     });
-    try writeJoined(w, file.nums, "{d}");
+    try join.write(w, file.nums, "{d}");
     try w.print(", {s} ", .{plural(file.kernels.len, "kernel", "kernels")});
-    try writeJoined(w, file.kernels, "{s}");
+    try join.write(w, file.kernels, "{s}");
     if (check.source) |source| {
         try w.print("), {s}/{s} can restore it\n", .{ paths.esp, source.name });
     } else {
@@ -181,7 +175,7 @@ fn writeSummary(w: *Io.Writer, findings: Findings, repairable: Repairable) Io.Wr
     var written: usize = 0;
     for (parts, 0..) |count, which| {
         if (count == 0) continue;
-        if (written > 0) try w.writeAll(if (written == present - 1) " and " else ", ");
+        try w.writeAll(join.separator(written, present));
         written += 1;
         switch (which) {
             0 => {

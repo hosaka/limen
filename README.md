@@ -288,21 +288,23 @@ It needs:
 - The snapshots in a subvolume of their own outside the root, such as `@snapshots` mounted at `/.snapshots` next to `@`, as in the example under [Snapshot entries](#snapshot-entries). With snapper's default layout, `/.snapshots` is nested in the root subvolume, and the swap would move every snapshot into `@.old` with the old root.
 - Active snapshot support, the same as for snapshot entries.
 
-Check the plan first, then roll back. From a normal boot, name the snapshot:
+From a normal boot, name the snapshot:
 
 ```sh
-sudo limen rollback --dry-run 12
 sudo limen rollback 12
 ```
 
 In the boot of snapshot 12's entry, leave the number out and limen rolls back to the snapshot it booted:
 
 ```sh
-sudo limen rollback --dry-run
 sudo limen rollback
 ```
 
-Before it changes anything, limen shows the plan and asks, and scripts, which have no terminal to answer on, pass `--yes`.
+Before it changes anything, limen shows the plan and asks `[y/N]`. Answer `n` and nothing is changed. Scripts have no terminal to answer on, so they pass `--yes`. To see the new limine.conf as well, without being asked, add `--dry-run`:
+
+```sh
+sudo limen rollback --dry-run 12
+```
 
 Then reboot into the entry limen names. Once you have checked the rolled-back system, run
 

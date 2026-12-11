@@ -1218,7 +1218,8 @@ limen: reboot into the Linux entry now, changes made before the reboot stay in /
 limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back
 ```
 
-The host-only initramfs may keep the old root's subvolume id until it is rebuilt, which the `rootflags=subvol=` of `${<cmdline_macro>}` overrides, so no rebuild is needed.
+The host-only initramfs may keep the old root's subvolume id until it is rebuilt, which the `rootflags=subvol=` of
+`${<cmdline_macro>}` overrides, so no rebuild is needed.
 
 The log line names N, the restored files and the old root. With `--dry-run` it prints what it would copy, swap,
 restore and replace, the warnings, and the new limine.conf, and changes nothing. It takes no lock, but it needs
@@ -1250,7 +1251,7 @@ then `deleted the old root /@.old`, then the lines of `sync`. Before it deletes 
 `--yes`, says `nothing to finish` before the lines of `sync`, and exits 0. If deleting `<P>.old` fails, limen prints what it
 deleted and the lines of `sync`, then fails with
 `could not delete the old root /@.old: <reason>, run 'limen rollback --finish' again to delete it`. `--dry-run`
-behaves as for `rollback`. `list` run as root shows a rollback line while `<P>.old` exists
+behaves as for `rollback`. `list` run as root in a normal boot shows a rollback line while `<P>.old` exists
 ([section 10](#10-command-line-interface)).
 
 **`rollback --undo`** is the way back when the rolled-back system does not work. It exchanges `<P>` and `<P>.old`
@@ -1287,9 +1288,10 @@ limen: reboot into the Linux entry, then run 'limen rollback --finish' to delete
 ```
 
 In the replaced-root state, the old root is the running one, so the exchange ends that state, and the closing line
-leaves out the reboot, as in `limen: run 'limen rollback --finish' to delete /@.old`. A power cut between the exchange and the new limine.conf leaves P and the kernel entries out
-of step. Each `--undo` swaps and then renders for the root that ends up as P, so two more runs from a snapshot boot
-end where the interrupted one would have. `--dry-run` behaves as for `rollback`.
+leaves out the reboot, as in `limen: run 'limen rollback --finish' to delete /@.old`. A power cut between the exchange
+and the new limine.conf leaves P and the kernel entries out of step. Each `--undo` swaps and then renders for the root
+that ends up as P, so two more runs from a snapshot boot end where the interrupted one would have. `--dry-run` behaves
+as for `rollback`.
 
 The README's [Rolling back to a snapshot](../README.md#rolling-back-to-a-snapshot) describes `limen rollback` and
 `--finish`, with their requirements and caveats. The commands of the manual procedure leave the README, and
@@ -1531,18 +1533,18 @@ snapshots
 The first line is `booted   normal (kernel V)` or `booted   snapshot N (kernel V)`, with V from
 `/proc/sys/kernel/osrelease` (`booted   snapshot (kernel V)` when N is unknown, and
 `booted   normal (kernel V), the root was replaced, reboot first` in the replaced-root state of
-[section 8.11](#811-rolling-back)). `list --root` leaves it out:
-the running system's boot says nothing about the target. Run as root, on the running system, outside the
-replaced-root state, with active snapshot support and a conf whose macro names P by path, `list` mounts the btrfs
-top level and prints `rollback <P>.old is left from a rollback, 'limen rollback --finish' deletes it, 'limen rollback --undo' swaps it back`
+[section 8.11](#811-rolling-back)). `list --root` leaves it out: the running system's boot says nothing about the
+target. Run as root, on the running system, in a normal boot, with active snapshot support and a conf whose macro
+names P by path, `list` mounts the btrfs top level and prints
+`rollback <P>.old is left from a rollback, 'limen rollback --finish' deletes it, 'limen rollback --undo' swaps it back`
 after the config line while `<P>.old` exists. When the top level cannot be mounted or read, the line reads
-`rollback unknown: <reason>` and the run still succeeds. Otherwise there is no rollback line. The esp line names the store's size and file count
-when the store has files. The snapshots section is there only when snapshot support is active and limine.conf
-has the snapshots pair, and it shows what `sync` would render, taken from the same plan: each entry's kernel,
-or `no entry` with the reason limen knows (`invalid info.xml`, `skip_types`,
-`no modules for any kernel on the ESP`, or the reason `sync` would drop the record, such as
-`store file missing`). A snapshot that was never captured shows a bare `no entry`. Dates are local time, or
-UTC with a `UTC` suffix when `/etc/localtime` cannot be read. `list` takes no lock and needs no root.
+`rollback unknown: <reason>` and the run still succeeds. Otherwise there is no rollback line. The esp line names the
+store's size and file count when the store has files. The snapshots section is there only when snapshot support is
+active and limine.conf has the snapshots pair, and it shows what `sync` would render, taken from the same plan: each
+entry's kernel, or `no entry` with the reason limen knows (`invalid info.xml`, `skip_types`,
+`no modules for any kernel on the ESP`, or the reason `sync` would drop the record, such as `store file missing`). A
+snapshot that was never captured shows a bare `no entry`. Dates are local time, or UTC with a `UTC` suffix when
+`/etc/localtime` cannot be read. `list` takes no lock and needs no root.
 
 Without root, `list` may be unable to read the snapshot data (a snapshot directory or `info.xml` that only root
 can read, or limine.conf itself, in which case it does not know whether the snapshots pair exists). The `could not
@@ -1953,7 +1955,7 @@ To make snapshot N the live root again, from a snapshot boot of N (the live `@` 
 ```sh
 doas limen --dry-run restore-kernels N  # check first, nothing is moved yet
 doas mount -o subvolid=5 /dev/nvme1n1p3 /mnt
-doas mv /mnt/@ /mnt/@.old            # keep the old root until the rollback is confirmed
+doas mv /mnt/@ /mnt/@.old               # keep the old root until the rollback is confirmed
 doas btrfs subvolume snapshot /mnt/@snapshots/N/snapshot /mnt/@
 doas limen restore-kernels N
 doas umount /mnt

@@ -198,4 +198,5 @@ test {
     _ = @import("verify.zig");
     _ = @import("verify_command.zig");
     _ = @import("rollback.zig");
+    _ = @import("btrfs.zig");
 }

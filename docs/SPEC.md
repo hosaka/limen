@@ -259,6 +259,10 @@ Never use <https://ziglang.org/documentation/master/>, and don't trust snippets 
 | Time zones | `std.tz.Tz.parse(allocator, reader)` | Parses TZif, for `/etc/localtime`. |
 | Dropping a file's cached pages | `std.os.linux.fadvise(fd, 0, 0, std.os.linux.POSIX_FADV.DONTNEED)` | Returns a raw `usize`, check it with `std.os.linux.errno`. For `verify`, which must hash what the device holds ([section 8.10](#810-verifying-the-store)). Isolate it in one small function like `statfs`. |
 | Free space | none | There is no `statfs` wrapper. Use `std.os.linux.syscall2(.statfs, …)` with a local `extern struct` that matches the kernel's x86_64 `struct statfs`, isolated in one small function. |
+| Detached mount | `std.os.linux.fsopen`, `fsconfig`, `fsmount` | Return raw `usize`, check with `std.os.linux.errno`. `MOUNT_ATTR` has no defaults, pass `@bitCast(@as(u32, 0))`. `fsmount` gives an `O_PATH` fd, so open `.` below it for ioctls and `syncfs`. For `rollback` ([section 8.11](#811-rolling-back)). |
+| Exchange two names | `std.os.linux.renameat2(…, .{ .EXCHANGE = true })` | Raw `usize`. |
+| Sync a file system | `std.os.linux.syncfs(fd)` | Raw `usize`, refuses an `O_PATH` fd. |
+| btrfs ioctls | `std.os.linux.ioctl(fd, request, @intFromPtr(&args))`, `std.os.linux.IOCTL.IOW` and `IOWR` | Local `extern struct`s matching `include/uapi/linux/btrfs.h`, all in `src/btrfs.zig`. Not on an `O_PATH` fd: `Dir.openDir` with `.iterate = true` gives a real one. |
 | XML | none | Write the small extractor described in [section 8.3](#83-snapshot-metadata). |
 | Tests | `test "…" { … }` blocks, `std.testing` | `zig build test`. |
 

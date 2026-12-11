@@ -18,6 +18,11 @@ pub fn reason(err: anyerror) []const u8 {
         error.CopyCorrupt => "the copy did not read back the same",
         error.StoreFileDamaged => "the store file does not match its digest",
         error.CachedPagesKept => "its cached pages could not be dropped to read it from the device",
+        error.DirNotEmpty => "directory not empty",
+        error.PathAlreadyExists => "already exists",
+        error.NotBtrfs => "not a btrfs file system",
+        error.DeviceBusy => "in use",
+        error.NoDevice => "no such device",
         else => @errorName(err),
     };
 }
@@ -54,6 +59,14 @@ test "store copy errors" {
 
 test "a file whose cache stays reads as a sentence" {
     try std.testing.expectEqualStrings("its cached pages could not be dropped to read it from the device", reason(error.CachedPagesKept));
+}
+
+test "btrfs errors read as sentences" {
+    try std.testing.expectEqualStrings("directory not empty", reason(error.DirNotEmpty));
+    try std.testing.expectEqualStrings("already exists", reason(error.PathAlreadyExists));
+    try std.testing.expectEqualStrings("not a btrfs file system", reason(error.NotBtrfs));
+    try std.testing.expectEqualStrings("in use", reason(error.DeviceBusy));
+    try std.testing.expectEqualStrings("no such device", reason(error.NoDevice));
 }
 
 test "other errors fall back to the error name" {

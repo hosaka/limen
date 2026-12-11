@@ -208,4 +208,5 @@ test {
     _ = @import("rollback_command.zig");
     _ = @import("btrfs.zig");
     _ = @import("join.zig");
+    _ = @import("scan.zig");
 }

@@ -1,0 +1,83 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+usr/lib/modules/6.18.67_1/modules.builtin
+run/
+var/log/
+boot/limen/store/f69997d628e7fd613d62a7a2f9503c8a <<< vmlinuz 6.18.60_1
+boot/limen/store/7b240eedc600957ebeb0e2b9b1c8b57a <<< initramfs 6.18.60_1
+.snapshots/12/info.xml <<< <?xml version="1.0"?><snapshot><type>single</type><num>12</num><date>2026-12-01 09:00:00</date><description>before update</description><cleanup>number</cleanup></snapshot>
+.snapshots/12/snapshot/usr/lib/modules/6.18.60_1/modules.builtin
+top/@/etc/marker <<< old root
+top/@snapshots/12/snapshot/
+top/@/var/lib/machines/
+--- file boot/limen/records/12
+limen 1
+kernel 6.18.60_1
+vmlinuz f69997d628e7fd613d62a7a2f9503c8a68d5e5ca9571ae18cef450237a6fffafec17f59e0fb135a5106ba3d3d179ff9c83dcdec7dc39c5dba2e7701b34b0722a
+initramfs 7b240eedc600957ebeb0e2b9b1c8b57a77267143a90e44e43842991414f0b2e42878083176310a96f632b47fa0a45a715e26e26b446a20f0422921b85ea2a63f
+--- top level
+subvolume /@ 256
+subvolume /@snapshots/12/snapshot 260
+subvolume /@/var/lib/machines 258
+--- mountinfo
+28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@
+33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
+35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=259,subvol=/@snapshots
+--- cmdline
+root=UUID=abc rootflags=subvol=/@ rw quiet
+--- command
+rollback --dry-run 12
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- expected
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- stdout
+limen: would copy /@snapshots/12/snapshot to /@.broken and exchange it with /@
+limen: would restore /boot/vmlinuz-6.18.60_1 and /boot/initramfs-6.18.60_1.img from snapshot 12
+limen: kernel 6.18.60_1 is the default, no older kernels
+limen: /boot/EFI/limine/limine.conf would change to:
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.60_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.60_1
+    module_path: boot():/initramfs-6.18.60_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- stderr
+limen: warning: /@/var/lib/machines is a subvolume, which snapshot 12 does not contain, it stays in /@.broken
+limen: warning: skipped /boot/vmlinuz-6.18.67_1: no modules for 6.18.67_1
+--- log

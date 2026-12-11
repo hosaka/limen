@@ -5,9 +5,12 @@ const Allocator = std.mem.Allocator;
 const Config = @import("config.zig").Config;
 const snapshots = @import("snapshots.zig");
 const esp_files = @import("esp.zig");
+const rollback = @import("rollback.zig");
 
 pub const Exit = enum(u8) { ok = 0, failure = 1, usage = 2 };
 pub const Mode = enum { interactive, hook, plugin };
+/// What a rollback finds on the btrfs top level, given instead of mounting it.
+pub const TopLevelOverride = struct { top: rollback.Top, dir: Dir };
 
 pub const Context = struct {
     io: Io,
@@ -24,6 +27,7 @@ pub const Context = struct {
     osrelease: ?[]const u8 = null,
     live: ?snapshots.Live = null,
     space_override: ?esp_files.Space = null,
+    top_level_override: ?TopLevelOverride = null,
     privileged: bool = true,
 };
 

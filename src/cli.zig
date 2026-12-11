@@ -2,7 +2,7 @@ const std = @import("std");
 const testing = std.testing;
 const fuzz_support = @import("fuzz_support.zig");
 
-pub const Command = enum { sync, list, init, capture, eliminate, restore_kernels, verify, kernel_hook, snapper_plugin };
+pub const Command = enum { sync, list, init, capture, eliminate, restore_kernels, verify, rollback, kernel_hook, snapper_plugin };
 
 pub const Options = struct {
     dry_run: bool = false,
@@ -12,6 +12,8 @@ pub const Options = struct {
     cmdline: ?[]const u8 = null,
     force: bool = false,
     repair: bool = false,
+    finish: bool = false,
+    undo: bool = false,
     numbers: []const u32 = &.{},
     plugin_args: []const []const u8 = &.{},
 };
@@ -51,6 +53,12 @@ pub const help_text =
     \\                       the kernel files and the EFI binary. --repair restores
     \\                       damaged store files from matching ESP files, drops the
     \\                       entries it cannot repair and does what sync does.
+    \\  rollback [<N>]       Make a writable copy of snapshot N the root subvolume,
+    \\                       keep the old root as <root>.broken and restore N's
+    \\                       kernels (without N: the booted snapshot). --finish,
+    \\                       after the reboot, deletes the old root and the kernel
+    \\                       files that only it had modules for. --undo puts the
+    \\                       old root back.
     \\
     \\Integration entry points (run by hooks and plugins, not meant to be typed):
     \\  kernel-hook [<argument>...]
@@ -77,7 +85,7 @@ const value_options = [_]struct { short: ?[]const u8, long: []const u8, option: 
 };
 
 fn takesNumbers(command: Command) bool {
-    return command == .capture or command == .eliminate or command == .restore_kernels;
+    return command == .capture or command == .eliminate or command == .restore_kernels or command == .rollback;
 }
 
 pub fn snapshotNumber(arg: []const u8) ?u32 {
@@ -112,6 +120,14 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
 
         if (std.mem.eql(u8, arg, "--repair")) {
             options.repair = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--finish")) {
+            options.finish = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--undo")) {
+            options.undo = true;
             continue;
         }
 
@@ -158,6 +174,8 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
             .restore_kernels
         else if (std.mem.eql(u8, arg, "verify"))
             .verify
+        else if (std.mem.eql(u8, arg, "rollback"))
+            .rollback
         else if (std.mem.eql(u8, arg, "kernel-hook"))
             .kernel_hook
         else if (std.mem.eql(u8, arg, "snapper-plugin"))
@@ -177,9 +195,16 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
         return .{ .usage_error = "'--force' only applies to capture and restore-kernels" };
     }
     if (options.repair and chosen != .verify) return .{ .usage_error = "'--repair' only applies to verify" };
+    if (options.finish and chosen != .rollback) return .{ .usage_error = "'--finish' only applies to rollback" };
+    if (options.undo and chosen != .rollback) return .{ .usage_error = "'--undo' only applies to rollback" };
+    if (options.finish and options.undo) return .{ .usage_error = "'--finish' and '--undo' cannot be combined" };
     if (chosen == .restore_kernels) {
         if (numbers.items.len == 0) return .{ .usage_error = "'restore-kernels' needs a snapshot number" };
         if (numbers.items.len > 1) return .{ .usage_error = "'restore-kernels' takes one snapshot number" };
+    } else if (chosen == .rollback) {
+        if (options.finish and numbers.items.len > 0) return .{ .usage_error = "'rollback --finish' takes no snapshot number" };
+        if (options.undo and numbers.items.len > 0) return .{ .usage_error = "'rollback --undo' takes no snapshot number" };
+        if (numbers.items.len > 1) return .{ .usage_error = "'rollback' takes at most one snapshot number" };
     } else if (takesNumbers(chosen) and numbers.items.len == 0) {
         return usageError(arena, "'{s}' needs at least one snapshot number", .{@tagName(chosen)});
     }
@@ -315,6 +340,33 @@ test "restore-kernels takes one snapshot number and --force" {
     try testing.expect(forced.run.options.force);
 }
 
+test "rollback takes at most one number and --finish or --undo" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const booted = try parse(arena, &.{"rollback"});
+    try testing.expectEqual(Command.rollback, booted.run.command);
+    try testing.expectEqual(0, booted.run.options.numbers.len);
+    const named = try parse(arena, &.{ "rollback", "4" });
+    try testing.expectEqual(Command.rollback, named.run.command);
+    try testing.expectEqualSlices(u32, &.{4}, named.run.options.numbers);
+    const finished = try parse(arena, &.{ "rollback", "--finish" });
+    try testing.expect(finished.run.options.finish and !finished.run.options.undo);
+    const undone = try parse(arena, &.{ "--undo", "rollback" });
+    try testing.expect(undone.run.options.undo and !undone.run.options.finish);
+
+    const cases = [_]struct { args: []const []const u8, message: []const u8 }{
+        .{ .args = &.{ "rollback", "4", "5" }, .message = "'rollback' takes at most one snapshot number" },
+        .{ .args = &.{ "rollback", "--finish", "4" }, .message = "'rollback --finish' takes no snapshot number" },
+        .{ .args = &.{ "rollback", "--undo", "4" }, .message = "'rollback --undo' takes no snapshot number" },
+        .{ .args = &.{ "rollback", "--finish", "--undo" }, .message = "'--finish' and '--undo' cannot be combined" },
+        .{ .args = &.{ "sync", "--finish" }, .message = "'--finish' only applies to rollback" },
+        .{ .args = &.{ "sync", "--undo" }, .message = "'--undo' only applies to rollback" },
+        .{ .args = &.{ "rollback", "--force", "4" }, .message = "'--force' only applies to capture and restore-kernels" },
+    };
+    for (cases) |c| try testing.expectEqualStrings(c.message, (try parse(arena, c.args)).usage_error);
+}
+
 test "snapper-plugin passes everything after it through" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -346,7 +398,7 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
         "--cmdline=a\nb", "sync",            "list",        "init",             "capture",
         "eliminate",      "restore-kernels", "kernel-hook", "snapper-plugin",   "verify",
         "4",              "007",             "4294967296",  "-x",               "",
-        "--repair",
+        "--repair",       "rollback",        "--finish",    "--undo",
     };
     var random_bufs: [8][32]u8 = undefined;
     var args: [8][]const u8 = undefined;
@@ -364,8 +416,16 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
         .run => |invocation| {
             const command = invocation.command;
             const options = invocation.options;
-            try testing.expectEqual(command == .capture or command == .eliminate or command == .restore_kernels, options.numbers.len > 0);
+            if (command != .rollback) {
+                try testing.expectEqual(command == .capture or command == .eliminate or command == .restore_kernels, options.numbers.len > 0);
+            }
             if (command == .restore_kernels) try testing.expectEqual(1, options.numbers.len);
+            if (options.finish or options.undo) try testing.expectEqual(Command.rollback, command);
+            try testing.expect(!(options.finish and options.undo));
+            if (command == .rollback) {
+                try testing.expect(options.numbers.len <= 1);
+                if (options.finish or options.undo) try testing.expectEqual(0, options.numbers.len);
+            }
             if (options.cmdline) |value| {
                 try testing.expectEqual(Command.init, command);
                 try testing.expect(std.mem.findAny(u8, value, "\r\n") == null);

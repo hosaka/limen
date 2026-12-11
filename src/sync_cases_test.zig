@@ -10,6 +10,8 @@ const list_command = @import("list_command.zig");
 const context = @import("context.zig");
 const snapshot_commands = @import("snapshot_commands.zig");
 const restore_command = @import("restore_command.zig");
+const rollback = @import("rollback.zig");
+const rollback_command = @import("rollback_command.zig");
 const verify_command = @import("verify_command.zig");
 const config_file = @import("config.zig");
 const esp_files = @import("esp.zig");
@@ -31,8 +33,10 @@ const expected_file_prefix = "expected ";
 // system), space ("<free> <total>" of the ESP in bytes), command (the command line after "limen", default sync),
 // expected (final limine.conf), error (stderr of a failing run, which changes nothing unless expected is given too),
 // "expected <path>" (a file's content after the first run), stdout and stderr of the first run, log (the first run's
-// log line without its timestamp; empty when the run logs nothing) and remaining (every file under boot/limen after
-// the first run, sorted).
+// log line without its timestamp; empty when the run logs nothing), remaining (every file under boot/limen after
+// the first run, sorted), absent (paths, one per line, that no longer exist after the first run) and "top level" (the
+// btrfs top level a rollback finds in top/, one fact per line: "subvolume <path> <id>", "directory <path>" or
+// "default <id>", of which each run sees those whose path exists under top/).
 const File = struct { path: []const u8, content: []const u8 };
 
 const Case = struct {
@@ -51,6 +55,8 @@ const Case = struct {
     stderr: ?[]const u8 = null,
     log: ?[]const u8 = null,
     remaining: ?[]const u8 = null,
+    absent: []const u8 = "",
+    top_level: ?[]const u8 = null,
 };
 
 const CaseFiles = struct { input: std.ArrayList(File) = .empty, expected: std.ArrayList(File) = .empty };
@@ -109,6 +115,10 @@ fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const 
         result.log = content;
     } else if (std.mem.eql(u8, name, "remaining")) {
         result.remaining = content;
+    } else if (std.mem.eql(u8, name, "absent")) {
+        result.absent = content;
+    } else if (std.mem.eql(u8, name, "top level")) {
+        result.top_level = content;
     } else {
         return error.UnknownSection;
     }
@@ -130,6 +140,45 @@ fn parseSpace(text: []const u8) !esp_files.Space {
     const total = try std.fmt.parseInt(u64, words.next() orelse return error.InvalidCaseSpace, 10);
     if (words.next() != null) return error.InvalidCaseSpace;
     return .{ .free = free, .total = total };
+}
+
+fn parseTopLevel(arena: Allocator, text: []const u8) !rollback.Top {
+    var subvolumes: std.ArrayList(rollback.Subvolume) = .empty;
+    var others: std.ArrayList([]const u8) = .empty;
+    var top: rollback.Top = .{};
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        var words = std.mem.tokenizeScalar(u8, line, ' ');
+        const kind = words.next() orelse continue;
+        const first = words.next() orelse return error.InvalidCaseTopLevel;
+        if (std.mem.eql(u8, kind, "subvolume")) {
+            const id = try std.fmt.parseInt(u64, words.next() orelse return error.InvalidCaseTopLevel, 10);
+            try subvolumes.append(arena, .{ .path = first, .id = id });
+        } else if (std.mem.eql(u8, kind, "directory")) {
+            try others.append(arena, first);
+        } else if (std.mem.eql(u8, kind, "default")) {
+            top.default_id = try std.fmt.parseInt(u64, first, 10);
+        } else {
+            return error.InvalidCaseTopLevel;
+        }
+        if (words.next() != null) return error.InvalidCaseTopLevel;
+    }
+    top.subvolumes = subvolumes.items;
+    top.others = others.items;
+    return top;
+}
+
+// A subvolume or directory the first run deleted or moved away is gone for the second.
+fn presentTopLevel(arena: Allocator, top_dir: Dir, declared: rollback.Top) !rollback.Top {
+    var subvolumes: std.ArrayList(rollback.Subvolume) = .empty;
+    var others: std.ArrayList([]const u8) = .empty;
+    for (declared.subvolumes) |subvolume| {
+        if (try exists(top_dir, std.mem.trimStart(u8, subvolume.path, "/"))) try subvolumes.append(arena, subvolume);
+    }
+    for (declared.others) |other| {
+        if (try exists(top_dir, std.mem.trimStart(u8, other, "/"))) try others.append(arena, other);
+    }
+    return .{ .subvolumes = subvolumes.items, .others = others.items, .default_id = declared.default_id };
 }
 
 fn buildTree(dir: Dir, tree: []const u8) !void {
@@ -209,6 +258,7 @@ const Setup = struct {
     invocation: cli.Invocation,
     live: ?snapshots.Live,
     space: ?esp_files.Space,
+    top_level: ?rollback.Top,
 };
 
 const Run = struct { exit: context.Exit, out: []const u8, err: []const u8 };
@@ -216,6 +266,13 @@ const Run = struct { exit: context.Exit, out: []const u8, err: []const u8 };
 fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
     var out: Io.Writer.Allocating = .init(arena);
     var err: Io.Writer.Allocating = .init(arena);
+    // syncfs needs a real file descriptor, which only an iterable directory has.
+    const top_dir: ?Dir = if (setup.top_level != null) try root.openDir(testing.io, "top", .{ .iterate = true }) else null;
+    defer if (top_dir) |dir| dir.close(testing.io);
+    const top_level_override: ?context.TopLevelOverride = if (setup.top_level) |declared|
+        .{ .top = try presentTopLevel(arena, top_dir.?, declared), .dir = top_dir.? }
+    else
+        null;
     const ctx: context.Context = .{
         .io = testing.io,
         .arena = arena,
@@ -228,6 +285,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .err = &err.writer,
         .live = setup.live,
         .space_override = setup.space,
+        .top_level_override = top_level_override,
         .osrelease = "6.18.67_1",
     };
     const options = setup.invocation.options;
@@ -240,6 +298,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .snapper_plugin => snapshot_commands.snapperPlugin(&ctx, options.plugin_args),
         .restore_kernels => restore_command.restoreKernels(&ctx, options.numbers[0], options.force),
         .verify => verify_command.verify(&ctx, options.repair),
+        .rollback => rollback_command.dispatch(&ctx, options),
         else => return error.UnsupportedCaseCommand,
     };
     return .{ .exit = exit, .out = out.written(), .err = err.written() };
@@ -272,6 +331,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     defer tmp.cleanup();
     const root = tmp.dir;
     try buildTree(root, case.tree);
+    if (case.top_level != null) try root.createDirPath(testing.io, "top");
     for (case.files) |file| try test_support.writeFile(root, file.path, file.content);
     const input = case.limine_conf orelse return error.MissingLimineConf;
     try test_support.writeFile(root, test_support.conf_path, input);
@@ -285,6 +345,7 @@ fn runCase(arena: Allocator, case: Case) !void {
         .invocation = try parseCommand(arena, case.command),
         .live = if (case.mountinfo) |mountinfo| .{ .mountinfo = mountinfo, .cmdline = case.cmdline.? } else null,
         .space = if (case.space) |text| try parseSpace(text) else null,
+        .top_level = if (case.top_level) |text| try parseTopLevel(arena, text) else null,
     };
     const dry_run = setup.invocation.options.dry_run;
 
@@ -328,11 +389,16 @@ fn runCase(arena: Allocator, case: Case) !void {
     }
     if (case.stdout) |stdout| try testing.expectEqualStrings(stdout, first.out);
     for (case.expected_files) |file| try testing.expectEqualStrings(file.content, try readAll(arena, root, file.path));
+    var absent = std.mem.tokenizeScalar(u8, case.absent, '\n');
+    while (absent.next()) |path| try testing.expect(!try exists(root, path));
     if (case.log) |expected_log| try expectLogLine(arena, root, expected_log);
     const store_listing = try listTree(arena, root, store_path, false);
     if (case.remaining) |remaining| {
         try testing.expectEqualStrings(remaining, (try listTree(arena, root, limen_path, false)).text);
     }
+    // Repeating a rollback or an undo is not a no-op by design, and a sync after one would render the kernels for the
+    // fixture's live root, whose mountinfo does not show the exchange.
+    if (command == .rollback and !setup.invocation.options.finish and !dry_run and !failed) return;
 
     // The ESP's free space follows the store, so the second run sees what the first one removed or added.
     if (setup.space) |*space| space.free = space.free + initial_store_bytes - store_listing.file_bytes;

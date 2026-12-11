@@ -9,6 +9,7 @@ const report = @import("report.zig");
 const context = @import("context.zig");
 const snapshot_commands = @import("snapshot_commands.zig");
 const restore_command = @import("restore_command.zig");
+const rollback_command = @import("rollback_command.zig");
 const config = @import("config.zig");
 const init_mod = @import("init.zig");
 const snapshots = @import("snapshots.zig");
@@ -83,6 +84,7 @@ pub fn main(init: std.process.Init) !void {
                 .eliminate => "eliminate",
                 .restore_kernels => "restore-kernels",
                 .verify => "verify",
+                .rollback => if (options.finish) "rollback --finish" else if (options.undo) "rollback --undo" else "rollback",
                 .kernel_hook => "kernel-hook",
                 .snapper_plugin => "snapper-plugin",
             };
@@ -90,6 +92,10 @@ pub fn main(init: std.process.Init) !void {
             // The integration entry points first find out whether they apply, then check for root themselves.
             const entry_point = command == .kernel_hook or command == .snapper_plugin;
             const reads_only = command == .list or (command == .verify and !options.repair);
+            if (command == .rollback and !privileged) {
+                report.printRollbackNeedsRoot(stderr, command_name);
+                break :blk 1;
+            }
             if (!reads_only and !entry_point and !options.dry_run and !privileged) {
                 report.printNeedsRoot(stderr, command_name);
                 break :blk 1;
@@ -116,6 +122,7 @@ pub fn main(init: std.process.Init) !void {
                 .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
                 .restore_kernels => restore_command.restoreKernels(&ctx, options.numbers[0], options.force),
                 .verify => verify_command.verify(&ctx, options.repair),
+                .rollback => rollback_command.dispatch(&ctx, options),
                 .kernel_hook => commands.sync(&ctx, .hook),
                 .snapper_plugin => snapshot_commands.snapperPlugin(&ctx, options.plugin_args),
             });
@@ -198,5 +205,6 @@ test {
     _ = @import("verify.zig");
     _ = @import("verify_command.zig");
     _ = @import("rollback.zig");
+    _ = @import("rollback_command.zig");
     _ = @import("btrfs.zig");
 }

@@ -52,7 +52,7 @@ const RestoreJob = struct {
 };
 
 /// The display paths of files in the ESP root, joined as "A and B".
-fn joinFiles(arena: Allocator, target: state.Target, names: []const []const u8) Allocator.Error![]const u8 {
+pub fn joinFiles(arena: Allocator, target: state.Target, names: []const []const u8) Allocator.Error![]const u8 {
     var text: std.ArrayList(u8) = .empty;
     for (names, 0..) |name, i| {
         if (i > 0) try text.appendSlice(arena, " and ");
@@ -61,19 +61,24 @@ fn joinFiles(arena: Allocator, target: state.Target, names: []const []const u8) 
     return text.items;
 }
 
-fn joinCopies(arena: Allocator, target: state.Target, copies: []const restore.Copy) Allocator.Error![]const u8 {
+pub fn joinCopies(arena: Allocator, target: state.Target, copies: []const restore.Copy) Allocator.Error![]const u8 {
     const names = try arena.alloc([]const u8, copies.len);
     for (copies, names) |copy, *name| name.* = copy.name;
     return joinFiles(arena, target, names);
 }
 
-fn restorePreface(arena: Allocator, target: state.Target, num: u32, planned: restore.Restore) Allocator.Error!report.Preface {
-    const matching = planned.matching;
-    const already = if (matching.len == 0) "" else try std.fmt.allocPrint(arena, "limen: {s} {s} snapshot {d}\n", .{
+/// The line naming the ESP files that already hold snapshot `num`'s copy, empty when there are none.
+pub fn alreadyMatching(arena: Allocator, target: state.Target, num: u32, matching: []const []const u8) Allocator.Error![]const u8 {
+    if (matching.len == 0) return "";
+    return std.fmt.allocPrint(arena, "limen: {s} {s} snapshot {d}\n", .{
         try joinFiles(arena, target, matching),
         if (matching.len == 1) "already matches" else "already match",
         num,
     });
+}
+
+fn restorePreface(arena: Allocator, target: state.Target, num: u32, planned: restore.Restore) Allocator.Error!report.Preface {
+    const already = try alreadyMatching(arena, target, num, planned.matching);
     const copies = planned.copies;
     const log = try std.fmt.allocPrint(arena, "restored {d} ({d} {s})", .{ num, copies.len, if (copies.len == 1) "file" else "files" });
     if (copies.len == 0) return .{ .planned = already, .done = already, .log = log };
@@ -87,7 +92,7 @@ fn restorePreface(arena: Allocator, target: state.Target, num: u32, planned: res
     };
 }
 
-fn describeProblem(
+pub fn describeProblem(
     ctx: *const Context,
     target: state.Target,
     conf: state.Conf,

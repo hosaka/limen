@@ -69,6 +69,10 @@ pub fn printNeedsRoot(w: *Io.Writer, command: []const u8) void {
     w.print("limen: {s} changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", .{shown}) catch {};
 }
 
+pub fn printRollbackNeedsRoot(w: *Io.Writer, command: []const u8) void {
+    w.print("limen: {s} needs root, also with --dry-run, because it mounts the top level of the btrfs file system, nothing was changed\n", .{command}) catch {};
+}
+
 test "the refusals name the boot" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -86,6 +90,16 @@ test "the root message names verify --repair, as plain verify needs no root" {
     defer aw.deinit();
     printNeedsRoot(&aw.writer, "verify");
     try testing.expectEqualStrings("limen: verify --repair changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", aw.written());
+}
+
+test "rollback asks for root also for a dry run" {
+    var aw: Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    printRollbackNeedsRoot(&aw.writer, "rollback --finish");
+    try testing.expectEqualStrings(
+        "limen: rollback --finish needs root, also with --dry-run, because it mounts the top level of the btrfs file system, nothing was changed\n",
+        aw.written(),
+    );
 }
 
 fn readFailureMessage(ctx: *const Context, err: anyerror, failure: state.ReadFailure) []const u8 {

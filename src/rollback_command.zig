@@ -73,19 +73,8 @@ const RollbackJob = struct {
     pub fn run(self: RollbackJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
         const subvol_prefix = supportPrefix(ctx, env, outcome) orelse return .failure;
 
-        var read_failure: state.ReadFailure = undefined;
-        var input = state.readRestoreInput(ctx.io, ctx.arena, target, conf, ctx.config, self.num, ctx.space_override, &read_failure) catch |err|
-            return report.failRead(ctx, outcome, err, read_failure);
-        // Rolling back is the deliberate act, so a kernel file that differs from the snapshot's is replaced.
-        input.force = true;
-        const result = restore.planRestore(ctx.arena, input) catch return report.failOutOfMemory(ctx, outcome);
-        const planned = switch (result) {
-            .ok => |planned| planned,
-            .problem => |problem| {
-                const why = restore_command.describeProblem(ctx, target, conf, env, self.num, problem) catch return report.failOutOfMemory(ctx, outcome);
-                return outcome.fail(ctx, "{s}, nothing was changed", .{why});
-            },
-        };
+        // Rolling back is the deliberate act, so a kernel file that differs from the snapshot's is replaced: force.
+        const planned = restore_command.readAndPlanRestore(ctx, target, conf, env, self.num, true, outcome) orelse return .failure;
 
         const root_names = rootNames(ctx, conf, planned.macro_value, outcome) orelse return .failure;
         const boot = bootOf(ctx, env) catch return report.failOutOfMemory(ctx, outcome);

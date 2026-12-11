@@ -25,19 +25,7 @@ const RestoreJob = struct {
     force: bool,
 
     pub fn run(self: RestoreJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
-        var read_failure: state.ReadFailure = undefined;
-        var input = state.readRestoreInput(ctx.io, ctx.arena, target, conf, ctx.config, self.num, ctx.space_override, &read_failure) catch |err|
-            return report.failRead(ctx, outcome, err, read_failure);
-        input.force = self.force;
-
-        const result = restore.planRestore(ctx.arena, input) catch return report.failOutOfMemory(ctx, outcome);
-        const planned = switch (result) {
-            .ok => |planned| planned,
-            .problem => |problem| {
-                const why = describeProblem(ctx, target, conf, env, self.num, problem) catch return report.failOutOfMemory(ctx, outcome);
-                return outcome.fail(ctx, "{s}, nothing was changed", .{why});
-            },
-        };
+        const planned = readAndPlanRestore(ctx, target, conf, env, self.num, self.force, outcome) orelse return .failure;
         const preface = restorePreface(ctx.arena, target, self.num, planned) catch return report.failOutOfMemory(ctx, outcome);
 
         // limine.conf may only name files that exist (invariant 12.1.3), so the copies land before report.finish
@@ -50,6 +38,39 @@ const RestoreJob = struct {
         return report.finish(ctx, target, conf, planned.sync_input, .{ .vmlinuz = 0, .initramfs = 0 }, planned.plan, preface, outcome);
     }
 };
+
+/// Reads what restoring snapshot `num` needs and plans it, after failing the run when it cannot.
+pub fn readAndPlanRestore(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    env: snapshots.Environment,
+    num: u32,
+    force: bool,
+    outcome: *Outcome,
+) ?restore.Restore {
+    var read_failure: state.ReadFailure = undefined;
+    var input = state.readRestoreInput(ctx.io, ctx.arena, target, conf, ctx.config, num, ctx.space_override, &read_failure) catch |err| {
+        _ = report.failRead(ctx, outcome, err, read_failure);
+        return null;
+    };
+    input.force = force;
+    const result = restore.planRestore(ctx.arena, input) catch {
+        _ = report.failOutOfMemory(ctx, outcome);
+        return null;
+    };
+    switch (result) {
+        .ok => |planned| return planned,
+        .problem => |problem| {
+            const why = describeProblem(ctx, target, conf, env, num, problem) catch {
+                _ = report.failOutOfMemory(ctx, outcome);
+                return null;
+            };
+            _ = outcome.fail(ctx, "{s}, nothing was changed", .{why});
+            return null;
+        },
+    }
+}
 
 /// The display paths of files in the ESP root, joined as "A and B".
 pub fn joinFiles(arena: Allocator, target: state.Target, names: []const []const u8) Allocator.Error![]const u8 {

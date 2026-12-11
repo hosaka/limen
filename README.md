@@ -66,6 +66,7 @@ limen [options] <command>
 | `restore-kernels <N>`         | Copy snapshot N's kernel and initramfs back to the ESP root and make the kernel entries match N's modules, for a rollback done by hand, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
 | `verify`                      | Re-read the store files of the snapshot entries from the ESP and check the kernel files and the EFI binary, see [Checking the store](#checking-the-store). |
 | `rollback [<N>]`              | Make snapshot N the root subvolume again, keep the old root as `<root>.broken` and restore N's kernels, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
+| `scan`                        | Print a Limine entry for each other system in the firmware's boot menu, to paste into limine.conf, see [Dual boot](#dual-boot). |
 | `kernel-hook [<argument>...]` | Entry point for kernel hook scripts, not meant to be typed.          |
 | `snapper-plugin <action> <subvolume> <fstype> <number>` | Entry point for the snapper plugin, not meant to be typed. |
 
@@ -79,6 +80,7 @@ limen [options] <command>
 | `--repair`            | Restore damaged store files from matching ESP files and drop the entries it cannot repair, only for `verify`. |
 | `--finish`            | After a rollback and the reboot, delete the old root and the kernel files without modules, only for `rollback`. |
 | `--undo`              | Put the old root back after a rollback, only for `rollback`. |
+| `--protocol efi\|efi_boot_entry` | The form of every entry `scan` prints, only for `scan`.         |
 | `-v`, `--verbose`     | Explain decisions.                                                      |
 | `-h`, `--help`        | Show the help.                                                          |
 | `-V`, `--version`     | Show the version (with limen's icon when run in a terminal).            |
@@ -148,6 +150,36 @@ With two kernels installed, `limen sync` turns the block into:
 
 The entries are titled with `PRETTY_NAME` from `/etc/os-release`, set `title` in `/etc/limen.conf` to change
 it.
+
+## Dual boot
+
+To boot another system from Limine's menu, run
+
+```sh
+limen scan
+```
+
+It needs no root and writes nothing. It reads the firmware's boot entries and prints a Limine entry for each one that starts another system, in boot order. Paste the ones you want into limine.conf anywhere outside limen's blocks. What you paste is yours, limen never touches it, and nothing keeps it in step with the firmware afterwards. `scan` leaves out the entry this boot came through (Limine itself), inactive entries, and entries without a file path, such as the `UEFI:CD/DVD Drive` placeholders. `-v` lists what it skipped and why.
+
+```
+$ limen scan
+/Windows Boot Manager
+    comment: firmware entry Boot0000
+    protocol: efi_boot_entry
+    entry: Windows Boot Manager
+
+/Fedora
+    comment: firmware entry Boot0003
+    protocol: efi
+    path: guid(4f68bce3-e8cd-4db1-96e7-fbcaf984b709):/EFI/fedora/shimx64.efi
+```
+
+Windows gets `efi_boot_entry` and every other system gets `efi`. Loaded by Limine, Windows' boot manager starts after a program that the firmware measures into the TPM and Windows does not expect, so BitLocker can ask for its recovery key, and again after every Limine update. `efi_boot_entry` has the firmware start the boot manager itself, as it does without Limine, at the cost of one more firmware start. For other systems the direct load saves that restart. `--protocol efi` or `--protocol efi_boot_entry` prints every entry in that form. An entry that is not on a GPT partition still gets `efi_boot_entry`, with a warning, since a `guid()` path cannot name it.
+
+Two things to know:
+
+- `efi_boot_entry` needs Limine 11.0.0 or later, and Limine finds the entry by its name. Firmware entries with the same name therefore all boot the first one, whatever their comments say.
+- Limine matches long file names by case on FAT, and the firmware's path is not always in the case on disk. For `efi` entries, mount the other system's ESP while scanning, so that `scan` can print the path as it is on disk. When the partition is not mounted, `scan` warns that it could not check the case.
 
 ## Snapshot entries
 

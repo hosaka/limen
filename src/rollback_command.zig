@@ -178,10 +178,15 @@ fn failExchange(ctx: *const Context, top_level: TopLevel, names: rollback_mod.Na
 
 const PutBack = union(enum) { done, copy_kept: anyerror, failed: anyerror };
 
-/// Exchanges the names back, so that the root's name holds the old root again, and deletes the copy.
-fn putBack(io: Io, top_level: TopLevel, names: rollback_mod.Names) PutBack {
+/// Exchanges the names back, so that the root's name holds the old root again, and deletes the copy. `top_level` is a
+/// `TopLevel`, or a test's stand-in whose steps fail as it scripts them.
+fn putBack(io: Io, top_level: anytype, names: rollback_mod.Names) PutBack {
     top_level.exchange(io, names) catch |err| return .{ .failed = err };
-    top_level.syncFileSystem() catch |err| return .{ .failed = err };
+    // syncfs also reports a writeback error of any file on the file system, once per open file, while an aborted
+    // transaction refuses every commit. So a second sync that succeeds means the exchange back holds.
+    top_level.syncFileSystem() catch {
+        top_level.syncFileSystem() catch |err| return .{ .failed = err };
+    };
     top_level.destroy(io, names.broken) catch |err| return .{ .copy_kept = err };
     return .done;
 }
@@ -548,6 +553,52 @@ test "a failure after the exchange says where the roots are" {
             .failed = error.ReadOnlyFileSystem,
         }),
     );
+}
+
+/// A top level whose steps fail as a test scripts them.
+const ScriptedTopLevel = struct {
+    exchange_error: ?anyerror = null,
+    /// The errors of the first syncs, in order. Later syncs succeed.
+    sync_errors: []const anyerror = &.{},
+    destroy_error: ?anyerror = null,
+    syncs: usize = 0,
+    destroyed: bool = false,
+
+    fn exchange(self: *ScriptedTopLevel, _: Io, _: rollback_mod.Names) !void {
+        if (self.exchange_error) |err| return err;
+    }
+
+    fn syncFileSystem(self: *ScriptedTopLevel) !void {
+        defer self.syncs += 1;
+        if (self.syncs < self.sync_errors.len) return self.sync_errors[self.syncs];
+    }
+
+    fn destroy(self: *ScriptedTopLevel, _: Io, _: []const u8) !void {
+        if (self.destroy_error) |err| return err;
+        self.destroyed = true;
+    }
+};
+
+test "putting the old root back syncs once more after a failed sync" {
+    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+
+    var lost_write: ScriptedTopLevel = .{ .sync_errors = &.{error.FileSystem} };
+    try testing.expectEqual(PutBack.done, putBack(testing.io, &lost_write, names));
+    try testing.expectEqual(2, lost_write.syncs);
+    try testing.expect(lost_write.destroyed);
+
+    var lost_write_kept: ScriptedTopLevel = .{ .sync_errors = &.{error.FileSystem}, .destroy_error = error.DeviceBusy };
+    try testing.expectEqual(PutBack{ .copy_kept = error.DeviceBusy }, putBack(testing.io, &lost_write_kept, names));
+
+    var aborted: ScriptedTopLevel = .{ .sync_errors = &.{ error.FileSystem, error.ReadOnlyFileSystem } };
+    try testing.expectEqual(PutBack{ .failed = error.ReadOnlyFileSystem }, putBack(testing.io, &aborted, names));
+    try testing.expectEqual(2, aborted.syncs);
+    try testing.expect(!aborted.destroyed);
+
+    var not_exchanged: ScriptedTopLevel = .{ .exchange_error = error.DeviceBusy };
+    try testing.expectEqual(PutBack{ .failed = error.DeviceBusy }, putBack(testing.io, &not_exchanged, names));
+    try testing.expectEqual(0, not_exchanged.syncs);
+    try testing.expect(!not_exchanged.destroyed);
 }
 
 test "the problems no golden case reaches read as the spec words them" {

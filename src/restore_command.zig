@@ -183,8 +183,8 @@ fn failCopy(ctx: *const Context, target: state.Target, conf: state.Conf, copies:
     const before_failed = if (failure.renamed) failure.restored - 1 else failure.restored;
     const restored = joinCopies(ctx.arena, target, copies[0..before_failed]) catch "";
     const already = restoredAlready(ctx.arena, restored) catch "";
-    if (failure.renamed) return outcome.fail(ctx, "could not sync {s} after restoring it: {s}{s}, {s} is unchanged", .{ failure.path, why, already, conf.display });
-    return outcome.fail(ctx, "could not restore {s}: {s}{s}, {s} is unchanged", .{ failure.path, why, already, conf.display });
+    const what: report.FileFailure = .{ .path = failure.path, .verb = .restore, .renamed = failure.renamed };
+    return outcome.fail(ctx, "could not {f}: {s}{s}, {s} is unchanged", .{ what, why, already, conf.display });
 }
 
 const testing = std.testing;

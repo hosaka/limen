@@ -41,6 +41,7 @@ test "known errors read as sentences" {
     try std.testing.expectEqualStrings("permission denied", reason(error.AccessDenied));
     try std.testing.expectEqualStrings("permission denied", reason(error.PermissionDenied));
     try std.testing.expectEqualStrings("file too large", reason(error.StreamTooLong));
+    try std.testing.expectEqualStrings("input/output error", reason(error.InputOutput));
 }
 
 test "file system errors" {

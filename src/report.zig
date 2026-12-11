@@ -141,20 +141,46 @@ pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failu
         return outcome.fail(ctx, "could not {s} {s}: {s}, {s} {s}{s}", .{ action, failure.path, reason(failure.err), conf.display, conf_state, suffix });
     }
     if (failure.interim) {
-        return outcome.fail(ctx, "could not {s}: {s}, {s} was updated without {s}{s}", .{ writeAction(ctx, failure), reason(failure.err), conf.display, preface.withheld, suffix });
+        return outcome.fail(ctx, "could not {f}: {s}, {s} was updated without {s}{s}", .{ writeFailure(failure), reason(failure.err), conf.display, preface.withheld, suffix });
     }
     if (failure.conf_replaced) {
         return outcome.fail(ctx, "could not sync {s} after replacing it: {s}{s}", .{ conf.display, reason(failure.err), suffix });
     }
-    return outcome.fail(ctx, "could not {s}: {s}, {s} is unchanged{s}", .{ writeAction(ctx, failure), reason(failure.err), conf.display, suffix });
+    return outcome.fail(ctx, "could not {f}: {s}, {s} is unchanged{s}", .{ writeFailure(failure), reason(failure.err), conf.display, suffix });
 }
 
-fn writeAction(ctx: *const Context, failure: execute_mod.Failure) []const u8 {
-    const action = if (failure.renamed)
-        std.fmt.allocPrint(ctx.arena, "sync {s} after writing it", .{failure.path})
-    else
-        std.fmt.allocPrint(ctx.arena, "write {s}", .{failure.path});
-    return action catch "write the file";
+/// What a failed file operation reads as: a sync that failed after the rename landed, or the operation itself.
+/// Print it with `{f}`, after "could not ".
+pub fn writeFailure(failure: execute_mod.Failure) FileFailure {
+    return .{ .path = failure.path, .verb = .write, .renamed = failure.renamed };
+}
+
+pub const FileFailure = struct {
+    path: []const u8,
+    verb: enum { write, restore },
+    renamed: bool,
+
+    pub fn format(self: FileFailure, w: *Io.Writer) Io.Writer.Error!void {
+        const base, const gerund = switch (self.verb) {
+            .write => .{ "write", "writing" },
+            .restore => .{ "restore", "restoring" },
+        };
+        if (self.renamed) return w.print("sync {s} after {s} it", .{ self.path, gerund });
+        return w.print("{s} {s}", .{ base, self.path });
+    }
+};
+
+test "a file failure reads as a sync only once the rename landed" {
+    var buf: [128]u8 = undefined;
+    const cases = [_]struct { FileFailure, []const u8 }{
+        .{ .{ .path = "/boot/a", .verb = .write, .renamed = false }, "write /boot/a" },
+        .{ .{ .path = "/boot/a", .verb = .write, .renamed = true }, "sync /boot/a after writing it" },
+        .{ .{ .path = "/boot/b", .verb = .restore, .renamed = false }, "restore /boot/b" },
+        .{ .{ .path = "/boot/b", .verb = .restore, .renamed = true }, "sync /boot/b after restoring it" },
+    };
+    for (cases) |case| {
+        try testing.expectEqualStrings(case[1], try std.fmt.bufPrint(&buf, "{f}", .{case[0]}));
+    }
 }
 
 pub const root_subvolume_placeholder = "<root subvolume>";

@@ -142,15 +142,13 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
     const swapped: Swapped(@TypeOf(top_level)) = .{ .ctx = ctx, .target = target, .conf = conf, .top_level = top_level, .checked = checked, .outcome = outcome };
     syncConfirmed(top_level) catch |err| return swapped.failUnsynced(err);
     execute.publishRestores(io, ctx.arena, target, planned.copies, staged, &failure) catch {
-        const restored = planned.copies[0..failure.restored];
-        if (failure.renamed) return swapped.fail(restored, "could not sync {s} after restoring it: {s}", .{ failure.path, reason(failure.err) });
-        return swapped.fail(restored, "could not restore {s}: {s}", .{ failure.path, reason(failure.err) });
+        const what: report.FileFailure = .{ .path = failure.path, .verb = .restore, .renamed = failure.renamed };
+        // The copy whose sync failed is counted in `restored`, and the message is about it.
+        const before_failed = if (failure.renamed) failure.restored - 1 else failure.restored;
+        return swapped.fail(planned.copies[0..before_failed], "could not {f}: {s}", .{ what, reason(failure.err) });
     };
     execute.execute(io, ctx.arena, target, conf, planned.plan, &failure) catch {
-        if (!failure.conf_replaced) {
-            if (failure.renamed) return swapped.fail(planned.copies, "could not sync {s} after writing it: {s}", .{ failure.path, reason(failure.err) });
-            return swapped.fail(planned.copies, "could not write {s}: {s}", .{ failure.path, reason(failure.err) });
-        }
+        if (!failure.conf_replaced) return swapped.fail(planned.copies, "could not {f}: {s}", .{ report.writeFailure(failure), reason(failure.err) });
         // The new limine.conf boots the kernels for the snapshot's modules, which the old root may lack, so once it is
         // in place the swap stands, and so do the next steps.
         _ = report.printDone(ctx, target, conf, planned.sync_input, planned.plan, checked.preface, outcome);
@@ -571,7 +569,7 @@ fn carryOutUndo(ctx: *const Context, target: state.Target, conf: state.Conf, top
         return failUndo(ctx, conf, top_level, names, outcome, "could not sync the btrfs file system: {s}", .{reason(err)});
     var failure: execute.Failure = undefined;
     execute.execute(ctx.io, ctx.arena, target, conf, kernels.plan, &failure) catch {
-        if (!failure.conf_replaced) return failUndo(ctx, conf, top_level, names, outcome, "could not write {s}: {s}", .{ failure.path, reason(failure.err) });
+        if (!failure.conf_replaced) return failUndo(ctx, conf, top_level, names, outcome, "could not {f}: {s}", .{ report.writeFailure(failure), reason(failure.err) });
         // The new limine.conf boots the kernels for the new root's modules, so once it is in place the exchange stands,
         // and so does the next step.
         _ = report.printDone(ctx, target, conf, kernels.sync_input, kernels.plan, checked.preface, outcome);

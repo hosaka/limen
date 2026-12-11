@@ -433,7 +433,11 @@ pub fn refuseBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, booted: sn
 fn printInputWarnings(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput) void {
     const discovery = input.discovery;
     for (discovery.skipped) |kernel| {
-        ctx.err.print("limen: warning: skipped {s}/{s}: no modules for {s}\n", .{ target.esp_display, kernel.vmlinuz.name, kernel.version }) catch {};
+        ctx.err.print("limen: warning: skipped {s}/{s}: no modules for {s}", .{ target.esp_display, kernel.vmlinuz.name, kernel.version }) catch {};
+        if (target.root_display.len != 0) {
+            ctx.err.print(" in {s}/{s}", .{ target.root_display, layout.modules_dir }) catch {};
+        }
+        ctx.err.writeByte('\n') catch {};
     }
     for (discovery.kernels) |kernel| {
         if (kernel.initramfs == null) {
@@ -826,4 +830,58 @@ test "a sync after a rename is worded as a sync of a written file" {
         true,
         "limen: could not sync /boot/limen/records/4 after writing it: input/output error, /boot/EFI/limine/limine.conf was updated without the new entries, run limen sync again\n",
     );
+}
+
+test "the skipped warning names the modules directory under --root" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const input: plan_mod.SyncInput = .{
+        .conf_text = "",
+        .macro_name = "CMDLINE",
+        .title = "Linux",
+        .discovery = .{
+            .kernels = &.{},
+            .skipped = &.{.{ .version = "6.1.0", .vmlinuz = .{ .name = "vmlinuz-6.1.0", .size = 1 }, .initramfs = null }},
+        },
+        .efi = &.{},
+    };
+    const cases = [_]struct { root_display: []const u8, esp_display: []const u8, expected: []const u8 }{
+        .{
+            .root_display = "/mnt",
+            .esp_display = "/mnt/boot",
+            .expected = "limen: warning: skipped /mnt/boot/vmlinuz-6.1.0: no modules for 6.1.0 in /mnt/usr/lib/modules\n",
+        },
+        .{
+            .root_display = "",
+            .esp_display = "/boot",
+            .expected = "limen: warning: skipped /boot/vmlinuz-6.1.0: no modules for 6.1.0\n",
+        },
+    };
+    for (cases) |case| {
+        var out: Io.Writer.Allocating = .init(arena);
+        var err: Io.Writer.Allocating = .init(arena);
+        const ctx: Context = .{
+            .io = testing.io,
+            .arena = arena,
+            .root = tmp.dir,
+            .root_display = case.root_display,
+            .config = .{},
+            .dry_run = false,
+            .verbose = false,
+            .out = &out.writer,
+            .err = &err.writer,
+        };
+        const target: state.Target = .{
+            .root = tmp.dir,
+            .root_display = case.root_display,
+            .esp = tmp.dir,
+            .esp_display = case.esp_display,
+            .conf = null,
+        };
+        printInputWarnings(&ctx, target, input);
+        try testing.expectEqualStrings(case.expected, err.written());
+    }
 }

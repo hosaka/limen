@@ -1,0 +1,3 @@
+kind: Fixed
+body: Under --root, the warning about a kernel without modules names the modules directory of the mounted system.
+time: 2026-12-11T21:52:20.0471271+09:00

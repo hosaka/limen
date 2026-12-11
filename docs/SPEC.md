@@ -484,8 +484,9 @@ Indentation inside entries is 4 spaces. Line endings are LF.
    the next 30 seconds or so could leave limine.conf empty or pointing at the space the old file freed. FAT has no
    sync order that closes both windows: the file first leaves the temporary's entry naming the new file's clusters
    until the directory sync, the directory first leaves limine.conf on the freed space until the file sync. So the
-   order is chosen per path. The file goes first here, for the EFI binary and for the records, and the directory
-   goes first for store copies ([section 8.4](#84-capture-and-eliminate)).
+   order is chosen per path. The file goes first here, for the EFI binary and for the records. An empty `records/N`
+   fails every later run ([section 8.4](#84-capture-and-eliminate)). The directory goes first for store copies
+   ([section 8.4](#84-capture-and-eliminate)).
 
 If anything fails before step 3 completes, limine.conf is unchanged and limen says so.
 
@@ -978,6 +979,11 @@ because the rename leaves its start cluster and size in its inode, which a direc
 under the final name. Staging in the store keeps a copy cut short by a power loss out of the ESP root: the store
 listing treats its temporary file as a leftover, which the next run that renders the snapshots block deletes
 ([invariant 10](#121-safety-invariants)). limine.conf is written after the copies, and only when its text changes.
+
+With `--force` over an existing file, FAT reuses that file's directory entry for the rename. So between the store
+directory sync and the file sync, a power cut leaves the entry naming the clusters the old file freed, and fsck.fat
+empties it. The window lasts milliseconds, and no order closes it ([section 6.3](#63-writing)). Deleting the old
+file first would trade it for a window in which limine.conf names a missing file.
 
 On success it prints `restored <files> from snapshot N` and `<files> already match snapshot N`, as they apply,
 then the lines of `sync`. A run that has nothing to copy and finds the kernels block matching reports that and

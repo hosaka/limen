@@ -132,13 +132,21 @@ fn mountPointOfPartition(ctx: *const Context, sources: Sources, partition: [16]u
     return scan_mod.mountPointOf(try mountinfo.parse(ctx.arena, mounts_text), dev orelse return null);
 }
 
-fn listNames(ctx: *const Context, dir_path: []const u8) ![]const []const u8 {
+fn listNames(ctx: *const Context, dir_path: []const u8, with_directories: bool) ![]const []const u8 {
     var dir = try Dir.openDirAbsolute(ctx.io, dir_path, .{ .iterate = true });
     defer dir.close(ctx.io);
     var names: std.ArrayList([]const u8) = .empty;
     var it = dir.iterate();
-    while (try it.next(ctx.io)) |item| try names.append(ctx.arena, try ctx.arena.dupe(u8, item.name));
+    while (try it.next(ctx.io)) |item| {
+        if (!with_directories and item.kind == .directory) continue;
+        try names.append(ctx.arena, try ctx.arena.dupe(u8, item.name));
+    }
     return names.items;
+}
+
+fn warnMissing(ctx: *const Context, file: []const u8, name: []const u8, mount_point: []const u8) []const u8 {
+    ctx.err.print("limen: warning: {s} ({s}) is not on its partition, which is mounted at {s}\n", .{ file, name, mount_point }) catch {};
+    return file;
 }
 
 // Limine matches long names by case, so the path is printed as it is on the partition.
@@ -154,15 +162,16 @@ fn casedPath(ctx: *const Context, sources: Sources, entry: scan_mod.BootEntry, n
     var result: std.ArrayList(u8) = .empty;
     var parts = std.mem.tokenizeScalar(u8, file, '/');
     while (parts.next()) |part| {
-        const names = listNames(ctx, dir_path) catch |err| {
-            if (err == error.OutOfMemory) return error.OutOfMemory;
-            if (checked) ctx.err.print("limen: warning: the case of {s} ({s}) was not checked, could not read {s}: {s}. Limine matches long names by case: check the path by hand\n", .{ file, name, dir_path, reason(err) }) catch {};
-            return file;
+        const is_file = parts.peek() == null;
+        const names = listNames(ctx, dir_path, !is_file) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NotDir => return warnMissing(ctx, file, name, mount_point),
+            else => {
+                if (checked) ctx.err.print("limen: warning: the case of {s} ({s}) was not checked, could not read {s}: {s}. Limine matches long names by case: check the path by hand\n", .{ file, name, dir_path, reason(err) }) catch {};
+                return file;
+            },
         };
-        const picked = scan_mod.pickName(names, part) orelse {
-            ctx.err.print("limen: warning: {s} ({s}) is not on its partition, which is mounted at {s}\n", .{ file, name, mount_point }) catch {};
-            return file;
-        };
+        const picked = scan_mod.pickName(names, part) orelse return warnMissing(ctx, file, name, mount_point);
         try result.append(ctx.arena, '/');
         try result.appendSlice(ctx.arena, picked);
         dir_path = try std.fmt.allocPrint(ctx.arena, "{s}/{s}", .{ std.mem.trimEnd(u8, dir_path, "/"), picked });
@@ -550,4 +559,60 @@ test "short names need no check" {
     try testing.expectEqual(Exit.ok, result.exit);
     try testing.expectEqualStrings(windows_efi_entry ++ "/EFI/BOOT/BOOTX64.EFI\n", result.out);
     try testing.expectEqualStrings("", result.err);
+}
+
+test "a file under a regular file is missing from its partition" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const result = try runScan(arena, .{
+        .files = try windowsFiles(arena, "/EFI/BOOT/BOOTX64.EFI"),
+        .protocol = .efi,
+        .uevent = windows_uevent,
+        .mountinfo = "40 28 254:3 / <tmp>/standin rw - vfat /dev/vdb3 rw\n",
+        .tree_files = &.{"EFI/BOOT"},
+    });
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings(windows_efi_entry ++ "/EFI/BOOT/BOOTX64.EFI\n", result.out);
+    try testing.expectEqualStrings(
+        try std.fmt.allocPrint(arena, "limen: warning: /EFI/BOOT/BOOTX64.EFI (Boot0000) is not on its partition, which is mounted at {s}/standin\n", .{result.tmp_path}),
+        result.err,
+    );
+}
+
+test "a directory in the file's place is missing from its partition" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const result = try runScan(arena, .{
+        .files = try windowsFiles(arena, "/EFI/BOOT"),
+        .protocol = .efi,
+        .uevent = windows_uevent,
+        .mountinfo = "40 28 254:3 / <tmp>/standin rw - vfat /dev/vdb3 rw\n",
+        .tree_files = &.{"EFI/BOOT/BOOTX64.EFI"},
+    });
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings(windows_efi_entry ++ "/EFI/BOOT\n", result.out);
+    try testing.expectEqualStrings(
+        try std.fmt.allocPrint(arena, "limen: warning: /EFI/BOOT (Boot0000) is not on its partition, which is mounted at {s}/standin\n", .{result.tmp_path}),
+        result.err,
+    );
+}
+
+test "a directory that cannot be read leaves the case unchecked" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const result = try runScan(arena, .{
+        .files = try windowsFiles(arena, "/EFI/MICROSOFT/BOOT/BOOTMGFW.EFI"),
+        .protocol = .efi,
+        .uevent = windows_uevent,
+        .mountinfo = "40 28 254:3 / <tmp>/absent rw - vfat /dev/vdb3 rw\n",
+    });
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings(windows_efi_entry ++ "/EFI/MICROSOFT/BOOT/BOOTMGFW.EFI\n", result.out);
+    try testing.expectEqualStrings(
+        try std.fmt.allocPrint(arena, "limen: warning: the case of /EFI/MICROSOFT/BOOT/BOOTMGFW.EFI (Boot0000) was not checked, could not read {s}/absent: no such file or directory. Limine matches long names by case: check the path by hand\n", .{result.tmp_path}),
+        result.err,
+    );
 }

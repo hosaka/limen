@@ -1,0 +1,74 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+boot/vmlinuz-6.18.60_1 <<< vmlinuz 6.18.60_1
+boot/initramfs-6.18.60_1.img <<< initramfs 6.18.60_1
+usr/lib/modules/6.18.67_1/modules.builtin
+usr/lib/modules/6.18.60_1/modules.builtin
+run/
+var/log/
+.snapshots/
+top/@/etc/marker <<< copy of 12
+top/@/usr/lib/modules/6.18.60_1/modules.builtin
+top/@.broken/etc/marker <<< old root
+top/@.broken/usr/lib/modules/6.18.67_1/modules.builtin
+top/@.broken/usr/lib/modules/6.18.60_1/modules.builtin
+--- top level
+subvolume /@ 262
+subvolume /@.broken 256
+--- mountinfo
+28 1 0:26 /@.broken / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@.broken
+33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
+35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=259,subvol=/@snapshots
+--- cmdline
+root=UUID=abc rootflags=subvol=/@ rw quiet
+--- command
+rollback --undo
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.60_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.60_1
+    module_path: boot():/initramfs-6.18.60_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- expected
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+/Linux (older kernels)
+//6.18.60_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.60_1
+    module_path: boot():/initramfs-6.18.60_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- stdout
+limen: exchanged /@ and /@.broken, /@ is the root from before the rollback
+limen: kernel 6.18.67_1 is the default, older: 6.18.60_1
+limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
+limen: regenerate the initramfs of kernel 6.18.67_1, then run 'limen rollback --finish' to delete /@.broken
+--- stderr
+--- log
+rollback --undo: exchanged /@ and /@.broken, default 6.18.67_1, 1 older, 0 EFI updated, limine.conf updated
+--- expected top/@/etc/marker
+old root
+--- expected top/@.broken/etc/marker
+copy of 12

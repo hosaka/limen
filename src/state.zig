@@ -95,7 +95,7 @@ pub fn openTarget(io: Io, arena: Allocator, root: Dir, root_display: []const u8,
     };
 }
 
-fn listVersionsWithModules(io: Io, arena: Allocator, root: Dir, root_display: []const u8, failure: *ReadFailure) ![]const []const u8 {
+pub fn readVersionsWithModules(io: Io, arena: Allocator, root: Dir, root_display: []const u8, failure: *ReadFailure) ![]const []const u8 {
     const modules_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ root_display, layout.modules_dir });
     const maybe_modules = openDirIfPresent(io, root, layout.modules_dir) catch |err|
         return noteFailure(failure, arena, &.{modules_display}, err);
@@ -127,7 +127,7 @@ fn listFiles(io: Io, arena: Allocator, dir: Dir, display: []const u8, failure: *
 pub fn readLayoutInput(io: Io, arena: Allocator, target: Target, failure: *ReadFailure) !layout.Input {
     return .{
         .esp_files = try listFiles(io, arena, target.esp, target.esp_display, failure),
-        .versions_with_modules = try listVersionsWithModules(io, arena, target.root, target.root_display, failure),
+        .versions_with_modules = try readVersionsWithModules(io, arena, target.root, target.root_display, failure),
     };
 }
 
@@ -457,6 +457,26 @@ pub fn readRestoreInput(
         .existing = existing,
         .free = space.free,
         .force = false,
+    };
+}
+
+/// Reads what rendering the kernels block for the modules of the system in `system` plans from.
+pub fn readKernelsInput(
+    io: Io,
+    arena: Allocator,
+    target: Target,
+    conf_text: []const u8,
+    config: Config,
+    system: Dir,
+    system_display: []const u8,
+    failure: *ReadFailure,
+) !restore.KernelsInput {
+    return .{
+        .conf_text = conf_text,
+        .macro_name = config.cmdline_macro,
+        .title = try readTitle(io, arena, target.root, target.root_display, config, failure),
+        .esp_files = try listFiles(io, arena, target.esp, target.esp_display, failure),
+        .versions_with_modules = try readVersionsWithModules(io, arena, system, system_display, failure),
     };
 }
 
@@ -825,6 +845,29 @@ test "a restore reads only its own record and names it when it is malformed" {
     try testing.expect(other.record == null);
     try testing.expectError(error.UnknownFormat, readRestoreInput(testing.io, arena, target, target.conf.?, .{}, 3, space, &failure));
     try testing.expectEqualStrings("/boot/limen/records/3", failure.path);
+}
+
+test "the kernels input takes the modules from the system given" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(tmp.dir, "BOOTX64.EFI");
+    try test_support.writeFile(tmp.dir, "top/@.broken/usr/lib/modules/6.18.60_1/modules.builtin", "");
+    const target = try openFixture(arena, tmp.dir, .{});
+    defer target.esp.close(testing.io);
+    defer target.conf.?.dir.close(testing.io);
+    const system = try tmp.dir.openDir(testing.io, "top/@.broken", .{});
+    defer system.close(testing.io);
+    var failure: ReadFailure = undefined;
+    const input = try readKernelsInput(testing.io, arena, target, "conf\n", .{}, system, "/@.broken", &failure);
+    try testing.expectEqualStrings("conf\n", input.conf_text);
+    try testing.expectEqualStrings("CMDLINE", input.macro_name);
+    try testing.expectEqualStrings("Test Linux", input.title);
+    try testing.expectEqual(2, input.esp_files.len);
+    try testing.expectEqual(1, input.versions_with_modules.len);
+    try testing.expectEqualStrings("6.18.60_1", input.versions_with_modules[0]);
 }
 
 test "a limine.conf candidate that cannot be checked is named" {

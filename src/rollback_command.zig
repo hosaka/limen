@@ -25,10 +25,7 @@ const reason = @import("reason.zig").reason;
 
 pub fn dispatch(ctx: *const Context, options: cli.Options) Exit {
     if (options.finish) return finish(ctx);
-    if (options.undo) {
-        ctx.err.writeAll("limen: 'rollback --undo' is not implemented yet\n") catch {};
-        return .failure;
-    }
+    if (options.undo) return undo(ctx);
     return rollback(ctx, if (options.numbers.len > 0) options.numbers[0] else null);
 }
 
@@ -182,14 +179,19 @@ const PutBack = union(enum) { done, copy_kept: anyerror, failed: anyerror };
 /// Exchanges the names back, so that the root's name holds the old root again, and deletes the copy. `top_level` is a
 /// `TopLevel`, or a test's stand-in whose steps fail as it scripts them.
 fn putBack(io: Io, top_level: anytype, names: rollback_mod.Names) PutBack {
-    top_level.exchange(io, names) catch |err| return .{ .failed = err };
+    exchangeBack(io, top_level, names) catch |err| return .{ .failed = err };
+    top_level.destroy(io, names.broken) catch |err| return .{ .copy_kept = err };
+    return .done;
+}
+
+/// Exchanges the names back and syncs the file system.
+fn exchangeBack(io: Io, top_level: anytype, names: rollback_mod.Names) !void {
+    try top_level.exchange(io, names);
     // syncfs also reports a writeback error of any file on the file system, once per open file, while an aborted
     // transaction refuses every commit. So a second sync that succeeds means the exchange back holds.
     top_level.syncFileSystem() catch {
-        top_level.syncFileSystem() catch |err| return .{ .failed = err };
+        try top_level.syncFileSystem();
     };
-    top_level.destroy(io, names.broken) catch |err| return .{ .copy_kept = err };
-    return .done;
 }
 
 /// A run between the exchange and the rename of the new limine.conf.
@@ -308,18 +310,7 @@ pub fn finish(ctx: *const Context) Exit {
 const FinishJob = struct {
     pub fn run(_: FinishJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
         if (supportPrefix(ctx, env, outcome) == null) return .failure;
-
-        var read_failure: state.ReadFailure = undefined;
-        const conf_text = state.readConfText(ctx.io, ctx.arena, conf, &read_failure) catch |err| return report.failRead(ctx, outcome, err, read_failure);
-        const macro_value = switch (restore.rootOfConf(conf_text, ctx.config.cmdline_macro)) {
-            .by_path => |value| value,
-            .problem => |problem| {
-                // The snapshot number only appears in problems of a record, which rootOfConf never reports.
-                const why = restore_command.describeProblem(ctx, target, conf, env, 0, problem) catch return report.failOutOfMemory(ctx, outcome);
-                return outcome.fail(ctx, "{s}, nothing was changed", .{why});
-            },
-        };
-        const root_names = rootNames(ctx, conf, macro_value, outcome) orelse return .failure;
+        const root_names = (readConfRoot(ctx, target, conf, env, outcome) orelse return .failure).names;
         // A boot of the old root by hand, to recover a file from it, must never delete the root it runs from.
         const running = runningRoot(ctx) catch return report.failOutOfMemory(ctx, outcome);
         if (rollback_mod.finishRootProblem(root_names, running)) |problem|
@@ -429,6 +420,184 @@ fn deletedLog(arena: Allocator, deleted: []const []const u8) Allocator.Error![]c
         try log.appendSlice(arena, item);
     }
     return log.items;
+}
+
+pub fn undo(ctx: *const Context) Exit {
+    return commands.runLocked(ctx, .interactive, "rollback --undo", .any, UndoJob{});
+}
+
+const UndoJob = struct {
+    pub fn run(_: UndoJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+        const subvol_prefix = supportPrefix(ctx, env, outcome) orelse return .failure;
+        const conf_root = readConfRoot(ctx, target, conf, env, outcome) orelse return .failure;
+        const root_names = conf_root.names;
+        const boot = bootOf(ctx, env) catch return report.failOutOfMemory(ctx, outcome);
+        if (rollback_mod.undoBootProblem(root_names, subvol_prefix, boot)) |problem|
+            return outcome.fail(ctx, "{s}, nothing was changed", .{describe(ctx, problem)});
+
+        const top_level = TopLevel.open(ctx, &.{ root_names.root, root_names.broken }, &.{}, outcome) orelse return .failure;
+        defer top_level.close();
+        if (rollback_mod.undoTopProblem(root_names, top_level.top)) |problem|
+            return outcome.fail(ctx, "{s}, nothing was changed", .{describe(ctx, problem)});
+        const kernels = planKernelsOf(ctx, target, conf_root.text, top_level, root_names.broken, outcome) orelse return .failure;
+
+        const checked: UndoChecked = .{
+            .boot = boot,
+            .names = root_names,
+            .kernels = kernels,
+            .preface = undoPreface(ctx.arena, root_names) catch return report.failOutOfMemory(ctx, outcome),
+        };
+        report.explain(ctx, target, conf, kernels.sync_input, .{ .vmlinuz = 0, .initramfs = 0 }, kernels.plan);
+        if (ctx.dry_run) {
+            report.printPlanned(ctx, target, conf, kernels.sync_input, kernels.plan, checked.preface);
+            return .ok;
+        }
+        return carryOutUndo(ctx, target, conf, top_level, checked, outcome);
+    }
+};
+
+/// What the checks of an undo settled, for the dry run to print and the run to carry out.
+const UndoChecked = struct {
+    boot: rollback_mod.Boot,
+    names: rollback_mod.Names,
+    kernels: restore.Kernels,
+    preface: report.Preface,
+};
+
+/// The kernels block rendered for the modules in `subvolume` on the top level, after failing the run when no kernel in
+/// the ESP root has modules there.
+fn planKernelsOf(
+    ctx: *const Context,
+    target: state.Target,
+    conf_text: []const u8,
+    top_level: TopLevel,
+    subvolume: []const u8,
+    outcome: *Outcome,
+) ?restore.Kernels {
+    const io = ctx.io;
+    const system = top_level.dir.openDir(io, relative(subvolume), .{}) catch |err| {
+        _ = report.failRead(ctx, outcome, err, .{ .path = subvolume, .err = err });
+        return null;
+    };
+    defer system.close(io);
+    var read_failure: state.ReadFailure = undefined;
+    const input = state.readKernelsInput(io, ctx.arena, target, conf_text, ctx.config, system, subvolume, &read_failure) catch |err| {
+        _ = report.failRead(ctx, outcome, err, read_failure);
+        return null;
+    };
+    const planned = restore.planKernels(ctx.arena, input) catch {
+        _ = report.failOutOfMemory(ctx, outcome);
+        return null;
+    };
+    return planned orelse {
+        _ = outcome.fail(ctx, "no kernel in {s} has modules in {s}, nothing was changed", .{ target.esp_display, subvolume });
+        return null;
+    };
+}
+
+fn undoPreface(arena: Allocator, root_names: rollback_mod.Names) Allocator.Error!report.Preface {
+    const root = root_names.root;
+    const broken = root_names.broken;
+    return .{
+        .planned = try std.fmt.allocPrint(arena, "limen: would exchange {s} and {s}\n", .{ root, broken }),
+        .done = try std.fmt.allocPrint(arena, "limen: exchanged {s} and {s}, {s} is the root from before the rollback\n", .{ root, broken, root }),
+        .log = try std.fmt.allocPrint(arena, "exchanged {s} and {s}", .{ root, broken }),
+    };
+}
+
+/// `top_level` is a `TopLevel`, or a test's stand-in whose steps fail as it scripts them.
+fn carryOutUndo(ctx: *const Context, target: state.Target, conf: state.Conf, top_level: anytype, checked: UndoChecked, outcome: *Outcome) Exit {
+    const names = checked.names;
+    const kernels = checked.kernels;
+    top_level.exchange(ctx.io, names) catch |err|
+        return outcome.fail(ctx, "could not exchange {s} and {s}: {s}, nothing was changed", .{ names.root, names.broken, reason(err) });
+    top_level.syncFileSystem() catch |err|
+        return failUndo(ctx, conf, top_level, names, outcome, "could not sync the btrfs file system: {s}", .{reason(err)});
+    var failure: execute.Failure = undefined;
+    execute.execute(ctx.io, ctx.arena, target, conf, kernels.plan, &failure) catch {
+        // The new limine.conf boots the kernels for the new root's modules, so once it is in place the exchange stands.
+        if (failure.conf_replaced) return outcome.fail(ctx, "{s} and {s} are exchanged, but could not sync {s} after replacing it: {s}", .{
+            names.root,
+            names.broken,
+            conf.display,
+            reason(failure.err),
+        });
+        return failUndo(ctx, conf, top_level, names, outcome, "could not write {s}: {s}", .{ failure.path, reason(failure.err) });
+    };
+
+    const exit = report.printDone(ctx, target, conf, kernels.sync_input, kernels.plan, checked.preface, outcome);
+    const reboot = switch (checked.boot) {
+        // The running system is the old root, which the exchange made the root again.
+        .replaced => "",
+        .snapshot, .normal => "reboot into the first entry, ",
+    };
+    ctx.out.print("limen: {s}regenerate the initramfs of kernel {s}, then run 'limen rollback --finish' to delete {s}\n", .{
+        reboot,
+        kernels.plan.kernels[0].version,
+        names.broken,
+    }) catch {};
+    return exit;
+}
+
+/// Exchanges the names back and fails the run with the cause and whether the roots are back.
+fn failUndo(
+    ctx: *const Context,
+    conf: state.Conf,
+    top_level: anytype,
+    names: rollback_mod.Names,
+    outcome: *Outcome,
+    comptime cause_fmt: []const u8,
+    cause_args: anytype,
+) Exit {
+    const back: ?anyerror = if (exchangeBack(ctx.io, top_level, names)) null else |err| err;
+    const message = message: {
+        const cause = std.fmt.allocPrint(ctx.arena, cause_fmt, cause_args) catch break :message "out of memory";
+        break :message afterUndoFailure(ctx.arena, cause, conf.display, names, back) catch "out of memory";
+    };
+    return outcome.fail(ctx, "{s}", .{message});
+}
+
+/// `back` is why the names could not be exchanged back, null when they were.
+fn afterUndoFailure(arena: Allocator, cause: []const u8, conf_display: []const u8, names: rollback_mod.Names, back: ?anyerror) Allocator.Error![]const u8 {
+    const err = back orelse return std.fmt.allocPrint(arena, "{s}, {s} is unchanged and {s} and {s} are as they were", .{
+        cause,
+        conf_display,
+        names.root,
+        names.broken,
+    });
+    // Each run exchanges the names and renders for the root that ends up as P: the first run gets back to the state
+    // this one started from, and the second does what this one meant to.
+    return std.fmt.allocPrint(
+        arena,
+        "{s}, and could not exchange them back: {s}, {s} and {s} stay exchanged while {s} is not updated, run 'limen rollback --undo' twice",
+        .{ cause, reason(err), names.root, names.broken, conf_display },
+    );
+}
+
+/// limine.conf's text and the root names its macro boots.
+const ConfRoot = struct { text: []const u8, names: rollback_mod.Names };
+
+/// Reads limine.conf and finds the root names, after failing the run when the conf does not name a root that can be
+/// exchanged.
+fn readConfRoot(ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) ?ConfRoot {
+    var read_failure: state.ReadFailure = undefined;
+    const conf_text = state.readConfText(ctx.io, ctx.arena, conf, &read_failure) catch |err| {
+        _ = report.failRead(ctx, outcome, err, read_failure);
+        return null;
+    };
+    const macro_value = switch (restore.rootOfConf(conf_text, ctx.config.cmdline_macro)) {
+        .by_path => |value| value,
+        .problem => |problem| {
+            // The snapshot number only appears in problems of a record, which rootOfConf never reports.
+            const why = restore_command.describeProblem(ctx, target, conf, env, 0, problem) catch {
+                _ = report.failOutOfMemory(ctx, outcome);
+                return null;
+            };
+            _ = outcome.fail(ctx, "{s}, nothing was changed", .{why});
+            return null;
+        },
+    };
+    return .{ .text = conf_text, .names = rootNames(ctx, conf, macro_value, outcome) orelse return null };
 }
 
 /// The subvolume prefix of the snapshots, after failing the run when snapshot support is not active.
@@ -696,11 +865,13 @@ const ScriptedTopLevel = struct {
     /// The errors of the first syncs, in order. Later syncs succeed.
     sync_errors: []const anyerror = &.{},
     destroy_error: ?anyerror = null,
+    exchanges: usize = 0,
     syncs: usize = 0,
     destroyed: bool = false,
 
     fn exchange(self: *ScriptedTopLevel, _: Io, _: rollback_mod.Names) !void {
         if (self.exchange_error) |err| return err;
+        self.exchanges += 1;
     }
 
     fn syncFileSystem(self: *ScriptedTopLevel) !void {
@@ -734,6 +905,81 @@ test "putting the old root back syncs once more after a failed sync" {
     try testing.expectEqual(PutBack{ .failed = error.DeviceBusy }, putBack(testing.io, &not_exchanged, names));
     try testing.expectEqual(0, not_exchanged.syncs);
     try testing.expect(!not_exchanged.destroyed);
+}
+
+test "a failed undo says whether the roots are back" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const conf = "/boot/EFI/limine/limine.conf";
+    const cause = "could not write /boot/EFI/limine/limine.conf.old: is a directory";
+
+    try testing.expectEqualStrings(
+        "could not write /boot/EFI/limine/limine.conf.old: is a directory, /boot/EFI/limine/limine.conf is unchanged and " ++
+            "/@ and /@.broken are as they were",
+        try afterUndoFailure(arena, cause, conf, names, null),
+    );
+    try testing.expectEqualStrings(
+        "could not write /boot/EFI/limine/limine.conf.old: is a directory, and could not exchange them back: " ++
+            "read-only file system, /@ and /@.broken stay exchanged while /boot/EFI/limine/limine.conf is not updated, " ++
+            "run 'limen rollback --undo' twice",
+        try afterUndoFailure(arena, cause, conf, names, error.ReadOnlyFileSystem),
+    );
+}
+
+test "an undo whose sync fails exchanges back and syncs once more after a failed sync" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const conf: state.Conf = .{ .dir = undefined, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const target: state.Target = .{ .root = undefined, .root_display = "", .esp = undefined, .esp_display = "/boot", .conf = conf };
+    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const checked: UndoChecked = .{
+        .boot = .snapshot,
+        .names = names,
+        .kernels = .{
+            .sync_input = .{ .conf_text = "old\n", .macro_name = "CMDLINE", .title = "Linux", .discovery = .{ .kernels = &.{}, .skipped = &.{} }, .efi = &.{} },
+            .plan = .{ .efi_updates = &.{}, .current_conf = "old\n", .new_conf = "new\n", .kernels = &.{}, .skipped = &.{} },
+        },
+        .preface = try undoPreface(arena, names),
+    };
+    const cases = [_]struct { sync_errors: []const anyerror, message: []const u8 }{
+        .{
+            .sync_errors = &.{ error.FileSystem, error.FileSystem },
+            .message = "limen: could not sync the btrfs file system: file system error, /boot/EFI/limine/limine.conf is unchanged " ++
+                "and /@ and /@.broken are as they were\n",
+        },
+        .{
+            .sync_errors = &.{ error.FileSystem, error.FileSystem, error.ReadOnlyFileSystem },
+            .message = "limen: could not sync the btrfs file system: file system error, and could not exchange them back: " ++
+                "read-only file system, /@ and /@.broken stay exchanged while /boot/EFI/limine/limine.conf is not updated, " ++
+                "run 'limen rollback --undo' twice\n",
+        },
+    };
+    for (cases) |c| {
+        var out: Io.Writer.Allocating = .init(arena);
+        var err: Io.Writer.Allocating = .init(arena);
+        const ctx: Context = .{
+            .io = testing.io,
+            .arena = arena,
+            .root = undefined,
+            .root_display = "",
+            .config = .{},
+            .dry_run = false,
+            .verbose = false,
+            .out = &out.writer,
+            .err = &err.writer,
+        };
+        var top_level: ScriptedTopLevel = .{ .sync_errors = c.sync_errors };
+        var outcome: Outcome = .{};
+        try testing.expectEqual(Exit.failure, carryOutUndo(&ctx, target, conf, &top_level, checked, &outcome));
+        try testing.expectEqualStrings(c.message, err.written());
+        try testing.expectEqualStrings("", out.written());
+        try testing.expectEqual(2, top_level.exchanges);
+        try testing.expectEqual(3, top_level.syncs);
+        try testing.expect(!top_level.destroyed);
+    }
 }
 
 test "finishing names every deleted file and the old root" {

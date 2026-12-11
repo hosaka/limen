@@ -69,6 +69,18 @@ pub fn printNeedsRoot(w: *Io.Writer, command: []const u8) void {
     w.print("limen: {s} changes the ESP and needs root (use --dry-run to only look), nothing was changed\n", .{shown}) catch {};
 }
 
+test "the refusals name the boot" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("booted into snapshot 4, the ESP was not changed", bootRefusal(arena, .{ .snapshot = 4 }));
+    try testing.expectEqualStrings("booted into a snapshot, the ESP was not changed", bootRefusal(arena, .{ .snapshot = null }));
+    try testing.expectEqualStrings(
+        "the running root is /@.broken now, reboot first, the ESP was not changed",
+        bootRefusal(arena, .{ .replaced_root = "/@.broken" }),
+    );
+}
+
 test "the root message names verify --repair, as plain verify needs no root" {
     var aw: Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
@@ -167,7 +179,8 @@ pub fn failProblem(
     outcome: *Outcome,
 ) Exit {
     switch (problem) {
-        .snapshot_boot => |num| return refuseSnapshotBoot(ctx, mode, outcome, num),
+        .snapshot_boot => |num| return refuseBoot(ctx, mode, outcome, .{ .snapshot = num }),
+        .replaced_root => |path| return refuseBoot(ctx, mode, outcome, .{ .replaced_root = path }),
         .conf => |conf_problem| {
             printKernelWarnings(ctx, target, input.discovery);
             const exit = outcome.fail(ctx, "{s}, nothing was changed", .{describeProblem(ctx, conf_problem, conf.display)});
@@ -294,11 +307,19 @@ pub fn finish(
     return .ok;
 }
 
-pub fn refuseSnapshotBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, num: ?u32) Exit {
-    const message = if (num) |n|
-        std.fmt.allocPrint(ctx.arena, "booted into snapshot {d}, the ESP was not changed", .{n}) catch "out of memory"
-    else
-        "booted into a snapshot, the ESP was not changed";
+pub fn bootRefusal(arena: Allocator, booted: snapshots.Booted) []const u8 {
+    return switch (booted) {
+        .normal => unreachable,
+        .snapshot => |maybe_num| if (maybe_num) |num|
+            std.fmt.allocPrint(arena, "booted into snapshot {d}, the ESP was not changed", .{num}) catch "out of memory"
+        else
+            "booted into a snapshot, the ESP was not changed",
+        .replaced_root => |path| std.fmt.allocPrint(arena, "the running root is {s} now, reboot first, the ESP was not changed", .{path}) catch "out of memory",
+    };
+}
+
+pub fn refuseBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, booted: snapshots.Booted) Exit {
+    const message = bootRefusal(ctx.arena, booted);
     // A package installed inside a snapshot boot must not fail because of its kernel hook.
     if (mode == .hook) {
         ctx.err.print("limen: warning: {s}\n", .{message}) catch {};

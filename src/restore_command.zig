@@ -17,7 +17,7 @@ const reason = @import("reason.zig").reason;
 
 pub fn restoreKernels(ctx: *const Context, num: u32, force: bool) Exit {
     const job: RestoreJob = .{ .num = num, .force = force };
-    return commands.runLocked(ctx, .interactive, "restore-kernels", .allow, job);
+    return commands.runLocked(ctx, .interactive, "restore-kernels", .any, job);
 }
 
 const RestoreJob = struct {

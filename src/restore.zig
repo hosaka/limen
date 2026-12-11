@@ -123,7 +123,7 @@ pub fn planRestore(arena: Allocator, input: Input) Allocator.Error!Result {
         .ok => |planned| planned,
         .problem => |problem| switch (problem) {
             .no_kernels => return .{ .problem = .no_kernels },
-            .conf, .snapshot_boot, .capture_refused => unreachable,
+            .conf, .snapshot_boot, .replaced_root, .capture_refused => unreachable,
         },
     };
     return .{ .ok = .{ .copies = copies.items, .matching = matching.items, .sync_input = sync_input, .plan = planned } };

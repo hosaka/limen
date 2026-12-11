@@ -60,13 +60,14 @@ pub const Plan = struct {
 };
 
 pub const CaptureRefused = @FieldType(snapshots.Outcome, "capture_refused");
-pub const Problem = union(enum) { conf: limine_conf.Problem, no_kernels, snapshot_boot: ?u32, capture_refused: CaptureRefused };
+pub const Problem = union(enum) { conf: limine_conf.Problem, no_kernels, snapshot_boot: ?u32, replaced_root: []const u8, capture_refused: CaptureRefused };
 pub const Result = union(enum) { ok: Plan, problem: Problem };
 
 pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
     switch (input.booted) {
         .normal => {},
         .snapshot => |num| return .{ .problem = .{ .snapshot_boot = num } },
+        .replaced_root => |path| return .{ .problem = .{ .replaced_root = path } },
     }
     const parsed = switch (limine_conf.parse(input.conf_text, input.macro_name)) {
         .ok => |parsed| parsed,
@@ -320,6 +321,14 @@ test "a snapshot boot is refused before limine.conf is looked at" {
     try testing.expectEqual(@as(?u32, 4), (try planSync(arena_state.allocator(), input)).problem.snapshot_boot);
     input.booted = .{ .snapshot = null };
     try testing.expectEqual(@as(?u32, null), (try planSync(arena_state.allocator(), input)).problem.snapshot_boot);
+}
+
+test "the replaced-root state renders nothing" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var input = kernelsOnly("timeout: 3\n");
+    input.booted = .{ .replaced_root = "/@.broken" };
+    try testing.expectEqualStrings("/@.broken", (try planSync(arena_state.allocator(), input)).problem.replaced_root);
 }
 
 test "the snapshots block is planned with its drops and deletions" {

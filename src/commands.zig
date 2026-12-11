@@ -31,7 +31,7 @@ pub fn snapshotEnvironment(ctx: *const Context) Allocator.Error!snapshots.Enviro
 
 pub fn sync(ctx: *const Context, mode: Mode) Exit {
     const job: SyncJob = .{ .mode = mode };
-    return runLocked(ctx, mode, if (mode == .hook) "kernel-hook" else "sync", .refuse, job);
+    return runLocked(ctx, mode, if (mode == .hook) "kernel-hook" else "sync", .normal_only, job);
 }
 
 const SyncJob = struct {
@@ -42,12 +42,20 @@ const SyncJob = struct {
     }
 };
 
-pub const SnapshotBoot = enum { refuse, allow };
+pub const Boots = enum { normal_only, not_replaced, any };
 
-/// Opens the ESP and limine.conf and refuses a snapshot boot unless `snapshot_boot` allows it, then holds the lock
+fn refuses(boots: Boots, booted: snapshots.Booted) bool {
+    return switch (booted) {
+        .normal => false,
+        .snapshot => boots == .normal_only,
+        .replaced_root => boots != .any,
+    };
+}
+
+/// Opens the ESP and limine.conf and refuses the boots `boots` does not allow, then holds the lock
 /// while `job.run(ctx, target, conf, env, outcome)` reads, plans and executes, and logs its outcome under the
 /// command's name.
-pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, snapshot_boot: SnapshotBoot, job: anytype) Exit {
+pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, boots: Boots, job: anytype) Exit {
     const io = ctx.io;
     var read_failure: state.ReadFailure = undefined;
     const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config, &read_failure) catch |err| {
@@ -70,10 +78,7 @@ pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, snapshot_
         ctx.err.writeAll("limen: " ++ report.read_out_of_memory ++ ", nothing was changed\n") catch {};
         return .failure;
     };
-    switch (env.booted) {
-        .normal => {},
-        .snapshot => |num| if (snapshot_boot == .refuse) return refuseInSnapshotBoot(ctx, mode, command, num),
-    }
+    if (refuses(boots, env.booted)) return refuseInBoot(ctx, mode, command, env.booted);
     if (!ctx.dry_run and !ctx.privileged) {
         report.printNeedsRoot(ctx.err, command);
         return .failure;
@@ -90,9 +95,9 @@ pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, snapshot_
 // A snapshot boot is refused before anything else is read and before the root check, so that neither an I/O error
 // nor a missing root can make the kernel hook fail (spec 8.8). The lock only guards the log line, which is left out
 // when the lock cannot be taken, without a word: the refusal is the one message.
-fn refuseInSnapshotBoot(ctx: *const Context, mode: Mode, command: []const u8, num: ?u32) Exit {
+fn refuseInBoot(ctx: *const Context, mode: Mode, command: []const u8, booted: snapshots.Booted) Exit {
     var outcome: Outcome = .{};
-    const exit = report.refuseSnapshotBoot(ctx, mode, &outcome, num);
+    const exit = report.refuseBoot(ctx, mode, &outcome, booted);
     if (ctx.dry_run or !ctx.privileged) return exit;
     const lock_file = lock.acquire(ctx.io, ctx.root, ctx.lock_timeout) catch return exit;
     defer lock_file.close(ctx.io);
@@ -281,6 +286,18 @@ pub fn runSync(arena: Allocator, root: Dir, mode: Mode, dry_run: bool, lock_time
         .running_cmdline = running_cmdline,
     };
     return .{ .exit = sync(&ctx, mode), .out = out.written(), .err = err.written() };
+}
+
+test "each boots variant refuses its own boots" {
+    const replaced: snapshots.Booted = .{ .replaced_root = "/@.broken" };
+    const snapshot: snapshots.Booted = .{ .snapshot = 3 };
+    for ([_]Boots{ .normal_only, .not_replaced, .any }) |boots| try testing.expect(!refuses(boots, .normal));
+    try testing.expect(refuses(.normal_only, snapshot));
+    try testing.expect(!refuses(.not_replaced, snapshot));
+    try testing.expect(!refuses(.any, snapshot));
+    try testing.expect(refuses(.normal_only, replaced));
+    try testing.expect(refuses(.not_replaced, replaced));
+    try testing.expect(!refuses(.any, replaced));
 }
 
 test "kernel-hook exits 0 silently without an ESP or limine.conf" {

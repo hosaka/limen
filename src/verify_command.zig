@@ -165,7 +165,7 @@ fn storeRepairable(ctx: *const Context, target: state.Target, env: snapshots.Env
 }
 
 pub fn verify(ctx: *const Context, repair: bool) Exit {
-    if (repair) return commands.runLocked(ctx, .interactive, "verify", .refuse, RepairJob{});
+    if (repair) return commands.runLocked(ctx, .interactive, "verify", .normal_only, RepairJob{});
     var read_failure: state.ReadFailure = undefined;
     const target = state.openTarget(ctx.io, ctx.arena, ctx.root, ctx.root_display, ctx.config, &read_failure) catch |err| {
         report.printReadFailure(ctx, err, read_failure);

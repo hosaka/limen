@@ -85,8 +85,11 @@ pub fn render(w: *std.Io.Writer, input: Input) std.Io.Writer.Error!void {
                 try w.writeAll("snapshot");
                 if (maybe_num) |num| try w.print(" {d}", .{num});
             },
+            .replaced_root => try w.writeAll("normal"),
         }
-        try w.print(" (kernel {s})\n", .{input.booted_kernel orelse "unknown"});
+        try w.print(" (kernel {s})", .{input.booted_kernel orelse "unknown"});
+        if (booted == .replaced_root) try w.writeAll(", the root was replaced, reboot first");
+        try w.writeByte('\n');
     }
     try w.print("esp      {s}: ", .{input.esp_display});
     if (input.space) |space| {
@@ -332,6 +335,16 @@ test "render a snapshot boot and the rows of mixed snapshots" {
     try render(&w, input);
     try testing.expect(std.mem.startsWith(u8, w.buffered(), "booted   snapshot (kernel 6.18.67_1)\n"));
     try testing.expect(std.mem.find(u8, w.buffered(), "snapshots") == null);
+}
+
+test "a replaced root is shown with the boot" {
+    var input = full_input;
+    input.booted = .{ .replaced_root = "/@.broken" };
+    input.snapshots = null;
+    var buffer: [1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buffer);
+    try render(&w, input);
+    try testing.expect(std.mem.startsWith(u8, w.buffered(), "booted   normal (kernel 6.18.67_1), the root was replaced, reboot first\n"));
 }
 
 test "render without a booted line for a foreign root" {

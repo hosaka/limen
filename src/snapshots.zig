@@ -10,6 +10,7 @@ const layout = @import("layout.zig");
 const mountinfo = @import("mountinfo.zig");
 const limine_conf = @import("limine_conf.zig");
 const record = @import("record.zig");
+const rollback = @import("rollback.zig");
 const snapper = @import("snapper.zig");
 const store = @import("store.zig");
 const time = @import("time.zig");
@@ -25,7 +26,8 @@ pub const Live = struct { mountinfo: []const u8, cmdline: []const u8 };
 
 pub const Inactive = enum { not_live_root, no_snapshots_dir, not_btrfs, other_filesystem, unusable_subvolume_path };
 pub const Support = union(enum) { active: struct { subvol_prefix: []const u8 }, off, inactive: Inactive };
-pub const Booted = union(enum) { normal, snapshot: ?u32 };
+/// `replaced_root` holds the path the running root still has after its subvolume was exchanged, until the reboot.
+pub const Booted = union(enum) { normal, snapshot: ?u32, replaced_root: []const u8 };
 pub const Environment = struct { support: Support, booted: Booted };
 
 pub const snapshot_leaf = "snapshot";
@@ -64,7 +66,14 @@ pub fn environment(arena: Allocator, config: Config, live: ?Live, snapshots_dir_
     // parameters.
     const overlay_root = if (root_mount) |m| std.mem.eql(u8, m.fstype, "overlay") else false;
     const overlay = overlay_root and cmdline.hasTokens(system.cmdline, initramfs.overlayParams());
-    const booted: Booted = if (from_cmdline) |n| .{ .snapshot = n } else if (overlay) .{ .snapshot = null } else .normal;
+    const booted: Booted = if (from_cmdline) |n|
+        .{ .snapshot = n }
+    else if (overlay)
+        .{ .snapshot = null }
+    else if (rollback.replacedRoot(mounts, system.cmdline)) |running|
+        .{ .replaced_root = running }
+    else
+        .normal;
 
     if (config.snapshots == .off) return .{ .support = .off, .booted = booted };
     // Without snapper, /.snapshots does not exist, and on a btrfs root its path would still resolve to the root's
@@ -72,7 +81,7 @@ pub fn environment(arena: Allocator, config: Config, live: ?Live, snapshots_dir_
     if (!snapshots_dir_exists) return .{ .support = .{ .inactive = .no_snapshots_dir }, .booted = booted };
     const active_prefix = prefix orelse return .{ .support = .{ .inactive = .not_btrfs }, .booted = booted };
     if (!cmdline.fitsRootflags(active_prefix)) return .{ .support = .{ .inactive = .unusable_subvolume_path }, .booted = booted };
-    if (booted == .normal) {
+    if (booted != .snapshot) {
         const same = if (root_mount) |r| std.mem.eql(u8, r.dev, snapshots_mount.?.dev) else false;
         if (!same) return .{ .support = .{ .inactive = .other_filesystem }, .booted = booted };
     }
@@ -1166,6 +1175,26 @@ test "environment without the snapshots directory leaves support inactive" {
     const cmd = "root=UUID=x rootflags=subvol=/@snapshots/4/snapshot rw rd.overlay=1\n";
     const booted = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = cmd }, false);
     try testing.expectEqual(Booted{ .snapshot = 4 }, booted.booted);
+}
+
+test "a normal boot whose root subvolume was exchanged is the replaced-root state" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const mounts =
+        \\28 1 0:26 /@.broken / rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=256,subvol=/@.broken
+        \\35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=259,subvol=/@snapshots
+        \\
+    ;
+    const env = try environment(arena_state.allocator(), .{}, .{ .mountinfo = mounts, .cmdline = "root=UUID=x rootflags=subvol=/@ rw\n" }, true);
+    try testing.expectEqualStrings("/@.broken", env.booted.replaced_root);
+    try expectPrefix("/@snapshots", env);
+}
+
+test "a root named without a slash is a normal boot" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const env = try environment(arena_state.allocator(), .{}, .{ .mountinfo = nested_mountinfo, .cmdline = "root=UUID=x rootflags=subvol=@ rw\n" }, false);
+    try testing.expectEqual(Booted.normal, env.booted);
 }
 
 test "environment detects a snapshot boot" {

@@ -8,16 +8,26 @@ const mountinfo = @import("mountinfo.zig");
 
 const broken_suffix = ".broken";
 
+/// Compares by component: the kernel shows `/a/b` in mountinfo whatever slashes the command line wrote.
 pub fn samePath(a: []const u8, b: []const u8) bool {
-    return std.mem.eql(u8, std.mem.trim(u8, a, "/"), std.mem.trim(u8, b, "/"));
+    var left = std.mem.tokenizeScalar(u8, a, '/');
+    var right = std.mem.tokenizeScalar(u8, b, '/');
+    while (true) {
+        const l = left.next();
+        const r = right.next();
+        if (l == null or r == null) return l == null and r == null;
+        if (!std.mem.eql(u8, l.?, r.?)) return false;
+    }
 }
 
 pub fn isInside(path: []const u8, dir: []const u8) bool {
-    const inner = std.mem.trim(u8, path, "/");
-    const outer = std.mem.trim(u8, dir, "/");
-    if (outer.len == 0) return true;
-    if (!std.mem.startsWith(u8, inner, outer)) return false;
-    return inner.len == outer.len or inner[outer.len] == '/';
+    var inner = std.mem.tokenizeScalar(u8, path, '/');
+    var outer = std.mem.tokenizeScalar(u8, dir, '/');
+    while (outer.next()) |component| {
+        const next = inner.next() orelse return false;
+        if (!std.mem.eql(u8, component, next)) return false;
+    }
+    return true;
 }
 
 pub const Names = struct { root: []const u8, broken: []const u8 };
@@ -274,6 +284,19 @@ test "the replaced root needs a boot subvolume that differs from the running one
     try testing.expectEqual(null, replacedRoot(&.{ext4}, command_line));
 }
 
+test "paths compare by component" {
+    try testing.expect(samePath("/a//b", "/a/b"));
+    try testing.expect(samePath("a/b/", "/a/b"));
+    try testing.expect(!samePath("/@", "/@x"));
+    try testing.expect(!isInside("/@x", "/@"));
+    try testing.expect(isInside("/@//x", "/@"));
+    try testing.expect(!isInside("/@", "/@/x"));
+}
+
+test "a doubled slash on the command line is no replaced root" {
+    try testing.expectEqual(null, replacedRoot(&.{btrfsRoot("/a/b")}, "rootflags=subvol=/a//b"));
+}
+
 test "rollback refuses snapshots inside the root and a boot that did not start the root" {
     try testing.expectEqualStrings(
         "/@",
@@ -509,8 +532,7 @@ fn fuzzRollback(_: void, smith: *testing.Smith) anyerror!void {
         try testing.expect(!std.mem.eql(u8, component, "."));
         try testing.expect(!std.mem.eql(u8, component, ".."));
     }
-    const written = cmdline.rootflagsSubvol(macro_value).?;
-    if (std.mem.indexOf(u8, written, "//") == null) try testing.expect(samePath(root, written));
+    try testing.expect(samePath(root, cmdline.rootflagsSubvol(macro_value).?));
     try testing.expectEqualStrings(try std.mem.concat(arena, u8, &.{ root, ".broken" }), found.broken);
 
     if (rollbackBootProblem(found, prefix, boot) == null) {

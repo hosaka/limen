@@ -139,6 +139,7 @@ pub fn skipText(skip: Skip) []const u8 {
 }
 
 const windows_boot_manager = "/EFI/Microsoft/Boot/bootmgfw.efi";
+const limine_value_limit = 4095;
 
 pub fn isWindows(entry: BootEntry) bool {
     const file = entry.file orelse return false;
@@ -146,9 +147,10 @@ pub fn isWindows(entry: BootEntry) bool {
 }
 
 // Limine takes the entry's name from the text after "entry:", where leading and trailing blanks are
-// lost and "${" starts a macro.
+// lost, "${" starts a macro and a value is cut after 4095 bytes.
 pub fn nameable(entry: BootEntry) bool {
     if (!entry.description_decoded or entry.description.len == 0) return false;
+    if (entry.description.len > limine_value_limit) return false;
     if (hasControlCharacter(entry.description)) return false;
     if (std.mem.indexOf(u8, entry.description, "${") != null) return false;
     return std.mem.trim(u8, entry.description, " \t").len == entry.description.len;
@@ -386,11 +388,11 @@ test "decodes the target machine's firmware entries" {
     try expectGuid("d0727da1-f3df-460e-9088-1b7c5703aa49", windows.partition);
     try testing.expectEqualStrings("/EFI/MICROSOFT/BOOT/BOOTMGFW.EFI", windows.file.?);
 
-    const void_linux = (try decodeVariable(arena, 1, try readFixture(arena, "Boot0001"))).?;
-    try testing.expectEqual(@as(usize, 10), void_linux.description.len);
-    try testing.expect(std.mem.endsWith(u8, void_linux.description, " Linux"));
-    try expectGuid("05c87760-04f2-416b-8425-ca9448338b20", void_linux.partition);
-    try testing.expectEqualStrings("/EFI/limine/BOOTX64.EFI", void_linux.file.?);
+    const booted = (try decodeVariable(arena, 1, try readFixture(arena, "Boot0001"))).?;
+    try testing.expectEqual(@as(usize, 10), booted.description.len);
+    try testing.expect(std.mem.endsWith(u8, booted.description, " Linux"));
+    try expectGuid("05c87760-04f2-416b-8425-ca9448338b20", booted.partition);
+    try testing.expectEqualStrings("/EFI/limine/BOOTX64.EFI", booted.file.?);
 
     const devices = [_]struct { name: []const u8, number: u16, description: []const u8 }{
         .{ .name = "Boot0002", .number = 2, .description = "UEFI:CD/DVD Drive" },
@@ -564,6 +566,13 @@ test "which descriptions Limine can find" {
     var undecoded = sample("W\u{FFFD}i", null, null);
     undecoded.description_decoded = false;
     try testing.expect(!nameable(undecoded));
+}
+
+test "a description longer than a Limine value is not nameable" {
+    const longest: [4095]u8 = @splat('a');
+    try testing.expect(nameable(sample(&longest, null, null)));
+    const too_long: [4096]u8 = @splat('a');
+    try testing.expect(!nameable(sample(&too_long, null, null)));
 }
 
 test "the protocol each entry gets" {

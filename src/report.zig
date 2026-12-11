@@ -442,6 +442,14 @@ pub fn refuseBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, booted: sn
     return outcome.refuse(ctx, mode, "{s}", .{message});
 }
 
+/// `input` without the facts `printInputWarnings` warns about, for the lines of a run that showed them already.
+pub fn withoutInputWarnings(input: plan_mod.SyncInput) plan_mod.SyncInput {
+    var quiet = input;
+    quiet.discovery = .{ .kernels = &.{}, .skipped = &.{} };
+    quiet.efi_dir_missing = null;
+    return quiet;
+}
+
 fn printInputWarnings(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput) void {
     const discovery = input.discovery;
     for (discovery.skipped) |kernel| {

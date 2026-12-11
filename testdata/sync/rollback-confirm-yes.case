@@ -68,9 +68,6 @@ limen: kernel 6.18.60_1 is the default, no older kernels
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 limen: reboot into the Linux entry now, changes made before the reboot stay in /@.old
 limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back
---- stderr
-limen: warning: skipped /boot/vmlinuz-6.18.67_1: no modules for 6.18.67_1
-limen: roll back to snapshot 12? [y/N] limen: warning: skipped /boot/vmlinuz-6.18.67_1: no modules for 6.18.67_1
 --- log
 rollback: rolled back to 12, the old root is /@.old, restored vmlinuz-6.18.60_1 and initramfs-6.18.60_1.img, default 6.18.60_1, 0 older, 0 EFI updated, limine.conf updated
 --- expected boot/vmlinuz-6.18.60_1
@@ -85,3 +82,6 @@ top/@/etc/marker
 boot/limen/records/12
 boot/limen/store/7b240eedc600957ebeb0e2b9b1c8b57a
 boot/limen/store/f69997d628e7fd613d62a7a2f9503c8a
+--- stderr
+limen: warning: skipped /boot/vmlinuz-6.18.67_1: no modules for 6.18.67_1
+limen: roll back to snapshot 12? [y/N] 

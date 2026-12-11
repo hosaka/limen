@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const fuzz_support = @import("fuzz_support.zig");
 
 pub const global_namespace = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
 pub const load_option_active: u32 = 0x1;
@@ -112,6 +113,84 @@ pub fn formatGuid(buf: *[36]u8, guid: [16]u8) []const u8 {
         guid[8..10],
         guid[10..16],
     }) catch unreachable;
+}
+
+pub const Protocol = enum { efi, efi_boot_entry };
+
+pub const Skip = enum { booted, inactive, not_boot, no_file };
+
+pub fn skipReason(entry: BootEntry, boot_current: ?u16) ?Skip {
+    if (boot_current == entry.number) return .booted;
+    if (entry.attributes & load_option_active == 0) return .inactive;
+    if (entry.attributes & load_option_category_mask != 0) return .not_boot;
+    if (entry.file == null) return .no_file;
+    return null;
+}
+
+pub fn skipText(skip: Skip) []const u8 {
+    return switch (skip) {
+        .booted => "this system booted through it",
+        .inactive => "it is not active",
+        .not_boot => "it is not a boot entry",
+        .no_file => "it names no file",
+    };
+}
+
+const windows_boot_manager = "/EFI/Microsoft/Boot/bootmgfw.efi";
+
+pub fn isWindows(entry: BootEntry) bool {
+    const file = entry.file orelse return false;
+    return std.ascii.eqlIgnoreCase(file, windows_boot_manager);
+}
+
+// Limine takes the entry's name from the text after "entry:", where leading and trailing blanks are
+// lost and "${" starts a macro.
+pub fn nameable(entry: BootEntry) bool {
+    if (!entry.description_decoded or entry.description.len == 0) return false;
+    if (hasControlCharacter(entry.description)) return false;
+    if (std.mem.indexOf(u8, entry.description, "${") != null) return false;
+    return std.mem.trim(u8, entry.description, " \t").len == entry.description.len;
+}
+
+pub const Note = enum { not_on_gpt, not_nameable, neither };
+
+pub const Decision = struct { protocol: ?Protocol, note: ?Note };
+
+pub fn choose(entry: BootEntry, forced: ?Protocol) Decision {
+    const wanted = forced orelse if (isWindows(entry)) Protocol.efi_boot_entry else Protocol.efi;
+    switch (wanted) {
+        .efi => {
+            if (entry.partition != null) return .{ .protocol = .efi, .note = null };
+            if (!nameable(entry)) return .{ .protocol = null, .note = .neither };
+            return .{ .protocol = .efi_boot_entry, .note = if (forced != null) .not_on_gpt else null };
+        },
+        .efi_boot_entry => {
+            if (nameable(entry)) return .{ .protocol = .efi_boot_entry, .note = null };
+            if (entry.partition != null) return .{ .protocol = .efi, .note = .not_nameable };
+            return .{ .protocol = null, .note = .neither };
+        },
+    }
+}
+
+pub fn title(arena: Allocator, entry: BootEntry) Allocator.Error![]const u8 {
+    const spaced = try arena.dupe(u8, entry.description);
+    for (spaced) |*byte| {
+        if (byte.* < 0x20 or byte.* == 0x7f) byte.* = ' ';
+    }
+    const trimmed = std.mem.trimEnd(u8, std.mem.trimStart(u8, spaced, "/+ \t"), " \t");
+    if (trimmed.len > 0) return trimmed;
+    return std.fmt.allocPrint(arena, "Boot{X:0>4}", .{entry.number});
+}
+
+pub fn render(writer: *std.Io.Writer, arena: Allocator, entry: BootEntry, protocol: Protocol, path: []const u8) !void {
+    try writer.print("/{s}\n    comment: firmware entry Boot{X:0>4}\n", .{ try title(arena, entry), entry.number });
+    switch (protocol) {
+        .efi => {
+            var buf: [36]u8 = undefined;
+            try writer.print("    protocol: efi\n    path: guid({s}):{s}\n", .{ formatGuid(&buf, entry.partition.?), path });
+        },
+        .efi_boot_entry => try writer.print("    protocol: efi_boot_entry\n    entry: {s}\n", .{entry.description}),
+    }
 }
 
 fn untilNul(utf16le: []const u8) []const u8 {
@@ -332,4 +411,202 @@ test "BootOrder ignores a trailing odd byte" {
     try testing.expectEqualSlices(u16, &.{ 1, 0 }, odd);
     try testing.expectEqual(@as(?[]const u16, null), try decodeBootOrder(arena, &.{ 7, 0, 0 }));
     try testing.expectEqual(@as(?u16, null), decodeBootCurrent(&.{ 6, 0, 0, 0, 1 }));
+}
+
+fn sample(description: []const u8, file: ?[]const u8, partition: ?[16]u8) BootEntry {
+    return .{ .number = 7, .attributes = load_option_active, .description = description, .description_decoded = true, .partition = partition, .file = file };
+}
+
+test "what scan leaves out" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var entry = sample("x", "/EFI/x.efi", guid_a);
+    entry.number = 1;
+    try testing.expectEqual(@as(?Skip, .booted), skipReason(entry, 1));
+    try testing.expectEqual(@as(?Skip, null), skipReason(entry, 2));
+    try testing.expectEqual(@as(?Skip, null), skipReason(entry, null));
+
+    entry.attributes = 0;
+    try testing.expectEqual(@as(?Skip, .inactive), skipReason(entry, 2));
+    entry.attributes = 0x101;
+    try testing.expectEqual(@as(?Skip, .not_boot), skipReason(entry, 2));
+    entry.attributes = load_option_active;
+    entry.file = null;
+    try testing.expectEqual(@as(?Skip, .no_file), skipReason(entry, 2));
+
+    const windows = (try decodeVariable(arena, 0, try readFixture(arena, "Boot0000"))).?;
+    try testing.expectEqual(@as(?Skip, null), skipReason(windows, 1));
+
+    try testing.expectEqualStrings("this system booted through it", skipText(.booted));
+    try testing.expectEqualStrings("it is not active", skipText(.inactive));
+    try testing.expectEqualStrings("it is not a boot entry", skipText(.not_boot));
+    try testing.expectEqualStrings("it names no file", skipText(.no_file));
+}
+
+test "Windows is found by its boot manager's path" {
+    try testing.expect(isWindows(sample("w", "/EFI/MICROSOFT/BOOT/BOOTMGFW.EFI", null)));
+    try testing.expect(isWindows(sample("w", "/EFI/Microsoft/Boot/bootmgfw.efi", null)));
+    try testing.expect(!isWindows(sample("w", "/EFI/Microsoft/Boot/bootmgfw.efi.bak", null)));
+    try testing.expect(!isWindows(sample("w", "/EFI/fedora/shimx64.efi", null)));
+    try testing.expect(!isWindows(sample("w", null, null)));
+}
+
+test "which descriptions Limine can find" {
+    try testing.expect(nameable(sample("Windows Boot Manager", null, null)));
+    try testing.expect(nameable(sample("Fedora 日本語", null, null)));
+    for ([_][]const u8{ "", "ubuntu ", " x", "x\t", "a${b}", "a\nb", "a\x7fb" }) |description| {
+        try testing.expect(!nameable(sample(description, null, null)));
+    }
+    var undecoded = sample("W\u{FFFD}i", null, null);
+    undecoded.description_decoded = false;
+    try testing.expect(!nameable(undecoded));
+}
+
+test "the protocol each entry gets" {
+    const windows_file = "/EFI/Microsoft/Boot/bootmgfw.efi";
+    const other_file = "/EFI/fedora/shimx64.efi";
+
+    var decision = choose(sample("Windows Boot Manager", windows_file, guid_a), null);
+    try testing.expectEqual(@as(?Protocol, .efi_boot_entry), decision.protocol);
+    try testing.expectEqual(@as(?Note, null), decision.note);
+
+    decision = choose(sample("Fedora", other_file, guid_a), null);
+    try testing.expectEqual(@as(?Protocol, .efi), decision.protocol);
+    try testing.expectEqual(@as(?Note, null), decision.note);
+
+    decision = choose(sample("Fedora", other_file, null), null);
+    try testing.expectEqual(@as(?Protocol, .efi_boot_entry), decision.protocol);
+    try testing.expectEqual(@as(?Note, null), decision.note);
+
+    decision = choose(sample("Fedora", other_file, null), .efi);
+    try testing.expectEqual(@as(?Protocol, .efi_boot_entry), decision.protocol);
+    try testing.expectEqual(@as(?Note, .not_on_gpt), decision.note);
+
+    decision = choose(sample(" Windows", windows_file, guid_a), null);
+    try testing.expectEqual(@as(?Protocol, .efi), decision.protocol);
+    try testing.expectEqual(@as(?Note, .not_nameable), decision.note);
+
+    decision = choose(sample("", other_file, guid_a), .efi_boot_entry);
+    try testing.expectEqual(@as(?Protocol, .efi), decision.protocol);
+    try testing.expectEqual(@as(?Note, .not_nameable), decision.note);
+
+    decision = choose(sample("", other_file, null), null);
+    try testing.expectEqual(@as(?Protocol, null), decision.protocol);
+    try testing.expectEqual(@as(?Note, .neither), decision.note);
+}
+
+test "titles are one top-level entry" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cases = [_][2][]const u8{
+        .{ "Windows Boot Manager", "Windows Boot Manager" },
+        .{ "//+x", "x" },
+        .{ "a\nb", "a b" },
+        .{ "a\x01b\x7f", "a b" },
+        .{ " / ", "Boot0007" },
+    };
+    for (cases) |case| {
+        try testing.expectEqualStrings(case[1], try title(arena, sample(case[0], null, null)));
+    }
+}
+
+test "renders the target machine's Windows entry both ways" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var entry = sample("Windows Boot Manager", "/EFI/MICROSOFT/BOOT/BOOTMGFW.EFI", guid_a);
+    entry.number = 0;
+
+    var boot_entry: std.Io.Writer.Allocating = .init(arena);
+    try render(&boot_entry.writer, arena, entry, .efi_boot_entry, "unused");
+    try testing.expectEqualStrings(
+        "/Windows Boot Manager\n    comment: firmware entry Boot0000\n    protocol: efi_boot_entry\n    entry: Windows Boot Manager\n",
+        boot_entry.written(),
+    );
+
+    var chainload: std.Io.Writer.Allocating = .init(arena);
+    try render(&chainload.writer, arena, entry, .efi, "/EFI/Microsoft/Boot/bootmgfw.efi");
+    try testing.expectEqualStrings(
+        "/Windows Boot Manager\n    comment: firmware entry Boot0000\n    protocol: efi\n    path: guid(d0727da1-f3df-460e-9088-1b7c5703aa49):/EFI/Microsoft/Boot/bootmgfw.efi\n",
+        chainload.written(),
+    );
+}
+
+test "fuzz: a boot variable decodes or is skipped, and renders as one top-level entry" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzVariable, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzVariable(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var description: std.ArrayList(u16) = .empty;
+    const fragments = [_][]const u8{ "Windows Boot Manager", "/", "+", "${X}", " ", "\n", "日本" };
+    for (0..smith.valueRangeAtMost(u8, 0, 5)) |_| {
+        switch (smith.valueRangeAtMost(u8, 0, 2)) {
+            0 => try description.append(arena, 0xD800),
+            1 => try description.append(arena, smith.value(u16)),
+            else => for (try std.unicode.utf8ToUtf16LeAlloc(arena, fragments[smith.index(fragments.len)])) |unit| {
+                try description.append(arena, unit);
+            },
+        }
+    }
+
+    const path_fragments = [_][]const u8{ "\\EFI\\Microsoft\\Boot\\bootmgfw.efi", "\\", "x.efi", "" };
+    var nodes: std.ArrayList([]const u8) = .empty;
+    for (0..smith.valueRangeAtMost(u8, 0, 6)) |_| {
+        switch (smith.valueRangeAtMost(u8, 0, 6)) {
+            0 => try nodes.append(arena, &acpi_node),
+            1 => try nodes.append(arena, &pci_node),
+            2 => try nodes.append(arena, try arena.dupe(u8, &hdNode(1 + smith.valueRangeAtMost(u8, 0, 1), smith.value([16]u8)))),
+            3 => try nodes.append(arena, try fileNode(arena, path_fragments[smith.index(path_fragments.len)])),
+            4 => try nodes.append(arena, &.{ 0x7f, 0x01, 4, 0 }),
+            5 => {
+                const node = try arena.alloc(u8, smith.valueRangeAtMost(u8, 0, 48));
+                for (node) |*byte| byte.* = smith.value(u8);
+                if (node.len >= 4) std.mem.writeInt(u16, node[2..4], smith.value(u16), .little);
+                try nodes.append(arena, node);
+            },
+            else => {
+                var random: [32]u8 = undefined;
+                try nodes.append(arena, try arena.dupe(u8, random[0..smith.slice(&random)]));
+            },
+        }
+    }
+
+    const whole = try testVariable(arena, smith.value(u32), description.items, nodes.items);
+    const bytes = whole[0..smith.valueRangeAtMost(u16, 0, @intCast(whole.len))];
+    const entry = (try decodeVariable(arena, smith.value(u16), bytes)) orelse return;
+    if (entry.file == null) return;
+
+    const forced_values = [_]?Protocol{ null, .efi, .efi_boot_entry };
+    for (forced_values) |forced| {
+        const protocol = choose(entry, forced).protocol orelse continue;
+        var out: std.Io.Writer.Allocating = .init(arena);
+        try render(&out.writer, arena, entry, protocol, entry.file.?);
+        const text = out.written();
+
+        try testing.expect(std.mem.indexOfScalar(u8, text, '\r') == null);
+        try testing.expectEqual(@as(usize, 4), std.mem.count(u8, text, "\n"));
+        try testing.expect(text[text.len - 1] == '\n');
+        var lines = std.mem.splitScalar(u8, text[0 .. text.len - 1], '\n');
+        const first = lines.next().?;
+        try testing.expect(first[0] == '/' and first.len >= 2);
+        try testing.expect(first[1] != '/' and first[1] != '+');
+        var last: []const u8 = "";
+        while (lines.next()) |line| {
+            try testing.expect(std.mem.startsWith(u8, line, "    "));
+            last = line;
+        }
+        if (protocol == .efi_boot_entry) {
+            try testing.expectEqualStrings("    entry: ", last[0.."    entry: ".len]);
+            try testing.expectEqualStrings(entry.description, last["    entry: ".len..]);
+        }
+    }
 }

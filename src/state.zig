@@ -95,7 +95,7 @@ pub fn openTarget(io: Io, arena: Allocator, root: Dir, root_display: []const u8,
     };
 }
 
-pub fn readVersionsWithModules(io: Io, arena: Allocator, root: Dir, root_display: []const u8, failure: *ReadFailure) ![]const []const u8 {
+fn readVersionsWithModules(io: Io, arena: Allocator, root: Dir, root_display: []const u8, failure: *ReadFailure) ![]const []const u8 {
     const modules_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ root_display, layout.modules_dir });
     const maybe_modules = openDirIfPresent(io, root, layout.modules_dir) catch |err|
         return noteFailure(failure, arena, &.{modules_display}, err);

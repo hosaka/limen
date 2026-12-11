@@ -104,7 +104,9 @@ fn replaceConf(io: Io, arena: Allocator, conf: state.Conf, old_text: []const u8,
         return fail(failure, arena, &.{conf.display}, err);
 }
 
-// A deletion lost in a crash is planned again by the next run, so the directories are not synced after it.
+// A deletion lost in a crash is planned again by the next run, so the directories are not synced after it. For the
+// kernel files that `rollback --finish` deletes, that run is another `rollback --finish`, as a sync only warns about
+// them.
 fn deleteUnreferenced(io: Io, arena: Allocator, target: state.Target, p: plan.Plan, failure: *Failure) error{Failed}!void {
     failure.deleting = true;
     for (p.esp_deletes) |name| try deleteFromEsp(io, arena, target, name, failure);
@@ -638,6 +640,7 @@ test "restores are staged together and published together" {
     const target = testTarget(&tmp);
     var failure: Failure = undefined;
     const staged = try stageRestores(io, arena, target, store_dir, &copies, &failure);
+    defer for (staged) |*file| file.discard(io);
     try testing.expect(!try exists(tmp.dir, "vmlinuz-6.18.60_1"));
     try testing.expect(!try exists(tmp.dir, "initramfs-6.18.60_1.img"));
     try publishRestores(io, arena, target, &copies, staged, &failure);

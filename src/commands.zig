@@ -93,9 +93,9 @@ pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, boots: Bo
     return exit;
 }
 
-// A snapshot boot is refused before anything else is read and before the root check, so that neither an I/O error
-// nor a missing root can make the kernel hook fail (spec 8.8). The lock only guards the log line, which is left out
-// when the lock cannot be taken, without a word: the refusal is the one message.
+// A snapshot boot or a replaced root is refused before anything else is read and before the root check, so that
+// neither an I/O error nor a missing root can make the kernel hook fail (spec 8.8 and 8.11). The lock only guards the
+// log line, which is left out when the lock cannot be taken, without a word: the refusal is the one message.
 fn refuseInBoot(ctx: *const Context, mode: Mode, command: []const u8, booted: snapshots.Booted) Exit {
     var outcome: Outcome = .{};
     const exit = report.refuseBoot(ctx, mode, &outcome, booted);

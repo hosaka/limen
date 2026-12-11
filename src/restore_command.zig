@@ -179,9 +179,7 @@ fn describeShortfall(arena: Allocator, target: state.Target, num: u32, missing: 
 fn failCopy(ctx: *const Context, target: state.Target, conf: state.Conf, copies: []const restore.Copy, failure: execute.Failure, outcome: *Outcome) Exit {
     const why = reason(failure.err);
     if (failure.restored == 0) return outcome.fail(ctx, "could not restore {s}: {s}, nothing was changed", .{ failure.path, why });
-    // The copy whose sync failed is counted in `restored`, and it is the one the message is about.
-    const before_failed = if (failure.renamed) failure.restored - 1 else failure.restored;
-    const restored = joinCopies(ctx.arena, target, copies[0..before_failed]) catch "";
+    const restored = joinCopies(ctx.arena, target, copies[0..failure.restoredBefore()]) catch "";
     const already = restoredAlready(ctx.arena, restored) catch "";
     const what: report.FileFailure = .{ .path = failure.path, .verb = .restore, .renamed = failure.renamed };
     return outcome.fail(ctx, "could not {f}: {s}{s}, {s} is unchanged", .{ what, why, already, conf.display });

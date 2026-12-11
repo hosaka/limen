@@ -143,9 +143,7 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
     syncConfirmed(top_level) catch |err| return swapped.failUnsynced(err);
     execute.publishRestores(io, ctx.arena, target, planned.copies, staged, &failure) catch {
         const what: report.FileFailure = .{ .path = failure.path, .verb = .restore, .renamed = failure.renamed };
-        // The copy whose sync failed is counted in `restored`, and the message is about it.
-        const before_failed = if (failure.renamed) failure.restored - 1 else failure.restored;
-        return swapped.fail(planned.copies[0..before_failed], "could not {f}: {s}", .{ what, reason(failure.err) });
+        return swapped.fail(planned.copies[0..failure.restoredBefore()], "could not {f}: {s}", .{ what, reason(failure.err) });
     };
     execute.execute(io, ctx.arena, target, conf, planned.plan, &failure) catch {
         if (!failure.conf_replaced) return swapped.fail(planned.copies, "could not {f}: {s}", .{ report.writeFailure(failure), reason(failure.err) });

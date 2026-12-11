@@ -26,6 +26,12 @@ pub const Failure = struct {
     /// The file at `path` was renamed into place and only a sync after the rename failed. It then also counts in
     /// `efi_written` or `restored`.
     renamed: bool,
+
+    /// How many restored copies came before the one that failed. A renamed failure counts its own copy in
+    /// `restored`, so `renamed` implies `restored >= 1`.
+    pub fn restoredBefore(self: Failure) usize {
+        return if (self.renamed) self.restored - 1 else self.restored;
+    }
 };
 
 pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf, p: plan.Plan, failure: *Failure) error{Failed}!void {
@@ -685,4 +691,13 @@ test "restores are staged together and published together" {
     try testing.expectEqual(error.StoreFileDamaged, failure.err);
     try testing.expect(std.mem.endsWith(u8, failure.path, "/initramfs-6.18.60_1.img"));
     try testing.expectEqual(0, (try store.listStore(io, arena, tmp.dir)).temporary.len);
+}
+
+test "restoredBefore leaves out the copy whose sync failed after its rename" {
+    var failure: Failure = undefined;
+    failure.restored = 3;
+    failure.renamed = true;
+    try testing.expectEqual(@as(usize, 2), failure.restoredBefore());
+    failure.renamed = false;
+    try testing.expectEqual(@as(usize, 3), failure.restoredBefore());
 }

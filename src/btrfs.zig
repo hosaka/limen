@@ -158,6 +158,8 @@ fn check(rc: usize) !void {
         .BUSY => error.DeviceBusy,
         .NODEV => error.NoDevice,
         .OVERFLOW => error.Overflow,
+        .IO => error.FileSystem,
+        .NAMETOOLONG => error.NameTooLong,
         else => |err| std.posix.unexpectedErrno(err),
     };
 }
@@ -299,6 +301,16 @@ test "a name is one component that fits the kernel's buffer" {
         try testing.expectError(error.BadPathName, nameZ(&buf, name));
     }
     try testing.expectError(error.NameTooLong, nameZ(&buf, &long));
+}
+
+test "a failed writeback and an overlong name are errors with words" {
+    const failed = struct {
+        fn rc(err: linux.E) usize {
+            return @bitCast(-@as(isize, @backingInt(err)));
+        }
+    }.rc;
+    try testing.expectError(error.FileSystem, check(failed(.IO)));
+    try testing.expectError(error.NameTooLong, check(failed(.NAMETOOLONG)));
 }
 
 test "exchanging two names swaps them" {

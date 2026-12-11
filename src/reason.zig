@@ -23,6 +23,8 @@ pub fn reason(err: anyerror) []const u8 {
         error.NotBtrfs => "not a btrfs file system",
         error.DeviceBusy => "in use",
         error.NoDevice => "no such device",
+        error.NameTooLong => "name too long",
+        error.BadPathName => "invalid name",
         else => @errorName(err),
     };
 }
@@ -67,6 +69,8 @@ test "btrfs errors read as sentences" {
     try std.testing.expectEqualStrings("not a btrfs file system", reason(error.NotBtrfs));
     try std.testing.expectEqualStrings("in use", reason(error.DeviceBusy));
     try std.testing.expectEqualStrings("no such device", reason(error.NoDevice));
+    try std.testing.expectEqualStrings("name too long", reason(error.NameTooLong));
+    try std.testing.expectEqualStrings("invalid name", reason(error.BadPathName));
 }
 
 test "other errors fall back to the error name" {

@@ -84,7 +84,7 @@ The exact lines, with P `/@`, `<P>.old` `/@.old`, snapshot 12, N's path `/@snaps
 | after a rollback, snapshot boot | `limen: reboot into the Linux entry now` |
 | after a rollback, normal or replaced-root boot | `limen: reboot into the Linux entry now, changes made before the reboot stay in /@.old` |
 | after a rollback, then | `limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back` |
-| undo, planned | `limen: would make /@.old the root again and keep the current root as /@.old` |
+| undo, planned | `limen: would put /@.old back as /@ and keep the current /@ as /@.old` |
 | undo, done | `limen: /@ is the root that was /@.old, and /@.old is the root it replaced` |
 | undo, log | `exchanged /@ and /@.old` (unchanged apart from Task 1) |
 | after an undo, replaced-root boot | `limen: run 'limen rollback --finish' to delete /@.old` |

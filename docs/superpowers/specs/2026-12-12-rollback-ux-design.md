@@ -81,7 +81,7 @@ Drafts with P `/@`, snapshot 5 and title `Void Linux`. The builder may polish th
 - After a rollback, from a snapshot boot: `limen: reboot into the Void Linux entry now`. From a normal boot, the same
   plus `, changes made before the reboot stay in /@.old`.
 - Then: `limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back`
-- `--undo` dry run: `limen: would make /@.old the root again and keep the current root as /@.old`. This holds for a
+- `--undo` dry run: `limen: would put /@.old back as /@ and keep the current /@ as /@.old`. This holds for a
   second undo too, which redoes the rollback.
 - `--undo` done: `limen: /@ is the root that was /@.old, and /@.old is the root it replaced`. Today's line claims
   `/@ is the root from before the rollback`, which is wrong after a second undo.

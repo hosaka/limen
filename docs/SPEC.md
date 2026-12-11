@@ -499,11 +499,12 @@ This runs on every `sync` (config `update_efi = yes`, the default). Without a fa
 ### 6.5 Entries for other systems
 
 `limen scan` is for setting up dual boot. It reads the firmware's boot entries and prints a Limine entry for each one
-that starts another system, ready to paste into limine.conf outside limen's blocks. It writes nothing: not
-limine.conf, not the ESP, and never an EFI variable. What the user pastes is theirs, like every line outside the
-blocks ([section 6.2](#62-what-limen-reads-and-writes)), so `scan` does not look for entries that limine.conf already
-has, and nothing keeps pasted entries in step with the firmware. Upstream's `limine-scan` asks the user to pick an
-entry and rename it, then writes it into limine.conf. `scan` asks nothing and leaves the pasting to the user.
+that starts another system, ready to paste into limine.conf after the global options and outside limen's blocks. It
+writes nothing: not limine.conf, not the ESP, and never an EFI variable. What the user pastes is theirs, like every
+line outside the blocks ([section 6.2](#62-what-limen-reads-and-writes)), so `scan` does not look for entries that
+limine.conf already has, and nothing keeps pasted entries in step with the firmware. Upstream's `limine-scan` asks the
+user to pick an entry and rename it, then writes it into limine.conf. `scan` asks nothing and leaves the pasting to the
+user.
 
 **What it reads.** EFI variables in the global namespace (`8be4df61-93ca-11d2-aa0d-00e098032b8c`) through efivarfs at
 `/sys/firmware/efi/efivars/`, whose boot variables every user can read: `BootOrder`, `BootCurrent`, and the

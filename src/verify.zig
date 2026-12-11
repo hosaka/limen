@@ -24,7 +24,7 @@ pub const Source = struct { name: []const u8, size: u64 };
 pub const StoreCheck = struct { file: Named, state: StoreState, size: u64, source: ?Source = null };
 pub const EmptyFile = struct { name: []const u8, role: layout.FileRole };
 pub const EfiCheck = struct { name: []const u8, differs: bool };
-pub const Findings = struct { store: []const StoreCheck, empty: []const EmptyFile, kernels: usize, efi: []const EfiCheck };
+pub const Findings = struct { store: []const StoreCheck, empty: []const EmptyFile, kernels: usize, efi: []const EfiCheck, efi_dir_missing: ?[]const u8 = null };
 pub const Paths = struct { esp: []const u8, conf_dir: []const u8, efi_dir: []const u8 };
 pub const Repairable = struct { store: bool, efi: bool };
 pub const Repair = struct { damaged: []const []const u8, restorable: []const snapshots.NewFile };

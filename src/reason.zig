@@ -27,6 +27,7 @@ pub fn reason(err: anyerror) []const u8 {
         error.BadPathName => "invalid name",
         error.ConnectionRefused => "connection refused",
         error.WouldBlock => "the receiver is not keeping up",
+        error.InputOutput => "input/output error",
         else => @errorName(err),
     };
 }

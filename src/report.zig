@@ -141,12 +141,20 @@ pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failu
         return outcome.fail(ctx, "could not {s} {s}: {s}, {s} {s}{s}", .{ action, failure.path, reason(failure.err), conf.display, conf_state, suffix });
     }
     if (failure.interim) {
-        return outcome.fail(ctx, "could not write {s}: {s}, {s} was updated without {s}{s}", .{ failure.path, reason(failure.err), conf.display, preface.withheld, suffix });
+        return outcome.fail(ctx, "could not {s}: {s}, {s} was updated without {s}{s}", .{ writeAction(ctx, failure), reason(failure.err), conf.display, preface.withheld, suffix });
     }
     if (failure.conf_replaced) {
         return outcome.fail(ctx, "could not sync {s} after replacing it: {s}{s}", .{ conf.display, reason(failure.err), suffix });
     }
-    return outcome.fail(ctx, "could not write {s}: {s}, {s} is unchanged{s}", .{ failure.path, reason(failure.err), conf.display, suffix });
+    return outcome.fail(ctx, "could not {s}: {s}, {s} is unchanged{s}", .{ writeAction(ctx, failure), reason(failure.err), conf.display, suffix });
+}
+
+fn writeAction(ctx: *const Context, failure: execute_mod.Failure) []const u8 {
+    const action = if (failure.renamed)
+        std.fmt.allocPrint(ctx.arena, "sync {s} after writing it", .{failure.path})
+    else
+        std.fmt.allocPrint(ctx.arena, "write {s}", .{failure.path});
+    return action catch "write the file";
 }
 
 pub const root_subvolume_placeholder = "<root subvolume>";
@@ -735,11 +743,61 @@ test "a failed directory sync is worded as a sync, not a deletion" {
         .syncing = true,
         .interim = true,
         .restored = 0,
+        .renamed = false,
     };
     var outcome: Outcome = .{};
     try testing.expectEqual(Exit.failure, failWrite(&ctx, &outcome, conf, failure, .{ .withheld = "the new entries", .failure_suffix = ", run limen sync again" }));
     try testing.expectEqualStrings(
         "limen: could not sync /boot/limen/store: read-only file system, /boot/EFI/limine/limine.conf was updated without the new entries, run limen sync again\n",
         err.written(),
+    );
+}
+
+fn expectRenamedFailure(path: []const u8, interim: bool, expected: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const failure: execute_mod.Failure = .{
+        .path = path,
+        .err = error.InputOutput,
+        .conf_replaced = false,
+        .efi_written = 0,
+        .deleting = false,
+        .syncing = false,
+        .interim = interim,
+        .restored = 0,
+        .renamed = true,
+    };
+    var outcome: Outcome = .{};
+    try testing.expectEqual(Exit.failure, failWrite(&ctx, &outcome, conf, failure, .{ .withheld = "the new entries", .failure_suffix = ", run limen sync again" }));
+    try testing.expectEqualStrings(expected, err.written());
+}
+
+test "a sync after a rename is worded as a sync of a written file" {
+    try expectRenamedFailure(
+        "/boot/EFI/limine/BOOTX64.EFI",
+        false,
+        "limen: could not sync /boot/EFI/limine/BOOTX64.EFI after writing it: input/output error, /boot/EFI/limine/limine.conf is unchanged, run limen sync again\n",
+    );
+    try expectRenamedFailure(
+        "/boot/limen/records/4",
+        true,
+        "limen: could not sync /boot/limen/records/4 after writing it: input/output error, /boot/EFI/limine/limine.conf was updated without the new entries, run limen sync again\n",
     );
 }

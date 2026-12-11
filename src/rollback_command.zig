@@ -141,10 +141,16 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
 
     const swapped: Swapped(@TypeOf(top_level)) = .{ .ctx = ctx, .target = target, .conf = conf, .top_level = top_level, .checked = checked, .outcome = outcome };
     syncConfirmed(top_level) catch |err| return swapped.failUnsynced(err);
-    execute.publishRestores(io, ctx.arena, target, planned.copies, staged, &failure) catch
-        return swapped.fail(planned.copies[0..failure.restored], "could not restore {s}: {s}", .{ failure.path, reason(failure.err) });
+    execute.publishRestores(io, ctx.arena, target, planned.copies, staged, &failure) catch {
+        const restored = planned.copies[0..failure.restored];
+        if (failure.renamed) return swapped.fail(restored, "could not sync {s} after restoring it: {s}", .{ failure.path, reason(failure.err) });
+        return swapped.fail(restored, "could not restore {s}: {s}", .{ failure.path, reason(failure.err) });
+    };
     execute.execute(io, ctx.arena, target, conf, planned.plan, &failure) catch {
-        if (!failure.conf_replaced) return swapped.fail(planned.copies, "could not write {s}: {s}", .{ failure.path, reason(failure.err) });
+        if (!failure.conf_replaced) {
+            if (failure.renamed) return swapped.fail(planned.copies, "could not sync {s} after writing it: {s}", .{ failure.path, reason(failure.err) });
+            return swapped.fail(planned.copies, "could not write {s}: {s}", .{ failure.path, reason(failure.err) });
+        }
         // The new limine.conf boots the kernels for the snapshot's modules, which the old root may lack, so once it is
         // in place the swap stands, and so do the next steps.
         _ = report.printDone(ctx, target, conf, planned.sync_input, planned.plan, checked.preface, outcome);

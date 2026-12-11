@@ -104,9 +104,9 @@ pub fn writeAndRename(io: Io, dir: Dir, name: []const u8, bytes: []const u8, ren
     try af.file.sync(io);
 }
 
-pub fn writeAtomic(io: Io, dir: Dir, name: []const u8, bytes: []const u8) !void {
-    var renamed = false;
-    try writeAndRename(io, dir, name, bytes, &renamed);
+/// `renamed` is set as for `writeAndRename`, and stays set when the directory sync after it fails.
+pub fn writeAtomic(io: Io, dir: Dir, name: []const u8, bytes: []const u8, renamed: *bool) !void {
+    try writeAndRename(io, dir, name, bytes, renamed);
     // The rename itself is only durable once the directory entry is synced.
     try syncDir(io, dir);
 }
@@ -160,8 +160,9 @@ test "writeAtomic replaces the content and leaves no temporary file" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const io = testing.io;
-    try writeAtomic(io, tmp.dir, "x", "a");
-    try writeAtomic(io, tmp.dir, "x", "b");
+    var renamed = false;
+    try writeAtomic(io, tmp.dir, "x", "a", &renamed);
+    try writeAtomic(io, tmp.dir, "x", "b", &renamed);
     var buf: [8]u8 = undefined;
     try testing.expectEqualStrings("b", try tmp.dir.readFile(io, "x", &buf));
     var it = tmp.dir.iterate();

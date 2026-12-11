@@ -52,14 +52,14 @@ pub fn hashFromDevice(io: Io, dir: Dir, name: []const u8) !record.Digest {
 // The copy is read back and hashed after the sync, before its content-addressed name is published, so that a write
 // that did not land as hashed is caught. The read may come from the page cache, so what the device holds is left to
 // Limine's hash check at boot.
-pub fn copyVerified(io: Io, src: Dir, src_name: []const u8, store: Dir, expected: record.Digest) !u64 {
-    return copyVerifiedTo(io, src, src_name, store, store, expected[0..name_len], expected);
+pub fn copyVerified(io: Io, src: Dir, src_name: []const u8, store: Dir, expected: record.Digest, renamed: *bool) !u64 {
+    return copyVerifiedTo(io, src, src_name, store, store, expected[0..name_len], expected, renamed);
 }
 
-pub fn copyVerifiedTo(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest: Dir, dest_name: []const u8, expected: record.Digest) !u64 {
+pub fn copyVerifiedTo(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest: Dir, dest_name: []const u8, expected: record.Digest, renamed: *bool) !u64 {
     var staged = try stage(io, src, src_name, staging, dest_name, expected);
     defer staged.discard(io);
-    try publish(io, &staged, dest);
+    try publish(io, &staged, dest, renamed);
     return staged.size;
 }
 
@@ -105,7 +105,8 @@ pub fn stage(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest_name: []
     return .{ .file = af, .size = written };
 }
 
-pub fn publish(io: Io, staged: *Staged, dest: Dir) !void {
+/// `renamed` is set once the file is published, so that a failure in a sync after it is not reported as a missing file.
+pub fn publish(io: Io, staged: *Staged, dest: Dir, renamed: *bool) !void {
     const af = &staged.file;
     const staging = af.dir;
     const temp_name = std.fmt.hex(af.file_basename_hex);
@@ -119,6 +120,7 @@ pub fn publish(io: Io, staged: *Staged, dest: Dir) !void {
     // temporary file.
     try Dir.rename(staging, &temp_name, dest, af.dest_sub_path, io);
     af.file_exists = false;
+    renamed.* = true;
     // On FAT a temporary entry that outlives a power cut next to the published one names the same clusters, and the
     // next run frees them when it deletes the temporary as a leftover. So the directory holding the temporary is
     // synced before the file sync below puts the clusters into the published entry.
@@ -229,7 +231,7 @@ pub fn ensureDir(io: Io, esp_dir: Dir, path: []const u8) !void {
     }
 }
 
-pub fn writeRecord(io: Io, esp_dir: Dir, num: u32, r: record.Record) !void {
+pub fn writeRecord(io: Io, esp_dir: Dir, num: u32, r: record.Record, renamed: *bool) !void {
     var text_buf: [4096]u8 = undefined;
     var w: Io.Writer = .fixed(&text_buf);
     try record.format(&w, r);
@@ -239,7 +241,7 @@ pub fn writeRecord(io: Io, esp_dir: Dir, num: u32, r: record.Record) !void {
     // fsync on a directory handle needs it opened as a real directory, not an O_PATH one.
     var dir = try esp_dir.openDir(io, records_dir, .{ .iterate = true });
     defer dir.close(io);
-    try esp.writeAtomic(io, dir, name, w.buffered());
+    try esp.writeAtomic(io, dir, name, w.buffered(), renamed);
 }
 
 const limen_expected_digest = "b7637f1b42d3e2c7930fa2b7d6ef54e516e127c6b54df1bbabc92b9e4428973f52afa1cb98902f8687d14542999f5cefa84016df2d762728d30c601a76f2ec59";
@@ -269,7 +271,8 @@ test "a verified copy lands under its prefix" {
     defer tmp.cleanup();
     var expected: record.Digest = undefined;
     @memcpy(&expected, limen_expected_digest);
-    try testing.expectEqual(@as(u64, 6), try copyVerified(testing.io, src, "limen.txt", tmp.dir, expected));
+    var renamed = false;
+    try testing.expectEqual(@as(u64, 6), try copyVerified(testing.io, src, "limen.txt", tmp.dir, expected, &renamed));
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("limen\n", try tmp.dir.readFile(testing.io, limen_expected_digest[0..32], &buf));
     try testing.expectEqual(@as(usize, 1), try countEntries(tmp.dir));
@@ -284,7 +287,8 @@ test "a verified copy works into a store opened without iterate" {
     defer store.close(testing.io);
     var expected: record.Digest = undefined;
     @memcpy(&expected, limen_expected_digest);
-    try testing.expectEqual(@as(u64, 6), try copyVerified(testing.io, src, "limen.txt", store, expected));
+    var renamed = false;
+    try testing.expectEqual(@as(u64, 6), try copyVerified(testing.io, src, "limen.txt", store, expected, &renamed));
 }
 
 test "a source that changed leaves nothing behind" {
@@ -293,7 +297,9 @@ test "a source that changed leaves nothing behind" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const wrong: record.Digest = @splat('0');
-    try testing.expectError(error.SourceChanged, copyVerified(testing.io, src, "limen.txt", tmp.dir, wrong));
+    var renamed = false;
+    try testing.expectError(error.SourceChanged, copyVerified(testing.io, src, "limen.txt", tmp.dir, wrong, &renamed));
+    try testing.expect(!renamed);
     try testing.expectEqual(@as(usize, 0), try countEntries(tmp.dir));
 }
 
@@ -307,7 +313,8 @@ test "a staged copy is published under its name in another directory" {
     defer staging.close(testing.io);
     var expected: record.Digest = undefined;
     @memcpy(&expected, limen_expected_digest);
-    try testing.expectEqual(@as(u64, 6), try copyVerifiedTo(testing.io, src, "limen.txt", staging, tmp.dir, "vmlinuz-6.18.60_1", expected));
+    var renamed = false;
+    try testing.expectEqual(@as(u64, 6), try copyVerifiedTo(testing.io, src, "limen.txt", staging, tmp.dir, "vmlinuz-6.18.60_1", expected, &renamed));
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("limen\n", try tmp.dir.readFile(testing.io, "vmlinuz-6.18.60_1", &buf));
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -332,7 +339,9 @@ test "a staged copy has its name only once published" {
     try testing.expectEqual(@as(u64, 6), staged.size);
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "vmlinuz-6.18.60_1", .{}));
     try testing.expectEqual(@as(usize, 1), try countEntries(staging));
-    try publish(testing.io, &staged, tmp.dir);
+    var renamed = false;
+    try publish(testing.io, &staged, tmp.dir, &renamed);
+    try testing.expect(renamed);
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("limen\n", try tmp.dir.readFile(testing.io, "vmlinuz-6.18.60_1", &buf));
     try testing.expectEqual(@as(usize, 0), try countEntries(staging));
@@ -383,8 +392,9 @@ test "a copy that does not match leaves the destination alone" {
     defer staging.close(testing.io);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "present", .data = "old" });
     const wrong: record.Digest = @splat('0');
-    try testing.expectError(error.SourceChanged, copyVerifiedTo(testing.io, src, "limen.txt", staging, tmp.dir, "present", wrong));
-    try testing.expectError(error.SourceChanged, copyVerifiedTo(testing.io, src, "limen.txt", staging, tmp.dir, "absent", wrong));
+    var renamed = false;
+    try testing.expectError(error.SourceChanged, copyVerifiedTo(testing.io, src, "limen.txt", staging, tmp.dir, "present", wrong, &renamed));
+    try testing.expectError(error.SourceChanged, copyVerifiedTo(testing.io, src, "limen.txt", staging, tmp.dir, "absent", wrong, &renamed));
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("old", try tmp.dir.readFile(testing.io, "present", &buf));
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "absent", .{}));
@@ -433,7 +443,8 @@ test "records round-trip on disk" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const r: record.Record = .{ .kernel = "6.18.67_1", .vmlinuz = @splat('a'), .initramfs = @splat('b') };
-    try writeRecord(testing.io, tmp.dir, 7, r);
+    var renamed = false;
+    try writeRecord(testing.io, tmp.dir, 7, r, &renamed);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = records_dir ++ "/tmpXyz", .data = "" });
     var malformed: u32 = 0;
     const found = try readRecords(testing.io, arena_state.allocator(), tmp.dir, &malformed);

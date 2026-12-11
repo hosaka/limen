@@ -179,7 +179,84 @@ fn describeShortfall(arena: Allocator, target: state.Target, num: u32, missing: 
 fn failCopy(ctx: *const Context, target: state.Target, conf: state.Conf, copies: []const restore.Copy, failure: execute.Failure, outcome: *Outcome) Exit {
     const why = reason(failure.err);
     if (failure.restored == 0) return outcome.fail(ctx, "could not restore {s}: {s}, nothing was changed", .{ failure.path, why });
-    const restored = joinCopies(ctx.arena, target, copies[0..failure.restored]) catch "";
+    // The copy whose sync failed is counted in `restored`, and it is the one the message is about.
+    const before_failed = if (failure.renamed) failure.restored - 1 else failure.restored;
+    const restored = joinCopies(ctx.arena, target, copies[0..before_failed]) catch "";
     const already = restoredAlready(ctx.arena, restored) catch "";
+    if (failure.renamed) return outcome.fail(ctx, "could not sync {s} after restoring it: {s}{s}, {s} is unchanged", .{ failure.path, why, already, conf.display });
     return outcome.fail(ctx, "could not restore {s}: {s}{s}, {s} is unchanged", .{ failure.path, why, already, conf.display });
+}
+
+const testing = std.testing;
+
+fn expectFailCopy(failure_path: []const u8, restored: usize, renamed: bool, expected: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const target: state.Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = conf };
+    const digest: @FieldType(restore.Copy, "digest") = @splat('0');
+    const copies = [_]restore.Copy{
+        .{ .name = "vmlinuz-6.18.67_1", .digest = digest, .size = 1, .replaces = false },
+        .{ .name = "initramfs-6.18.67_1.img", .digest = digest, .size = 1, .replaces = false },
+    };
+    const failure: execute.Failure = .{
+        .path = failure_path,
+        .err = error.InputOutput,
+        .conf_replaced = false,
+        .efi_written = 0,
+        .deleting = false,
+        .syncing = false,
+        .interim = false,
+        .restored = restored,
+        .renamed = renamed,
+    };
+    var outcome: Outcome = .{};
+    try testing.expectEqual(Exit.failure, failCopy(&ctx, target, conf, &copies, failure, &outcome));
+    try testing.expectEqualStrings(expected, err.written());
+}
+
+test "a sync after a restored copy was renamed is not reported as an unchanged run" {
+    try expectFailCopy(
+        "/boot/vmlinuz-6.18.67_1",
+        1,
+        true,
+        "limen: could not sync /boot/vmlinuz-6.18.67_1 after restoring it: input/output error, /boot/EFI/limine/limine.conf is unchanged\n",
+    );
+    try expectFailCopy(
+        "/boot/initramfs-6.18.67_1.img",
+        2,
+        true,
+        "limen: could not sync /boot/initramfs-6.18.67_1.img after restoring it: input/output error, restored /boot/vmlinuz-6.18.67_1 already, /boot/EFI/limine/limine.conf is unchanged\n",
+    );
+}
+
+test "a copy that was not renamed names the ones restored before it" {
+    try expectFailCopy(
+        "/boot/initramfs-6.18.67_1.img",
+        1,
+        false,
+        "limen: could not restore /boot/initramfs-6.18.67_1.img: input/output error, restored /boot/vmlinuz-6.18.67_1 already, /boot/EFI/limine/limine.conf is unchanged\n",
+    );
+    try expectFailCopy(
+        "/boot/vmlinuz-6.18.67_1",
+        0,
+        false,
+        "limen: could not restore /boot/vmlinuz-6.18.67_1: input/output error, nothing was changed\n",
+    );
 }

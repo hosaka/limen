@@ -23,6 +23,9 @@ pub const Failure = struct {
     interim: bool,
     /// Copies that landed in the ESP root before a restore failed.
     restored: usize,
+    /// The file at `path` was renamed into place and only a sync after the rename failed. It then also counts in
+    /// `efi_written` or `restored`.
+    renamed: bool,
 };
 
 pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf, p: plan.Plan, failure: *Failure) error{Failed}!void {
@@ -32,6 +35,7 @@ pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf,
     failure.syncing = false;
     failure.interim = false;
     failure.restored = 0;
+    failure.renamed = false;
     if (p.interim_conf) |interim| return executeFreeingFirst(io, arena, target, conf, p, interim, failure);
 
     // limine.conf may only name files that exist (invariant 12.1.3): what it will name lands first, what it
@@ -71,8 +75,11 @@ fn executeFreeingFirst(io: Io, arena: Allocator, target: state.Target, conf: sta
 fn writeStore(io: Io, arena: Allocator, target: state.Target, p: plan.Plan, failure: *Failure) error{Failed}!void {
     if (p.store_copies.len > 0) try copyIntoStore(io, arena, target, p.store_copies, failure);
     for (p.record_writes) |stored| {
-        store.writeRecord(io, target.esp, stored.num, stored.record) catch |err|
+        var renamed = false;
+        store.writeRecord(io, target.esp, stored.num, stored.record, &renamed) catch |err| {
+            failure.renamed = renamed;
             return failAt(failure, arena, target, try recordPath(arena, stored.num, failure), err);
+        };
     }
 }
 
@@ -80,8 +87,12 @@ fn writeStore(io: Io, arena: Allocator, target: state.Target, p: plan.Plan, fail
 fn writeEfi(io: Io, arena: Allocator, conf: state.Conf, p: plan.Plan, failure: *Failure) error{Failed}!void {
     const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
     for (p.efi_updates) |binary| {
-        esp.writeAtomic(io, conf.dir, binary.name, binary.package_bytes) catch |err|
+        var renamed = false;
+        esp.writeAtomic(io, conf.dir, binary.name, binary.package_bytes, &renamed) catch |err| {
+            failure.renamed = renamed;
+            if (renamed) failure.efi_written += 1;
             return fail(failure, arena, &.{ conf_dir_display, "/", binary.name }, err);
+        };
         failure.efi_written += 1;
     }
 }
@@ -90,8 +101,11 @@ fn replaceConf(io: Io, arena: Allocator, conf: state.Conf, old_text: []const u8,
     if (backup) {
         const backup_name = std.mem.concat(arena, u8, &.{ conf.name, ".old" }) catch |err|
             return fail(failure, arena, &.{conf.display}, err);
-        esp.writeAtomic(io, conf.dir, backup_name, old_text) catch |err|
+        var backup_renamed = false;
+        esp.writeAtomic(io, conf.dir, backup_name, old_text, &backup_renamed) catch |err| {
+            failure.renamed = backup_renamed;
             return fail(failure, arena, &.{ conf.display, ".old" }, err);
+        };
     }
     var renamed = false;
     const written = esp.writeAndRename(io, conf.dir, conf.name, new_text, &renamed);
@@ -147,8 +161,11 @@ fn copyIntoStore(io: Io, arena: Allocator, target: state.Target, copies: []const
         return failAt(failure, arena, target, store.store_dir, err);
     defer store_dir.close(io);
     for (copies) |copy| {
-        _ = store.copyVerified(io, target.esp, copy.source, store_dir, copy.digest) catch |err|
+        var renamed = false;
+        _ = store.copyVerified(io, target.esp, copy.source, store_dir, copy.digest, &renamed) catch |err| {
+            failure.renamed = renamed;
             return failAt(failure, arena, target, try storePath(arena, copy.digest[0..store.name_len], failure), err);
+        };
     }
 }
 
@@ -161,6 +178,7 @@ fn deleteFromEsp(io: Io, arena: Allocator, target: state.Target, path: []const u
 
 pub fn restoreFiles(io: Io, arena: Allocator, target: state.Target, copies: []const restore.Copy, failure: *Failure) error{Failed}!void {
     failure.restored = 0;
+    failure.renamed = false;
     var store_dir = target.esp.openDir(io, store.store_dir, .{}) catch |err|
         return failAt(failure, arena, target, store.store_dir, err);
     defer store_dir.close(io);
@@ -168,8 +186,12 @@ pub fn restoreFiles(io: Io, arena: Allocator, target: state.Target, copies: []co
         var staged = store.stage(io, store_dir, copy.digest[0..store.name_len], store_dir, copy.name, copy.digest) catch |err|
             return failAt(failure, arena, target, copy.name, restoreError(err));
         defer staged.discard(io);
-        store.publish(io, &staged, target.esp) catch |err|
+        var renamed = false;
+        store.publish(io, &staged, target.esp, &renamed) catch |err| {
+            failure.renamed = renamed;
+            if (renamed) failure.restored += 1;
             return failAt(failure, arena, target, copy.name, err);
+        };
         failure.restored += 1;
     }
 }
@@ -192,8 +214,14 @@ pub fn stageRestores(io: Io, arena: Allocator, target: state.Target, store_dir: 
 
 pub fn publishRestores(io: Io, arena: Allocator, target: state.Target, copies: []const restore.Copy, staged: []store.Staged, failure: *Failure) error{Failed}!void {
     failure.restored = 0;
+    failure.renamed = false;
     for (copies, staged) |copy, *file| {
-        store.publish(io, file, target.esp) catch |err| return failAt(failure, arena, target, copy.name, err);
+        var renamed = false;
+        store.publish(io, file, target.esp, &renamed) catch |err| {
+            failure.renamed = renamed;
+            if (renamed) failure.restored += 1;
+            return failAt(failure, arena, target, copy.name, err);
+        };
         failure.restored += 1;
     }
 }

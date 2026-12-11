@@ -73,9 +73,9 @@ pub const Staged = struct {
     }
 };
 
-// The temporary file lives in `staging`, so an interrupted copy leaves it where the store listing treats it as a
-// leftover, not in the directory it is published to.
 /// Call `discard` on the result, published or not, as only it closes the file, and keep `dest_name` alive until then.
+/// The temporary file lives in `staging`, so an interrupted copy leaves it where the store listing treats it as a
+/// leftover, not in the directory it is published to.
 pub fn stage(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest_name: []const u8, expected: record.Digest) !Staged {
     const source = try src.openFile(io, src_name, .{});
     defer source.close(io);

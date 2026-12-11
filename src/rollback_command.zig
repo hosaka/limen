@@ -59,6 +59,7 @@ fn bootedSnapshot(ctx: *const Context) BootedSnapshot {
 
 /// What the checks settled, for the dry run to print and the run to carry out.
 const Checked = struct {
+    num: u32,
     boot: rollback_mod.Boot,
     names: rollback_mod.Names,
     snapshot_path: []const u8,
@@ -96,6 +97,7 @@ const RollbackJob = struct {
         }
 
         const checked: Checked = .{
+            .num = self.num,
             .boot = boot,
             .names = root_names,
             .snapshot_path = snapshot_path,
@@ -132,12 +134,20 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
         return outcome.fail(ctx, "could not copy {s} to {s}: {s}, nothing was changed", .{ checked.snapshot_path, names.broken, reason(err) });
     top_level.exchange(io, names) catch |err| return failExchange(ctx, top_level, names, err, outcome);
 
-    top_level.syncFileSystem() catch |err|
-        return outcome.fail(ctx, "could not sync the btrfs file system after exchanging {s} and {s}: {s}", .{ names.root, names.broken, reason(err) });
+    const swapped: Swapped = .{ .ctx = ctx, .target = target, .conf = conf, .top_level = top_level, .checked = checked, .outcome = outcome };
+    top_level.syncFileSystem() catch |err| return swapped.fail(&.{}, "could not sync the btrfs file system: {s}", .{reason(err)});
     execute.publishRestores(io, ctx.arena, target, planned.copies, staged, &failure) catch
-        return failPublish(ctx, target, planned.copies, failure, outcome);
-    execute.execute(io, ctx.arena, target, conf, planned.plan, &failure) catch
-        return report.failExecution(ctx, target, conf, planned.sync_input, planned.plan, failure, checked.preface, outcome);
+        return swapped.fail(planned.copies[0..failure.restored], "could not restore {s}: {s}", .{ failure.path, reason(failure.err) });
+    execute.execute(io, ctx.arena, target, conf, planned.plan, &failure) catch {
+        // The new limine.conf boots the kernels for the snapshot's modules, which the old root may lack, so once it is
+        // in place the swap stands.
+        if (failure.conf_replaced) return outcome.fail(ctx, "snapshot {d} is the root now, but could not sync {s} after replacing it: {s}", .{
+            checked.num,
+            conf.display,
+            reason(failure.err),
+        });
+        return swapped.fail(planned.copies, "could not write {s}: {s}", .{ failure.path, reason(failure.err) });
+    };
 
     const exit = report.printDone(ctx, target, conf, planned.sync_input, planned.plan, checked.preface, outcome);
     switch (checked.boot) {
@@ -150,21 +160,88 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
     return exit;
 }
 
+const copy_kept_fmt = "could not delete the copy {s}: {s}, run 'limen rollback --finish' to delete it";
+
 fn failExchange(ctx: *const Context, top_level: TopLevel, names: rollback_mod.Names, err: anyerror, outcome: *Outcome) Exit {
     top_level.destroy(ctx.io, names.broken) catch |destroy_err| return outcome.fail(
         ctx,
-        "could not exchange {s} and {s}: {s}, and could not delete the copy {s}: {s}, run 'limen rollback --finish' to delete it",
+        "could not exchange {s} and {s}: {s}, and " ++ copy_kept_fmt,
         .{ names.root, names.broken, reason(err), names.broken, reason(destroy_err) },
     );
     return outcome.fail(ctx, "could not exchange {s} and {s}: {s}, nothing was changed", .{ names.root, names.broken, reason(err) });
 }
 
-fn failPublish(ctx: *const Context, target: state.Target, copies: []const restore.Copy, failure: execute.Failure, outcome: *Outcome) Exit {
-    const why = reason(failure.err);
-    if (failure.restored == 0) return outcome.fail(ctx, "could not restore {s}: {s}", .{ failure.path, why });
-    const restored = restore_command.joinCopies(ctx.arena, target, copies[0..failure.restored]) catch
-        return outcome.fail(ctx, "could not restore {s}: {s}", .{ failure.path, why });
-    return outcome.fail(ctx, "could not restore {s}: {s}, restored {s} already", .{ failure.path, why, restored });
+const PutBack = union(enum) { done, copy_kept: anyerror, failed: anyerror };
+
+/// Exchanges the names back, so that the root's name holds the old root again, and deletes the copy.
+fn putBack(io: Io, top_level: TopLevel, names: rollback_mod.Names) PutBack {
+    top_level.exchange(io, names) catch |err| return .{ .failed = err };
+    top_level.syncFileSystem() catch |err| return .{ .failed = err };
+    top_level.destroy(io, names.broken) catch |err| return .{ .copy_kept = err };
+    return .done;
+}
+
+/// A run between the exchange and the rename of the new limine.conf.
+const Swapped = struct {
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    top_level: TopLevel,
+    checked: Checked,
+    outcome: *Outcome,
+
+    /// Puts the old root back and fails the run with the cause and where everything is. `restored` are the copies
+    /// already in the ESP root.
+    fn fail(self: Swapped, restored: []const restore.Copy, comptime cause_fmt: []const u8, cause_args: anytype) Exit {
+        const names = self.checked.names;
+        const put_back = putBack(self.ctx.io, self.top_level, names);
+        const arena = self.ctx.arena;
+        const message = message: {
+            const cause = std.fmt.allocPrint(arena, cause_fmt, cause_args) catch break :message "out of memory";
+            const files = restore_command.joinCopies(arena, self.target, restored) catch break :message "out of memory";
+            break :message afterExchangeFailure(arena, cause, files, self.conf.display, names, self.checked.num, put_back) catch
+                "out of memory";
+        };
+        return self.outcome.fail(self.ctx, "{s}", .{message});
+    }
+};
+
+fn afterExchangeFailure(
+    arena: Allocator,
+    cause: []const u8,
+    restored: []const u8,
+    conf_display: []const u8,
+    names: rollback_mod.Names,
+    num: u32,
+    put_back: PutBack,
+) Allocator.Error![]const u8 {
+    var text: Io.Writer.Allocating = .init(arena);
+    writeAfterExchangeFailure(&text.writer, cause, restored, conf_display, names, num, put_back) catch return error.OutOfMemory;
+    return text.written();
+}
+
+fn writeAfterExchangeFailure(
+    w: *Io.Writer,
+    cause: []const u8,
+    restored: []const u8,
+    conf_display: []const u8,
+    names: rollback_mod.Names,
+    num: u32,
+    put_back: PutBack,
+) Io.Writer.Error!void {
+    try w.writeAll(cause);
+    if (restored.len > 0) try w.print(", restored {s} already", .{restored});
+    const kept_copy: ?anyerror = switch (put_back) {
+        .done => null,
+        .copy_kept => |err| err,
+        .failed => |err| return w.print(
+            ", and could not put the old root back: {s}, {s} is a copy of snapshot {d} and {s} is the old root, " ++
+                "boot snapshot {d}'s entry and run 'limen restore-kernels --force {d}'",
+            .{ reason(err), names.root, num, names.broken, num, num },
+        ),
+    };
+    try w.print(", {s} is unchanged and {s} is the old root again", .{ conf_display, names.root });
+    if (kept_copy) |err| try w.print(", but " ++ copy_kept_fmt, .{ names.broken, reason(err) });
 }
 
 fn rollbackPreface(
@@ -200,12 +277,15 @@ fn rollbackPreface(
 
     const copied_names = try arena.alloc([]const u8, copies.len);
     for (copies, copied_names) |file, *name| name.* = file.name;
-    const restored = try restore_command.joinFiles(arena, target, copied_names);
     return .{
         .planned = try std.mem.concat(arena, u8, &.{ copy, restore_line, replace_line, already }),
-        .done = try std.fmt.allocPrint(arena, "{s}limen: restored {s} from snapshot {d}\n{s}", .{ swapped, restored, num, already }),
+        .done = try std.fmt.allocPrint(arena, "{s}limen: restored {s} from snapshot {d}\n{s}", .{
+            swapped,
+            try restore_command.joinCopies(arena, target, copies),
+            num,
+            already,
+        }),
         .log = try std.fmt.allocPrint(arena, "{s}, restored {s}", .{ log, try std.mem.join(arena, " and ", copied_names) }),
-        .failure_suffix = try std.fmt.allocPrint(arena, ", restored {s} already", .{restored}),
     };
 }
 
@@ -431,6 +511,38 @@ test "rollback without a number needs a snapshot boot whose number is known" {
         try testing.expectEqualStrings("", out.written());
     }
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "var/log/limen.log", .{}));
+}
+
+test "a failure after the exchange says where the roots are" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const conf = "/boot/EFI/limine/limine.conf";
+    const cause = "could not write /boot/EFI/limine/limine.conf.old: is a directory";
+    const restored = "/boot/vmlinuz-6.18.60_1 and /boot/initramfs-6.18.60_1.img";
+
+    try testing.expectEqualStrings(
+        "could not write /boot/EFI/limine/limine.conf.old: is a directory, restored /boot/vmlinuz-6.18.60_1 and " ++
+            "/boot/initramfs-6.18.60_1.img already, /boot/EFI/limine/limine.conf is unchanged and /@ is the old root again",
+        try afterExchangeFailure(arena, cause, restored, conf, names, 4, .done),
+    );
+    try testing.expectEqualStrings(
+        "could not sync the btrfs file system: file system error, /boot/EFI/limine/limine.conf is unchanged and /@ is " ++
+            "the old root again, but could not delete the copy /@.broken: in use, run 'limen rollback --finish' to delete it",
+        try afterExchangeFailure(arena, "could not sync the btrfs file system: file system error", "", conf, names, 4, .{
+            .copy_kept = error.DeviceBusy,
+        }),
+    );
+
+    const spec_message = "could not restore /boot/vmlinuz-6.18.60_1: <reason>, and could not put the old root back: <reason>, " ++
+        "/@ is a copy of snapshot 4 and /@.broken is the old root, boot snapshot 4's entry and run 'limen restore-kernels --force 4'";
+    try testing.expectEqualStrings(
+        try std.mem.replaceOwned(u8, arena, spec_message, "<reason>", "read-only file system"),
+        try afterExchangeFailure(arena, "could not restore /boot/vmlinuz-6.18.60_1: read-only file system", "", conf, names, 4, .{
+            .failed = error.ReadOnlyFileSystem,
+        }),
+    );
 }
 
 test "the problems no golden case reaches read as the spec words them" {

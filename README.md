@@ -18,6 +18,7 @@ With snapper, limen can also give snapshots their own boot entries, which boot a
 - A UEFI system that boots Limine, with the EFI system partition (ESP) mounted at `/boot`. Set `esp` in `/etc/limen.conf` for another mount point.
 - The kernels on the ESP as `vmlinuz-<version>`, each with an optional `initramfs-<version>.img`, where `<version>` is the kernel's module directory in `/usr/lib/modules`. A kernel gets an entry only while `/usr/lib/modules/<version>/modules.builtin` exists, so files left behind by a removed kernel are skipped.
 - limine.conf on the ESP. limen looks for it in `EFI/limine/`, `EFI/BOOT/`, `limine/` and the root of the ESP, in that order, set `limine_conf` to name it.
+- On btrfs, a `rootflags=subvol=` on the kernel command line that names the root subvolume by its own path, not through a symlink. Through a symlink, limen takes every boot for the time between a [rollback](#rolling-back-to-a-snapshot) and its reboot, in which `sync` refuses. limen could only see the symlink by mounting the top level of the file system on every run.
 - Zig 0.17.1 to build.
 
 Snapshot entries need btrfs, snapper and dracut on top. See [Snapshot entries](#snapshot-entries).
@@ -249,7 +250,7 @@ When the system is broken but a snapshot entry from before the breakage boots an
 
 It needs:
 
-- `${CMDLINE}` naming the root subvolume by its own path, for example `rootflags=subvol=/@`, not through a symlink. The copy of the snapshot is a new subvolume with a new id, and the snapshot's initramfs may have the old root's id built in, which only a path on the command line overrides. `rollback` refuses without it, and `sync` warns about it. Through a symlink, every boot looks to limen like the time between a rollback and its reboot, in which `sync` refuses. limen could only see the symlink by mounting the top level of the file system on every run.
+- `${CMDLINE}` naming the root subvolume by its own path, for example `rootflags=subvol=/@`, not through a symlink. The copy of the snapshot is a new subvolume with a new id, and the snapshot's initramfs may have the old root's id built in, which only a path on the command line overrides. `rollback` refuses without it, and `sync` warns about it.
 - The snapshots in a subvolume of their own outside the root, such as `@snapshots` mounted at `/.snapshots` next to `@`, as in the example under [Snapshot entries](#snapshot-entries). With snapper's default layout, `/.snapshots` is nested in the root subvolume, and the swap would move every snapshot into `@.broken` with the old root.
 - Active snapshot support, the same as for snapshot entries.
 

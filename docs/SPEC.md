@@ -392,6 +392,7 @@ src/time.zig          UTC parsing, local time via std.tz
 src/lock.zig          the lock file (I/O)
 src/log.zig           /var/log/limen.log lines (I/O)
 src/reason.zig        error names as words for messages (pure)
+src/join.zig          joining names into one list, as in "A, B and C" (pure)
 src/sync_cases_test.zig   the golden case runner (section 13)
 assets/               limen's icon and logo (pixel-art SVGs)
 dist/                 hook scripts, snapper plugin, example config, dracut snippet (section 9.4)
@@ -1138,9 +1139,9 @@ the staged files and the copy, and nothing is changed. A failure in step 4 befor
 place exchanges the names back, syncs, deletes the copy and the staged files not yet renamed, and names the kernel
 files it restored already, as `restore-kernels` does. limine.conf is then unchanged. Once the new limine.conf is in
 place, the rollback stands: it renders the kernels for N's modules, which the old root may not have, so a later
-failure, such as the sync after the rename, keeps the swap and is reported as
-`snapshot 4 is the root now, but <what failed>`. If putting the old root back fails, the message says where
-everything is:
+failure, such as the sync after the rename, keeps the swap. limen then prints the lines of a run that succeeded,
+whose closing lines still apply, and fails with `snapshot 4 is the root now, but <what failed>`. If putting the old
+root back fails, the message says where everything is:
 `could not restore /boot/vmlinuz-6.18.60_1: <reason>, and could not put the old root back: <reason>, /@ is a copy of snapshot 4 and /@.broken is the old root, boot snapshot 4's entry and run 'limen restore-kernels --force 4'`.
 
 When the sync right after the exchange fails twice, limen cannot tell whether the file system kept the exchange, so
@@ -1216,7 +1217,10 @@ It plans:
 limine.conf is written first, and its kernels block names none of those files. Then the kernel files and whatever
 `sync` deletes go, and `<P>.broken` goes last. Output is `deleted /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)`,
 then `deleted the old root /@.broken`, then the lines of `sync`. With nothing to delete, it says
-`nothing to finish` before the lines of `sync`, and exits 0. `--dry-run` behaves as for `rollback`.
+`nothing to finish` before the lines of `sync`, and exits 0. If deleting `<P>.broken` fails, limen prints what it
+deleted and the lines of `sync`, then fails with
+`could not delete the old root /@.broken: <reason>, run 'limen rollback --finish' again to delete it`. `--dry-run`
+behaves as for `rollback`.
 
 **`rollback --undo`** is the way back when the rolled-back system does not work. It exchanges `<P>` and `<P>.broken`
 again and renders the kernels block for the modules of the root that ends up as P. Until `--finish` has run, the old
@@ -1239,9 +1243,10 @@ where it is how to take back a rollback before the reboot. It checks, before any
 Then it exchanges the names, syncs the btrfs file system, and writes limine.conf with the kernels block rendered for
 the new P's modules. It copies no files. Like `restore-kernels`, it leaves the snapshots block, the EFI binary, the
 records and the store alone. A failure before the new limine.conf is renamed into place exchanges the names back. A
-rollback can have replaced the initramfs of a kernel version that both roots have modules for. That file stays
-snapshot N's copy, which boots, and the closing line says to regenerate the initramfs of the default kernel, as
-after `rollback`.
+later failure keeps the exchange, prints the lines of a run that succeeded and fails with
+`/@ and /@.broken are exchanged, but <what failed>`. A rollback can have replaced the initramfs of a kernel version
+that both roots have modules for. That file stays snapshot N's copy, which boots, and the closing line says to
+regenerate the initramfs of the default kernel, as after `rollback`.
 
 ```
 $ doas limen rollback --undo
@@ -1431,7 +1436,7 @@ Commands:
   rollback [<N>]       Make a writable copy of snapshot N the root subvolume, keep the old root as
                        <root>.broken and restore N's kernels (without N: the booted snapshot).
                        --finish, after the reboot, deletes the old root and the kernel files
-                       that only it had modules for. --undo puts the old root back.
+                       the rolled-back root has no modules for. --undo puts the old root back.
   scan                 Print a Limine entry for each firmware boot entry of another system, to
                        paste into limine.conf. --protocol efi|efi_boot_entry writes every entry
                        in that form (default: efi_boot_entry for Windows, efi for the rest).

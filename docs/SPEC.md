@@ -261,6 +261,7 @@ Never use <https://ziglang.org/documentation/master/>, and don't trust snippets 
 | Free space | none | There is no `statfs` wrapper. Use `std.os.linux.syscall2(.statfs, …)` with a local `extern struct` that matches the kernel's x86_64 `struct statfs`, isolated in one small function. |
 | Detached mount | `std.os.linux.fsopen`, `fsconfig`, `fsmount` | Return raw `usize`, check with `std.os.linux.errno`. `MOUNT_ATTR` has no defaults, pass `@bitCast(@as(u32, 0))`. `fsmount` gives an `O_PATH` fd, so open `.` below it for ioctls and `syncfs`. For `rollback` ([section 8.11](#811-rolling-back)). |
 | Exchange two names | `std.os.linux.renameat2(…, .{ .EXCHANGE = true })` | Raw `usize`. |
+| Syslog socket | `std.os.linux.socket`, `connect`, `sendto` | Raw `usize`, check with `std.os.linux.errno`. `SOCK.NONBLOCK` and `MSG.DONTWAIT` make a stalled receiver fail the send instead of blocking it. For `log = syslog` ([section 9.3](#93-logging)), isolated in `src/syslog.zig`. |
 | Sync a file system | `std.os.linux.syncfs(fd)` | Raw `usize`, refuses an `O_PATH` fd. |
 | btrfs ioctls | `std.os.linux.ioctl(fd, request, @intFromPtr(&args))`, `std.os.linux.IOCTL.IOW` and `IOWR` | Local `extern struct`s matching `include/uapi/linux/btrfs.h`, all in `src/btrfs.zig`. Not on an `O_PATH` fd: `Dir.openDir` with `.iterate = true` gives a real one. |
 | XML | none | Write the small extractor described in [section 8.3](#83-snapshot-metadata). |
@@ -1012,7 +1013,8 @@ damage earlier, and `verify --repair` fixes what it can.
 - In a normal boot with `update_efi = yes`, every `BOOT*.EFI` next to limine.conf must equal its counterpart in
   `efi_dir`, as `sync` checks it ([section 6.4](#64-efi-binary)). A difference is more often a limine
   package update that no `sync` has followed yet than damage, and the message says that the next `sync` replaces
-  the file. In a snapshot boot this check is left out, because `efi_dir` is then the snapshot's.
+  the file. A configured `efi_dir` that does not exist gets a warning, as in `sync`, and the EFI binaries are not
+  checked. In a snapshot boot this check is left out, because `efi_dir` is then the snapshot's.
 
 **The report** comes from the reading step alone, not from a plan. For each record, the reading step hashes its
 store files, and for a record with a damaged or missing one, the ESP files its kernel would be restored from,
@@ -1391,8 +1393,9 @@ With `log = syslog` the line goes to `/dev/log` instead, as `<PRI>limen[PID]: <c
 is user, and the severity is info for a run that exits 0 and err for any other. There is no timestamp, because the
 receiver stamps each line itself and an RFC 3164 timestamp would have to be in local time. The socket is the
 running system's `/dev/log`, also under `--root`, because the logger that matters runs on this system. When
-nothing receives the line, because the socket is missing, stale or full, limen warns
-and writes the line to the file instead. It never waits on the receiver.
+nothing receives the line, because the socket is missing, stale or full, limen writes the line to the file instead
+and warns, once. If the file cannot be written either, that one warning names both failures. It never waits on the
+receiver.
 
 ### 9.4 Installation
 
@@ -1565,7 +1568,7 @@ line, surrounding whitespace is trimmed, an unknown key is an error (exit 2), so
 # title =                             # default: PRETTY_NAME from /etc/os-release
 # cmdline_macro = CMDLINE
 # update_efi = yes                    # copy BOOT*.EFI from efi_dir next to limine.conf
-# efi_dir = /usr/share/limine        # for example a custom Limine build's bin directory
+# efi_dir = /usr/share/limine         # for example a custom Limine build's bin directory
 # log = file                          # file (/var/log/limen.log) | syslog (/dev/log)
 # snapshots = auto                    # auto | off
 # snapshots_dir = /.snapshots
@@ -1601,9 +1604,9 @@ The executor must preserve these. Tests should assert them.
 9. limen only writes under `<esp>/limen/`, the two marker blocks of limine.conf (and, for `init`, the
    `${<cmdline_macro>}=` line and the kernels and snapshots marker lines), `limine.conf.old`,
    `BOOT*.EFI` next to limine.conf, `<esp>/vmlinuz-*` and `<esp>/initramfs-*.img` (written by `restore-kernels`
-   and `rollback`, deleted by `rollback --finish`), `/var/log/limen.log` and the lock file. On btrfs it only
-   creates `<root>.broken` and exchanges it with the root subvolume (`rollback`, and `rollback --undo` exchanges them
-   back), and deletes `<root>.broken` (`rollback --finish`). It never writes EFI variables.
+   and `rollback`, deleted by `rollback --finish`), `/var/log/limen.log` (with `log = syslog` it sends the line to `/dev/log` instead, and writes the file only
+   when that fails) and the lock file. On btrfs it only creates `<root>.broken` and exchanges it with the root
+   subvolume (`rollback`, and `rollback --undo` exchanges them back), and deletes `<root>.broken` (`rollback --finish`). It never writes EFI variables.
 10. Leftover temporary files in `<esp>/limen/` from an interrupted run are deleted by the next mutating run
     (under the lock) that renders the snapshots block from the records. With `snapshots = off`, with inactive
     support or without the snapshots pair, limen leaves `<esp>/limen/` alone, leftovers included.

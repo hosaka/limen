@@ -11,8 +11,7 @@ pub const Severity = enum(u3) { err = 3, info = 6 };
 
 const facility_user: u8 = 1;
 
-// The receiver stamps each line when it takes it, and an RFC 3164 timestamp would have to be local time, which
-// limen has no zone for.
+// The receiver stamps each line when it takes it.
 pub fn formatMessage(w: *Io.Writer, pid: i32, severity: Severity, command: []const u8, outcome: []const u8) Io.Writer.Error!void {
     try w.print("<{d}>limen[{d}]: ", .{ facility_user * 8 + @backingInt(severity), pid });
     try writeOneLine(w, command);

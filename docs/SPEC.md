@@ -354,7 +354,8 @@ src/list_command.zig  the list command on top of list.zig
 src/restore_command.zig   the restore-kernels command: locked run, reading, messages
 src/verify_command.zig    the verify command: reading and hashing, the read-only report and the locked repair run
 src/verify.zig        what verify found: grouping the records' store files, the report lines, the repair's input (pure)
-src/rollback_command.zig  the rollback command: checks, the swap, the kernel restore, --finish
+src/rollback.zig      the names, checks and replaced-root detection of rollback, the files --finish deletes (pure)
+src/rollback_command.zig  the rollback command: the top level, the swap, the kernel restore, --finish and --undo
 src/btrfs.zig         the detached top-level mount and the btrfs ioctls of rollback (I/O)
 src/scan_command.zig  the scan command: reading EFI variables, finding mounted partitions, the case walk, messages
 src/scan.zig          firmware boot entry decoding and their rendering as Limine entries (pure)

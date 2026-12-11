@@ -197,4 +197,5 @@ test {
     _ = @import("restore_command.zig");
     _ = @import("verify.zig");
     _ = @import("verify_command.zig");
+    _ = @import("rollback.zig");
 }

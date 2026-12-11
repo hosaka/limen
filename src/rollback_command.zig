@@ -32,14 +32,18 @@ pub fn dispatch(ctx: *const Context, options: cli.Options) Exit {
 }
 
 pub fn rollback(ctx: *const Context, num: ?u32) Exit {
-    const job: RollbackJob = .{ .num = num orelse switch (bootedSnapshot(ctx)) {
-        .num => |booted| booted,
-        .exit => |exit| return exit,
-    } };
+    const job: RollbackJob = .{
+        .num = num orelse switch (bootedSnapshot(ctx)) {
+            .num => |booted| booted,
+            // runLocked refuses the replaced root before the job runs, so the number is never read.
+            .replaced_root => 0,
+            .exit => |exit| return exit,
+        },
+    };
     return commands.runLocked(ctx, .interactive, "rollback", .not_replaced, job);
 }
 
-const BootedSnapshot = union(enum) { num: u32, exit: Exit };
+const BootedSnapshot = union(enum) { num: u32, replaced_root, exit: Exit };
 
 fn bootedSnapshot(ctx: *const Context) BootedSnapshot {
     const env = commands.snapshotEnvironment(ctx) catch {
@@ -51,7 +55,8 @@ fn bootedSnapshot(ctx: *const Context) BootedSnapshot {
             return .{ .num = n }
         else
             "booted into a snapshot whose number limen cannot tell, name it: limen rollback <N>",
-        .normal, .replaced_root => "not booted into a snapshot, name one: limen rollback <N>",
+        .normal => "not booted into a snapshot, name one: limen rollback <N>",
+        .replaced_root => return .replaced_root,
     };
     ctx.err.print("limen: {s}\n", .{message}) catch {};
     return .{ .exit = .usage };

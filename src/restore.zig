@@ -30,7 +30,13 @@ pub const Input = struct {
 };
 
 /// `name` is the file's name in the ESP root; the source is the store file `digest[0..store.name_len]`.
-pub const Copy = struct { name: []const u8, digest: record.Digest, size: u64 };
+pub const Copy = struct {
+    name: []const u8,
+    digest: record.Digest,
+    size: u64,
+    /// The ESP root holds a file of this name whose digest differs.
+    replaces: bool,
+};
 
 pub const Restore = struct {
     /// vmlinuz first, then the initramfs.
@@ -39,6 +45,8 @@ pub const Restore = struct {
     matching: []const []const u8,
     sync_input: plan_mod.SyncInput,
     plan: plan_mod.Plan,
+    /// The value of the conf's `${CMDLINE}`.
+    macro_value: []const u8,
 };
 
 pub const Problem = union(enum) {
@@ -64,13 +72,60 @@ pub fn usableKernelName(ver: []const u8) bool {
 
 const KernelFile = struct { name: []const u8, digest: record.Digest, existing: ?record.Digest };
 
-pub fn planRestore(arena: Allocator, input: Input) Allocator.Error!Result {
-    const parsed = switch (limine_conf.parse(input.conf_text, input.macro_name)) {
+pub const RootOfConf = union(enum) { by_path: []const u8, problem: Problem };
+
+/// The value of the conf's macro when it names the root subvolume by path, else what refuses the conf.
+pub fn rootOfConf(conf_text: []const u8, macro_name: []const u8) RootOfConf {
+    const parsed = switch (limine_conf.parse(conf_text, macro_name)) {
         .ok => |parsed| parsed,
         .problem => |problem| return .{ .problem = .{ .conf = problem } },
     };
     const naming = cmdline.rootSubvolume(parsed.macro_value);
     if (naming != .by_path) return .{ .problem = .{ .root_subvolume = naming } };
+    return .{ .by_path = parsed.macro_value };
+}
+
+pub const KernelsInput = struct {
+    conf_text: []const u8,
+    macro_name: []const u8,
+    title: []const u8,
+    esp_files: []const layout.EspFile,
+    versions_with_modules: []const []const u8,
+};
+
+pub const Kernels = struct { sync_input: plan_mod.SyncInput, plan: plan_mod.Plan };
+
+/// Only for a conf that `rootOfConf` accepted. Null when no kernel has modules.
+pub fn planKernels(arena: Allocator, input: KernelsInput) Allocator.Error!?Kernels {
+    const sync_input: plan_mod.SyncInput = .{
+        .conf_text = input.conf_text,
+        .macro_name = input.macro_name,
+        .title = input.title,
+        .discovery = try layout.discover(arena, .{
+            .esp_files = input.esp_files,
+            .versions_with_modules = input.versions_with_modules,
+        }),
+        .efi = &.{},
+        // The restore runs in a snapshot boot too, and it leaves the snapshots block, the records and the store as
+        // they are.
+        .booted = .normal,
+        .snapshots = .copy,
+    };
+    const planned = switch (try plan_mod.planSync(arena, sync_input)) {
+        .ok => |planned| planned,
+        .problem => |problem| switch (problem) {
+            .no_kernels => return null,
+            .conf, .snapshot_boot, .replaced_root, .capture_refused => unreachable,
+        },
+    };
+    return .{ .sync_input = sync_input, .plan = planned };
+}
+
+pub fn planRestore(arena: Allocator, input: Input) Allocator.Error!Result {
+    const macro_value = switch (rootOfConf(input.conf_text, input.macro_name)) {
+        .by_path => |value| value,
+        .problem => |problem| return .{ .problem = problem },
+    };
     const stored = input.record orelse return .{ .problem = .no_record };
     if (!usableKernelName(stored.kernel)) return .{ .problem = .{ .unusable_kernel_name = stored.kernel } };
     if (!layout.hasModules(input.versions_with_modules, stored.kernel)) return .{ .problem = .{ .no_modules = stored.kernel } };
@@ -98,35 +153,27 @@ pub fn planRestore(arena: Allocator, input: Input) Allocator.Error!Result {
             }
             if (!input.force) return .{ .problem = .{ .differs = file.name } };
         }
-        try copies.append(arena, .{ .name = file.name, .digest = file.digest, .size = size });
+        try copies.append(arena, .{ .name = file.name, .digest = file.digest, .size = size, .replaces = file.existing != null });
     }
 
     var needed: u64 = 0;
     for (copies.items) |copy| needed += copy.size;
     if (needed > input.free) return .{ .problem = .{ .no_space = .{ .needed = needed, .free = input.free } } };
 
-    const sync_input: plan_mod.SyncInput = .{
+    const kernels = try planKernels(arena, .{
         .conf_text = input.conf_text,
         .macro_name = input.macro_name,
         .title = input.title,
-        .discovery = try layout.discover(arena, .{
-            .esp_files = try filesAfterCopies(arena, input.esp_files, copies.items),
-            .versions_with_modules = input.versions_with_modules,
-        }),
-        .efi = &.{},
-        // The restore runs in a snapshot boot too, and it leaves the snapshots block, the records and the store as
-        // they are.
-        .booted = .normal,
-        .snapshots = .copy,
-    };
-    const planned = switch (try plan_mod.planSync(arena, sync_input)) {
-        .ok => |planned| planned,
-        .problem => |problem| switch (problem) {
-            .no_kernels => return .{ .problem = .no_kernels },
-            .conf, .snapshot_boot, .replaced_root, .capture_refused => unreachable,
-        },
-    };
-    return .{ .ok = .{ .copies = copies.items, .matching = matching.items, .sync_input = sync_input, .plan = planned } };
+        .esp_files = try filesAfterCopies(arena, input.esp_files, copies.items),
+        .versions_with_modules = input.versions_with_modules,
+    }) orelse return .{ .problem = .no_kernels };
+    return .{ .ok = .{
+        .copies = copies.items,
+        .matching = matching.items,
+        .sync_input = kernels.sync_input,
+        .plan = kernels.plan,
+        .macro_value = macro_value,
+    } };
 }
 
 fn storeFileSize(files: []const store.StoreFile, name: []const u8) ?u64 {
@@ -488,4 +535,34 @@ fn drawExisting(smith: *testing.Smith, esp_files: []const layout.EspFile, name: 
         if (std.mem.eql(u8, file.name, name)) return if (smith.value(bool)) digest else @as(record.Digest, @splat('f'));
     }
     return null;
+}
+
+test "a file the restore replaces is marked" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var input = testInput();
+    input.esp_files = &esp_67_and_60;
+    input.existing = .{ .vmlinuz = null, .initramfs = digest_other };
+    input.force = true;
+    const planned = (try planRestore(arena_state.allocator(), input)).ok;
+    try testing.expectEqual(2, planned.copies.len);
+    try testing.expect(!planned.copies[0].replaces);
+    try testing.expect(planned.copies[1].replaces);
+}
+
+test "kernels are planned for the modules given" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var input: KernelsInput = .{
+        .conf_text = conf,
+        .macro_name = "CMDLINE",
+        .title = "Linux",
+        .esp_files = &esp_67,
+        .versions_with_modules = &.{"6.18.60_1"},
+    };
+    try testing.expectEqual(null, try planKernels(arena, input));
+    input.versions_with_modules = &.{ "6.18.60_1", "6.18.67_1" };
+    const kernels = (try planKernels(arena, input)).?;
+    try testing.expectEqualStrings("6.18.67_1", kernels.plan.kernels[0].version);
 }

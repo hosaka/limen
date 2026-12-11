@@ -56,13 +56,30 @@ pub fn copyVerified(io: Io, src: Dir, src_name: []const u8, store: Dir, expected
     return copyVerifiedTo(io, src, src_name, store, store, expected[0..name_len], expected);
 }
 
-// The temporary file lives in `staging`, so an interrupted copy leaves it where the store listing treats it as a
-// leftover, not in `dest`.
 pub fn copyVerifiedTo(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest: Dir, dest_name: []const u8, expected: record.Digest) !u64 {
+    var staged = try stage(io, src, src_name, staging, dest_name, expected);
+    defer staged.discard(io);
+    try publish(io, &staged, dest);
+    return staged.size;
+}
+
+pub const Staged = struct {
+    file: Io.File.Atomic,
+    size: u64,
+
+    /// Deletes the temporary unless it was published.
+    pub fn discard(self: *Staged, io: Io) void {
+        self.file.deinit(io);
+    }
+};
+
+// The temporary file lives in `staging`, so an interrupted copy leaves it where the store listing treats it as a
+// leftover, not in the directory it is published to.
+pub fn stage(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest_name: []const u8, expected: record.Digest) !Staged {
     const source = try src.openFile(io, src_name, .{});
     defer source.close(io);
     var af = try staging.createFileAtomic(io, dest_name, .{ .replace = true });
-    defer af.deinit(io);
+    errdefer af.deinit(io);
 
     var hasher: Blake2b512 = .init(.{});
     var chunk: [chunk_len]u8 = undefined;
@@ -84,6 +101,13 @@ pub fn copyVerifiedTo(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest
     defer copy.close(io);
     const read_back = try hashStream(io, copy);
     if (!std.mem.eql(u8, &read_back, &expected)) return error.CopyCorrupt;
+    return .{ .file = af, .size = written };
+}
+
+pub fn publish(io: Io, staged: *Staged, dest: Dir) !void {
+    const af = &staged.file;
+    const staging = af.dir;
+    const temp_name = std.fmt.hex(af.file_basename_hex);
     // fsync on a directory needs a real handle, not the O_PATH one a caller may pass. Opening them before the rename
     // keeps a failure here from leaving a published file behind.
     var dest_syncable = try dest.openDir(io, ".", .{ .iterate = true });
@@ -92,7 +116,7 @@ pub fn copyVerifiedTo(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest
     defer if (staging_syncable) |dir| dir.close(io);
     // Atomic.replace only renames within one directory. A failed rename leaves file_exists set so deinit removes the
     // temporary file.
-    try Dir.rename(staging, &temp_name, dest, dest_name, io);
+    try Dir.rename(staging, &temp_name, dest, af.dest_sub_path, io);
     af.file_exists = false;
     // On FAT a temporary entry that outlives a power cut next to the published one names the same clusters, and the
     // next run frees them when it deletes the temporary as a leftover. So the directory holding the temporary is
@@ -102,7 +126,6 @@ pub fn copyVerifiedTo(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest
     // a directory sync does not write it. So the file, still open, is synced again.
     try af.file.sync(io);
     if (staging_syncable != null) try esp.syncDir(io, dest_syncable);
-    return written;
 }
 
 pub const StoreFile = struct { name: []const u8, size: u64 };
@@ -291,6 +314,62 @@ test "a staged copy is published under its name in another directory" {
     const listing = try listStore(testing.io, arena_state.allocator(), tmp.dir);
     try testing.expectEqual(@as(usize, 0), listing.files.len);
     try testing.expectEqual(@as(usize, 0), listing.temporary.len);
+}
+
+test "a staged copy has its name only once published" {
+    var src = try openHashDir();
+    defer src.close(testing.io);
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, store_dir);
+    var staging = try tmp.dir.openDir(testing.io, store_dir, .{ .iterate = true });
+    defer staging.close(testing.io);
+    var expected: record.Digest = undefined;
+    @memcpy(&expected, limen_expected_digest);
+    var staged = try stage(testing.io, src, "limen.txt", staging, "vmlinuz-6.18.60_1", expected);
+    defer staged.discard(testing.io);
+    try testing.expectEqual(@as(u64, 6), staged.size);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "vmlinuz-6.18.60_1", .{}));
+    try testing.expectEqual(@as(usize, 1), try countEntries(staging));
+    try publish(testing.io, &staged, tmp.dir);
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("limen\n", try tmp.dir.readFile(testing.io, "vmlinuz-6.18.60_1", &buf));
+    try testing.expectEqual(@as(usize, 0), try countEntries(staging));
+}
+
+test "a discarded staged copy leaves no file" {
+    var src = try openHashDir();
+    defer src.close(testing.io);
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, store_dir);
+    var staging = try tmp.dir.openDir(testing.io, store_dir, .{ .iterate = true });
+    defer staging.close(testing.io);
+    var expected: record.Digest = undefined;
+    @memcpy(&expected, limen_expected_digest);
+    var staged = try stage(testing.io, src, "limen.txt", staging, "vmlinuz-6.18.60_1", expected);
+    staged.discard(testing.io);
+    try testing.expectEqual(@as(usize, 0), try countEntries(staging));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "vmlinuz-6.18.60_1", .{}));
+}
+
+test "a staged copy that was never published is a temporary in the store listing" {
+    var src = try openHashDir();
+    defer src.close(testing.io);
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, store_dir);
+    var staging = try tmp.dir.openDir(testing.io, store_dir, .{ .iterate = true });
+    defer staging.close(testing.io);
+    var expected: record.Digest = undefined;
+    @memcpy(&expected, limen_expected_digest);
+    const staged = try stage(testing.io, src, "limen.txt", staging, "vmlinuz-6.18.60_1", expected);
+    defer staged.file.file.close(testing.io);
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const listing = try listStore(testing.io, arena_state.allocator(), tmp.dir);
+    try testing.expectEqual(@as(usize, 0), listing.files.len);
+    try testing.expectEqual(@as(usize, 1), listing.temporary.len);
 }
 
 test "a copy that does not match leaves the destination alone" {

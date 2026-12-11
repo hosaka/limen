@@ -160,8 +160,35 @@ pub fn restoreFiles(io: Io, arena: Allocator, target: state.Target, copies: []co
         return failAt(failure, arena, target, store.store_dir, err);
     defer store_dir.close(io);
     for (copies) |copy| {
-        _ = store.copyVerifiedTo(io, store_dir, copy.digest[0..store.name_len], store_dir, target.esp, copy.name, copy.digest) catch |err|
-            return failAt(failure, arena, target, copy.name, if (err == error.SourceChanged) error.StoreFileDamaged else err);
+        var staged = store.stage(io, store_dir, copy.digest[0..store.name_len], store_dir, copy.name, copy.digest) catch |err|
+            return failAt(failure, arena, target, copy.name, restoreError(err));
+        defer staged.discard(io);
+        store.publish(io, &staged, target.esp) catch |err|
+            return failAt(failure, arena, target, copy.name, err);
+        failure.restored += 1;
+    }
+}
+
+fn restoreError(err: anyerror) anyerror {
+    return if (err == error.SourceChanged) error.StoreFileDamaged else err;
+}
+
+/// Stages every copy in the store, so that `publishRestores` has only renames left to do.
+pub fn stageRestores(io: Io, arena: Allocator, target: state.Target, store_dir: Io.Dir, copies: []const restore.Copy, failure: *Failure) error{Failed}![]store.Staged {
+    var staged = arena.alloc(store.Staged, copies.len) catch |err| return fail(failure, arena, &.{store.store_dir}, err);
+    for (copies, 0..) |copy, i| {
+        staged[i] = store.stage(io, store_dir, copy.digest[0..store.name_len], store_dir, copy.name, copy.digest) catch |err| {
+            for (staged[0..i]) |*done| done.discard(io);
+            return failAt(failure, arena, target, copy.name, restoreError(err));
+        };
+    }
+    return staged;
+}
+
+pub fn publishRestores(io: Io, arena: Allocator, target: state.Target, copies: []const restore.Copy, staged: []store.Staged, failure: *Failure) error{Failed}!void {
+    failure.restored = 0;
+    for (copies, staged) |copy, *file| {
+        store.publish(io, file, target.esp) catch |err| return failAt(failure, arena, target, copy.name, err);
         failure.restored += 1;
     }
 }
@@ -536,8 +563,8 @@ test "restoreFiles copies store files into the ESP root" {
     const kernel = try writeStoreFile(&tmp, "kernel");
     const initrd = try writeStoreFile(&tmp, "initrd");
     const copies = [_]restore.Copy{
-        .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6 },
-        .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6 },
+        .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaces = false },
+        .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6, .replaces = false },
     };
     var failure: Failure = undefined;
     try restoreFiles(io, arena_state.allocator(), testTarget(&tmp), &copies, &failure);
@@ -558,12 +585,48 @@ test "restoreFiles names a damaged store file" {
     defer dir.close(io);
     try dir.writeFile(io, .{ .sub_path = initrd[0..store.name_len], .data = "damaged" });
     const copies = [_]restore.Copy{
-        .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6 },
-        .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6 },
+        .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaces = false },
+        .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6, .replaces = false },
     };
     var failure: Failure = undefined;
     try testing.expectError(error.Failed, restoreFiles(io, arena_state.allocator(), testTarget(&tmp), &copies, &failure));
     try testing.expectEqual(error.StoreFileDamaged, failure.err);
     try testing.expect(std.mem.endsWith(u8, failure.path, "/initramfs-6.18.60_1.img"));
     try testing.expectEqual(1, failure.restored);
+}
+
+test "restores are staged together and published together" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    const kernel = try writeStoreFile(&tmp, "kernel");
+    const initrd = try writeStoreFile(&tmp, "initrd");
+    var store_dir = try tmp.dir.openDir(io, store.store_dir, .{ .iterate = true });
+    defer store_dir.close(io);
+    const copies = [_]restore.Copy{
+        .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaces = false },
+        .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6, .replaces = false },
+    };
+    const target = testTarget(&tmp);
+    var failure: Failure = undefined;
+    const staged = try stageRestores(io, arena, target, store_dir, &copies, &failure);
+    try testing.expect(!try exists(tmp.dir, "vmlinuz-6.18.60_1"));
+    try testing.expect(!try exists(tmp.dir, "initramfs-6.18.60_1.img"));
+    try publishRestores(io, arena, target, &copies, staged, &failure);
+    try testing.expectEqual(2, failure.restored);
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("kernel", try tmp.dir.readFile(io, "vmlinuz-6.18.60_1", &buf));
+    try testing.expectEqualStrings("initrd", try tmp.dir.readFile(io, "initramfs-6.18.60_1.img", &buf));
+    const listing = try store.listStore(io, arena, tmp.dir);
+    try testing.expectEqual(0, listing.temporary.len);
+    try testing.expectEqual(2, listing.files.len);
+
+    try store_dir.writeFile(io, .{ .sub_path = initrd[0..store.name_len], .data = "damaged" });
+    try testing.expectError(error.Failed, stageRestores(io, arena, target, store_dir, &copies, &failure));
+    try testing.expectEqual(error.StoreFileDamaged, failure.err);
+    try testing.expect(std.mem.endsWith(u8, failure.path, "/initramfs-6.18.60_1.img"));
+    try testing.expectEqual(0, (try store.listStore(io, arena, tmp.dir)).temporary.len);
 }

@@ -172,3 +172,22 @@ void_set_default_entry() {
 void_clear_default_entry() {
   vm_ok "sed -i '/^default_entry: /d' /boot/EFI/limine/limine.conf"
 }
+
+# void_replace_kernel <version> <older>: the live system moves from linux6.18, at <version>, to linux6.12 of the local
+# repository, at <older>. Kernel <version> leaves the ESP and its modules leave /, so a snapshot taken before keeps
+# the only copy of them.
+void_replace_kernel() {
+  local path
+  void_install_local linux6.12 || return
+  void_set_default_path "Void Linux (older kernels)/$2" || return
+  vm_reboot || fail "the entry of kernel $2 did not boot, the console ends with:"$'\n'"$(console_tail)" || return
+  vm_ok "uname -r" || return
+  assert_eq "$2" "$VM_STDOUT" "the kernel booted from the older kernels entry" || return
+  void_clear_default_entry || return
+  void_remove linux6.18 || return
+  vm_ok "vkpurge rm $1" || return
+  for path in "/boot/vmlinuz-$1" "/boot/initramfs-$1.img" "/usr/lib/modules/$1"; do
+    vm_run "test -e $path" || return
+    assert_eq 1 "$VM_STATUS" "the status of 'test -e $path' after removing linux6.18" || return
+  done
+}

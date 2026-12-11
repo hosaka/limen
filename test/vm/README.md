@@ -133,10 +133,19 @@ The scenarios are in `test/vm/void/scenarios/`:
 - `snapshot-day`: the snapper setup of the target system through a day: pre/post pairs around updates, one of them
   installing a kernel, the hourly timeline job, and a number cleanup that deletes the older pairs. Then the menu has
   an entry for every snapshot but the `post` ones, and the limen log has no errors.
-- `rollback`: the README's rollback procedure. After a snapshot, the VM boots linux6.12 and removes linux6.18, the
-  snapshot's kernel. In a boot of the snapshot's entry, the snapshot becomes the new `@` and `limen restore-kernels`
-  puts its kernel back. The VM then boots that kernel on the new `@` with the snapshot's files, `limen sync` changes
-  nothing, and after the initramfs is regenerated it boots again.
+- `manual-rollback`: the rollback by hand of the spec's appendix 17.5. After a snapshot, the VM boots linux6.12 and
+  removes linux6.18, the snapshot's kernel. In a boot of the snapshot's entry, the snapshot becomes the new `@` and
+  `limen restore-kernels` puts its kernel back. The VM then boots that kernel on the new `@` with the snapshot's
+  files, `limen sync` changes nothing, and after the initramfs is regenerated it boots again.
+- `rollback-from-normal-boot`: `limen rollback N` refuses the nested layout before the same kernel change, and after
+  it shows its plan with `--dry-run`, puts `@` back when writing `limine.conf` fails, then replaces `@`. Until the
+  reboot `sync`, the kernel hook and `--finish` refuse. After it the VM runs the snapshot's kernel and files, a
+  second rollback refuses while `@.broken` exists, `--finish` refuses while `@.broken` holds a subvolume or is the
+  default subvolume, then deletes it and the kernel files without modules.
+- `rollback-from-snapshot-boot`: after the same kernel change, `limen rollback --undo` takes a rollback back before
+  the reboot. In a boot of the snapshot's entry, `limen rollback` without a number replaces `@` and the VM boots the
+  snapshot's kernel and files. In a second boot of that entry, `--undo` puts the old root back, which boots its own
+  kernel again, and `--finish` deletes the copy.
 - `power-cut`: the guest is reset through sysrq right after `limen sync` rewrote `limine.conf` and
   `limine.conf.old`, with nothing synced in between, and after the boot both hold what limen wrote and a second
   `sync` changes nothing. A second reset, right after `limen capture` by hand of a snapshot whose entry

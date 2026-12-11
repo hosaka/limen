@@ -1705,7 +1705,7 @@ README, tested end to end in the test VM with a scratch snapshot. Acceptance, in
 - after snapshot N, a kernel change that removes N's kernel from the ESP and its modules from `/`, a boot of N's
   entry and the swap of [appendix 17.5](#175-manual-rollback-replace-method), `limen restore-kernels N` restores
   N's kernel and initramfs and makes the newest kernel N has modules for the default, normally N's own
-  (`test/vm/void/scenarios/rollback.sh`);
+  (`test/vm/void/scenarios/manual-rollback.sh`);
 - the next boot runs N's kernel on the new `@` with N's files, and `limen sync` changes nothing;
 - after the initramfs is regenerated, the system boots again.
 

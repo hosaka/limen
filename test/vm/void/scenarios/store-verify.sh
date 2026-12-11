@@ -62,14 +62,7 @@ assert_eq "limen: booted into snapshot $N, the ESP was not changed" "$VM_STDERR"
 
 void_clear_default_entry
 vm_reboot || fail "the live system did not boot, the console ends with:"$'\n'"$(console_tail)"
-void_install_local linux6.12
-void_set_default_path "Void Linux (older kernels)/$O"
-vm_reboot || fail "the entry of kernel $O did not boot, the console ends with:"$'\n'"$(console_tail)"
-vm_ok "uname -r"
-assert_eq "$O" "$VM_STDOUT" "the kernel booted from the older kernels entry"
-void_clear_default_entry
-void_remove linux6.18
-vm_ok "vkpurge rm $V"
+void_replace_kernel "$V" "$O"
 [ -n "$(void_snapshot_entry "$N")" ] || fail "snapshot $N has no entry after removing linux6.18"
 
 vm_ok "truncate -s 4096 $vmlinuz"

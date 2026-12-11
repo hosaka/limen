@@ -15,19 +15,7 @@ assert_contains $'\n'"$record"$'\n' $'\n'"kernel $V"$'\n' "records/$N"
 vm_ok "echo after >$marker"
 old_root_id=$(vm_ok "btrfs inspect-internal rootid /")
 
-# The live system loses N's kernel: its files leave the ESP and its modules leave /.
-void_install_local linux6.12
-void_set_default_path "Void Linux (older kernels)/$O"
-vm_reboot || fail "the entry of kernel $O did not boot, the console ends with:"$'\n'"$(console_tail)"
-vm_ok "uname -r"
-assert_eq "$O" "$VM_STDOUT" "the kernel booted from the older kernels entry"
-void_clear_default_entry
-void_remove linux6.18
-vm_ok "vkpurge rm $V"
-for path in "/boot/vmlinuz-$V" "/boot/initramfs-$V.img" "/usr/lib/modules/$V"; do
-  vm_run "test -e $path"
-  assert_eq 1 "$VM_STATUS" "the status of 'test -e $path' after removing linux6.18"
-done
+void_replace_kernel "$V" "$O"
 
 entry=$(void_snapshot_entry "$N")
 [ -n "$entry" ] || fail "snapshot $N has no entry after removing linux6.18"
@@ -40,7 +28,7 @@ assert_contains $'\n'"$planned"$'\n' \
   $'\n'"limen: would restore /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N"$'\n' \
   "the output of limen --dry-run restore-kernels $N"
 
-# The README's procedure: the snapshot becomes the new @, and the old root stays aside as @.broken.
+# The procedure of appendix 17.5: the snapshot becomes the new @, and the old root stays aside as @.broken.
 device=$(vm_ok "findmnt -n -v -o SOURCE /.snapshots")
 vm_ok "mount -o subvolid=5 $device /mnt"
 vm_ok "mv /mnt/@ /mnt/@.broken && btrfs subvolume snapshot /mnt/@snapshots/$N/snapshot /mnt/@"

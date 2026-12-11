@@ -225,22 +225,23 @@ fn afterExchangeFailure(
     num: u32,
     put_back: PutBack,
 ) Allocator.Error![]const u8 {
+    const already = try restore_command.restoredAlready(arena, restored);
     var text: Io.Writer.Allocating = .init(arena);
-    writeAfterExchangeFailure(&text.writer, cause, restored, conf_display, names, num, put_back) catch return error.OutOfMemory;
+    writeAfterExchangeFailure(&text.writer, cause, already, conf_display, names, num, put_back) catch return error.OutOfMemory;
     return text.written();
 }
 
 fn writeAfterExchangeFailure(
     w: *Io.Writer,
     cause: []const u8,
-    restored: []const u8,
+    restored_already: []const u8,
     conf_display: []const u8,
     names: rollback_mod.Names,
     num: u32,
     put_back: PutBack,
 ) Io.Writer.Error!void {
     try w.writeAll(cause);
-    if (restored.len > 0) try w.print(", restored {s} already", .{restored});
+    try w.writeAll(restored_already);
     const kept_copy: ?anyerror = switch (put_back) {
         .done => null,
         .copy_kept => |err| err,

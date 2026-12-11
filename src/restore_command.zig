@@ -88,6 +88,13 @@ pub fn joinCopies(arena: Allocator, target: state.Target, copies: []const restor
     return joinFiles(arena, target, names);
 }
 
+/// The part of a failure message that names the files, joined as by `joinFiles`, which the run restored before it
+/// failed. Empty when it restored none.
+pub fn restoredAlready(arena: Allocator, restored: []const u8) Allocator.Error![]const u8 {
+    if (restored.len == 0) return "";
+    return std.fmt.allocPrint(arena, ", restored {s} already", .{restored});
+}
+
 /// The line naming the ESP files that already hold snapshot `num`'s copy, empty when there are none.
 pub fn alreadyMatching(arena: Allocator, target: state.Target, num: u32, matching: []const []const u8) Allocator.Error![]const u8 {
     if (matching.len == 0) return "";
@@ -109,7 +116,7 @@ fn restorePreface(arena: Allocator, target: state.Target, num: u32, planned: res
         .planned = try std.fmt.allocPrint(arena, "limen: would restore {s} from snapshot {d}\n{s}", .{ restored, num, already }),
         .done = try std.fmt.allocPrint(arena, "limen: restored {s} from snapshot {d}\n{s}", .{ restored, num, already }),
         .log = log,
-        .failure_suffix = try std.fmt.allocPrint(arena, ", restored {s} already", .{restored}),
+        .failure_suffix = try restoredAlready(arena, restored),
     };
 }
 
@@ -172,7 +179,7 @@ fn describeShortfall(arena: Allocator, target: state.Target, num: u32, missing: 
 fn failCopy(ctx: *const Context, target: state.Target, conf: state.Conf, copies: []const restore.Copy, failure: execute.Failure, outcome: *Outcome) Exit {
     const why = reason(failure.err);
     if (failure.restored == 0) return outcome.fail(ctx, "could not restore {s}: {s}, nothing was changed", .{ failure.path, why });
-    const restored = joinCopies(ctx.arena, target, copies[0..failure.restored]) catch
-        return outcome.fail(ctx, "could not restore {s}: {s}, {s} is unchanged", .{ failure.path, why, conf.display });
-    return outcome.fail(ctx, "could not restore {s}: {s}, restored {s} already, {s} is unchanged", .{ failure.path, why, restored, conf.display });
+    const restored = joinCopies(ctx.arena, target, copies[0..failure.restored]) catch "";
+    const already = restoredAlready(ctx.arena, restored) catch "";
+    return outcome.fail(ctx, "could not restore {s}: {s}{s}, {s} is unchanged", .{ failure.path, why, already, conf.display });
 }

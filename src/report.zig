@@ -239,61 +239,83 @@ pub const Preface = struct {
     withheld: []const u8 = "the new entries",
 };
 
-/// Explains, prints (dry run) or executes a plan and reports it, with the command's preface first.
-pub fn finish(
+/// The verbose lines, before anything is printed or changed.
+pub fn explain(
     ctx: *const Context,
     target: state.Target,
     conf: state.Conf,
     input: plan_mod.SyncInput,
     largest: layout.Sizes,
     plan: plan_mod.Plan,
+) void {
+    if (!ctx.verbose) return;
+    ctx.out.print("limen: using {s}\n", .{conf.display}) catch {};
+    for (plan.kernels) |kernel| {
+        ctx.out.print("limen: kernel {s}: {s}, {s}\n", .{
+            kernel.version,
+            kernel.vmlinuz.name,
+            if (kernel.initramfs) |initramfs_file| initramfs_file.name else "no initramfs",
+        }) catch {};
+    }
+    switch (input.snapshots) {
+        .active => |snapshot_input| if (plan.snapshot_entries) |entries| {
+            printSnapshotDecisions(ctx, target, snapshot_input, largest, entries, plan.drops, plan.kernels) catch {};
+        },
+        .copy, .empty => {},
+    }
+}
+
+pub fn printPlanned(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    input: plan_mod.SyncInput,
+    plan: plan_mod.Plan,
+    preface: Preface,
+) void {
+    ctx.out.writeAll(preface.planned) catch {};
+    printKernelWarnings(ctx, target, input.discovery);
+    const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
+    for (plan.efi_updates) |binary| {
+        ctx.out.print("limen: would update {s}/{s} from the limine package\n", .{ conf_dir_display, binary.name }) catch {};
+    }
+    printDefaultKernel(ctx, plan);
+    printPlannedRemovals(ctx.arena, ctx.out, target, plan) catch {};
+    if (plan.new_conf) |new_conf| {
+        ctx.out.print("limen: {s} would change to:\n{s}", .{ conf.display, new_conf }) catch {};
+    } else {
+        ctx.out.print("limen: {s} unchanged\n", .{conf.display}) catch {};
+    }
+}
+
+pub fn failExecution(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    input: plan_mod.SyncInput,
+    plan: plan_mod.Plan,
+    failure: execute_mod.Failure,
     preface: Preface,
     outcome: *Outcome,
 ) Exit {
     printKernelWarnings(ctx, target, input.discovery);
+    printUpdatedEfi(ctx, std.fs.path.dirname(conf.display) orelse "", plan.efi_updates[0..failure.efi_written]);
+    if (failure.deleting or failure.interim) printDrops(ctx.out, plan.drops) catch {};
+    return failWrite(ctx, outcome, conf, failure, preface);
+}
 
-    if (ctx.verbose) {
-        ctx.out.print("limen: using {s}\n", .{conf.display}) catch {};
-        for (plan.kernels) |kernel| {
-            ctx.out.print("limen: kernel {s}: {s}, {s}\n", .{
-                kernel.version,
-                kernel.vmlinuz.name,
-                if (kernel.initramfs) |initramfs_file| initramfs_file.name else "no initramfs",
-            }) catch {};
-        }
-        switch (input.snapshots) {
-            .active => |snapshot_input| if (plan.snapshot_entries) |entries| {
-                printSnapshotDecisions(ctx, target, snapshot_input, largest, entries, plan.drops, plan.kernels) catch {};
-            },
-            .copy, .empty => {},
-        }
-    }
-
-    const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
-    if (ctx.dry_run) {
-        ctx.out.writeAll(preface.planned) catch {};
-        for (plan.efi_updates) |binary| {
-            ctx.out.print("limen: would update {s}/{s} from the limine package\n", .{ conf_dir_display, binary.name }) catch {};
-        }
-        printDefaultKernel(ctx, plan);
-        printPlannedRemovals(ctx.arena, ctx.out, target, plan) catch {};
-        if (plan.new_conf) |new_conf| {
-            ctx.out.print("limen: {s} would change to:\n{s}", .{ conf.display, new_conf }) catch {};
-        } else {
-            ctx.out.print("limen: {s} unchanged\n", .{conf.display}) catch {};
-        }
-        return .ok;
-    }
-
-    var failure: execute_mod.Failure = undefined;
-    execute_mod.execute(ctx.io, ctx.arena, target, conf, plan, &failure) catch {
-        printUpdatedEfi(ctx, conf_dir_display, plan.efi_updates[0..failure.efi_written]);
-        if (failure.deleting or failure.interim) printDrops(ctx.out, plan.drops) catch {};
-        return failWrite(ctx, outcome, conf, failure, preface);
-    };
-
+pub fn printDone(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    input: plan_mod.SyncInput,
+    plan: plan_mod.Plan,
+    preface: Preface,
+    outcome: *Outcome,
+) Exit {
     ctx.out.writeAll(preface.done) catch {};
-    printUpdatedEfi(ctx, conf_dir_display, plan.efi_updates);
+    printKernelWarnings(ctx, target, input.discovery);
+    printUpdatedEfi(ctx, std.fs.path.dirname(conf.display) orelse "", plan.efi_updates);
     printDefaultKernel(ctx, plan);
     printDrops(ctx.out, plan.drops) catch {};
     printSnapshotSummary(ctx.out, plan) catch {};
@@ -305,6 +327,37 @@ pub fn finish(
     }
     outcome.text = logOutcome(ctx.arena, preface.log, plan, conf_state, preface.log_suffix) catch "";
     return .ok;
+}
+
+/// Explains, prints (dry run) or executes a plan and reports it, with the command's preface first.
+pub fn finish(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    input: plan_mod.SyncInput,
+    largest: layout.Sizes,
+    plan: plan_mod.Plan,
+    preface: Preface,
+    outcome: *Outcome,
+) Exit {
+    explain(ctx, target, conf, input, largest, plan);
+    if (ctx.dry_run) {
+        printPlanned(ctx, target, conf, input, plan, preface);
+        return .ok;
+    }
+    var failure: execute_mod.Failure = undefined;
+    execute_mod.execute(ctx.io, ctx.arena, target, conf, plan, &failure) catch
+        return failExecution(ctx, target, conf, input, plan, failure, preface, outcome);
+    return printDone(ctx, target, conf, input, plan, preface, outcome);
+}
+
+/// Why a snapshot command cannot run, null when snapshot support is active.
+pub fn inactiveSupport(ctx: *const Context, support: snapshots.Support) ?[]const u8 {
+    return switch (support) {
+        .active => null,
+        .off => "snapshot support is not active (snapshots = off)",
+        .inactive => |why| std.fmt.allocPrint(ctx.arena, "snapshot support is not active ({s})", .{inactiveReason(ctx, why)}) catch "snapshot support is not active",
+    };
 }
 
 pub fn bootRefusal(arena: Allocator, booted: snapshots.Booted) []const u8 {

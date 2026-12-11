@@ -113,11 +113,8 @@ const no_block = "{s} has no snapshots block: add the lines '" ++ limine_conf.sn
 
 /// Refuses what no snapshot command can do, then reads what they plan from.
 fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Conf, env: snapshots.Environment, with_modules: bool, quiet_invalid: []const u32, outcome: *Outcome) Prepared {
-    switch (env.support) {
-        .active => {},
-        .off => return .{ .exit = outcome.refuse(ctx, mode, "snapshot support is not active (snapshots = off), nothing was changed", .{}) },
-        .inactive => |why| return .{ .exit = outcome.refuse(ctx, mode, "snapshot support is not active ({s}), nothing was changed", .{report.inactiveReason(ctx, why)}) },
-    }
+    if (report.inactiveSupport(ctx, env.support)) |inactive|
+        return .{ .exit = outcome.refuse(ctx, mode, "{s}, nothing was changed", .{inactive}) };
 
     var read_failure: state.ReadFailure = undefined;
     const conf_text = state.readConfText(ctx.io, ctx.arena, conf, &read_failure) catch |err|

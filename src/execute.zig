@@ -235,7 +235,7 @@ test "EFI first, then the backup, then the new limine.conf" {
     try tmp.dir.writeFile(io, .{ .sub_path = "limine.conf", .data = "old\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "BOOTX64.EFI", .data = "efi-old" });
     const target = testTarget(&tmp);
-    const efi = [_]plan.EfiBinary{.{ .name = "BOOTX64.EFI", .package_bytes = "efi-new", .differs = true }};
+    const efi = [_]plan.EfiBinary{.{ .name = "BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .package_bytes = "efi-new", .differs = true }};
     var failure: Failure = undefined;
     try execute(io, arena_state.allocator(), target, target.conf.?, testPlan(&efi, "new\n"), &failure);
 
@@ -270,7 +270,7 @@ test "a failed EFI update leaves limine.conf unchanged" {
     const io = testing.io;
     try tmp.dir.writeFile(io, .{ .sub_path = "limine.conf", .data = "old\n" });
     const target = testTarget(&tmp);
-    const efi = [_]plan.EfiBinary{.{ .name = "missing/BOOTX64.EFI", .package_bytes = "efi-new", .differs = true }};
+    const efi = [_]plan.EfiBinary{.{ .name = "missing/BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .package_bytes = "efi-new", .differs = true }};
     var failure: Failure = undefined;
     try testing.expectError(error.Failed, execute(io, arena_state.allocator(), target, target.conf.?, testPlan(&efi, "new\n"), &failure));
     try testing.expectEqualStrings("/boot/EFI/limine/missing/BOOTX64.EFI", failure.path);
@@ -307,7 +307,7 @@ test "a failed backup after an EFI update counts the written binary" {
     try tmp.dir.writeFile(io, .{ .sub_path = "BOOTX64.EFI", .data = "efi-old" });
     try tmp.dir.createDir(io, "limine.conf.old", .default_dir);
     const target = testTarget(&tmp);
-    const efi = [_]plan.EfiBinary{.{ .name = "BOOTX64.EFI", .package_bytes = "efi-new", .differs = true }};
+    const efi = [_]plan.EfiBinary{.{ .name = "BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .package_bytes = "efi-new", .differs = true }};
     var failure: Failure = undefined;
     try testing.expectError(error.Failed, execute(io, arena_state.allocator(), target, target.conf.?, testPlan(&efi, "new\n"), &failure));
     try testing.expectEqualStrings(test_conf_display ++ ".old", failure.path);

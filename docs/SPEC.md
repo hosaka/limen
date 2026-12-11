@@ -490,9 +490,11 @@ If anything fails before step 3 completes, limine.conf is unchanged and limen sa
 
 ### 6.4 EFI binary
 
-As the current hook does: for every `BOOT*.EFI` next to limine.conf, if `/usr/share/limine/<same name>`
-exists and differs, replace it atomically (temporary file in the same directory, then rename, synced as in
+As the current hook does: for every `BOOT*.EFI` next to limine.conf, if `<efi_dir>/<same name>` (`efi_dir`,
+default `/usr/share/limine`) exists and differs, replace it atomically (temporary file in the same directory, then rename, synced as in
 [section 6.3](#63-writing)) and report it.
+A configured `efi_dir` that does not exist gets the warning `limen: warning: efi_dir <path> does not exist, the EFI
+binary was not updated`, and the rest of the sync goes on.
 This runs on every `sync` (config `update_efi = yes`, the default). Without a fallback loader, a half-written
 `BOOTX64.EFI` would leave the machine unbootable, so the atomic replace is not optional.
 
@@ -1001,9 +1003,9 @@ damage earlier, and `verify --repair` fixes what it can.
   whether or not a root has its modules, must not be empty. Live kernel entries carry no hash
   ([section 7](#7-kernel-entries)), so there is nothing to compare their content against.
 - In a normal boot with `update_efi = yes`, every `BOOT*.EFI` next to limine.conf must equal its counterpart in
-  `/usr/share/limine`, as `sync` checks it ([section 6.4](#64-efi-binary)). A difference is more often a limine
+  `efi_dir`, as `sync` checks it ([section 6.4](#64-efi-binary)). A difference is more often a limine
   package update that no `sync` has followed yet than damage, and the message says that the next `sync` replaces
-  the file. In a snapshot boot this check is left out, because `/usr/share/limine` is then the snapshot's.
+  the file. In a snapshot boot this check is left out, because `efi_dir` is then the snapshot's.
 
 **The report** comes from the reading step alone, not from a plan. For each record, the reading step hashes its
 store files, and for a record with a damaged or missing one, the ESP files its kernel would be restored from,
@@ -1548,7 +1550,8 @@ line, surrounding whitespace is trimmed, an unknown key is an error (exit 2), so
 # limine_conf =                       # relative to esp; default: search (section 6.1)
 # title =                             # default: PRETTY_NAME from /etc/os-release
 # cmdline_macro = CMDLINE
-# update_efi = yes                    # copy /usr/share/limine/BOOT*.EFI next to limine.conf
+# update_efi = yes                    # copy BOOT*.EFI from efi_dir next to limine.conf
+# efi_dir = /usr/share/limine        # for example a custom Limine build's bin directory
 # snapshots = auto                    # auto | off
 # snapshots_dir = /.snapshots
 # snapper_subvolume = /               # the snapper plugin acts only on this config's subvolume
@@ -1809,7 +1812,6 @@ Ideas that fit the design; none is part of the MVP.
 - mkinitcpio as a second initramfs generator variant (the natural next one), and other kernel layouts
   (Debian, Arch) with their `dist/` hook directories. Each brings the config key or detection that chooses
   between variants (see [section 5.5](#55-distribution-specific-parts)).
-- A config key for the source of the EFI binary, instead of `/usr/share/limine` (upstream `LIMINE_BINARY_PATH`).
 - Logging through syslog instead of a file.
 - Excluding snapshots by description (types are covered by `skip_types`), for timeline snapshots, which are
   `single` like hand-made ones.

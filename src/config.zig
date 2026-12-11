@@ -9,12 +9,15 @@ pub const SnapshotsMode = enum { auto, off };
 pub const SkipTypes = struct { single: bool = false, pre: bool = false, post: bool = false };
 pub const Reserve = union(enum) { auto, mib: u32 };
 
+pub const default_efi_dir = "/usr/share/limine";
+
 pub const Config = struct {
     esp: []const u8 = "/boot",
     limine_conf: ?[]const u8 = null,
     title: ?[]const u8 = null,
     cmdline_macro: []const u8 = "CMDLINE",
     update_efi: bool = true,
+    efi_dir: ?[]const u8 = null,
     snapshots: SnapshotsMode = .auto,
     snapshots_dir: []const u8 = "/.snapshots",
     snapper_subvolume: []const u8 = "/",
@@ -56,10 +59,12 @@ fn applyLine(arena: Allocator, config: *Config, seen: *std.EnumSet(Key), line: [
     seen.insert(key);
 
     const expected: ?[]const u8 = switch (key) {
-        .esp, .snapshots_dir, .snapper_subvolume => blk: {
+        .esp, .efi_dir, .snapshots_dir, .snapper_subvolume => blk: {
             if (!std.mem.startsWith(u8, value, "/")) break :blk "an absolute path";
+            const trimmed = if (std.mem.trimEnd(u8, value, "/").len == 0) "/" else std.mem.trimEnd(u8, value, "/");
             switch (key) {
-                .esp => config.esp = if (std.mem.trimEnd(u8, value, "/").len == 0) "/" else std.mem.trimEnd(u8, value, "/"),
+                .esp => config.esp = trimmed,
+                .efi_dir => config.efi_dir = trimmed,
                 .snapshots_dir => config.snapshots_dir = value,
                 else => config.snapper_subvolume = value,
             }
@@ -184,6 +189,15 @@ test "esp loses trailing slashes but keeps the root" {
     try testing.expectEqualStrings("/", (try parse(arena, "esp = /")).ok.esp);
 }
 
+test "efi_dir is absent by default and loses trailing slashes" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expect((try parse(arena, "")).ok.efi_dir == null);
+    try testing.expectEqualStrings("/opt/limine/bin", (try parse(arena, "efi_dir = /opt/limine/bin/")).ok.efi_dir.?);
+    try testing.expectEqualStrings("/", (try parse(arena, "efi_dir = /")).ok.efi_dir.?);
+}
+
 test "empty optional values mean unset" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -202,6 +216,7 @@ test "invalid lines name the line and the problem" {
         .{ .text = "max_entries", .line = 1, .message = "expected 'key = value'" },
         .{ .text = "update_efi = maybe", .line = 1, .message = "invalid value 'maybe' for 'update_efi', expected yes or no" },
         .{ .text = "esp = boot", .line = 1, .message = "invalid value 'boot' for 'esp', expected an absolute path" },
+        .{ .text = "efi_dir = opt", .line = 1, .message = "invalid value 'opt' for 'efi_dir', expected an absolute path" },
         .{ .text = "skip_types = snapshot", .line = 1, .message = "invalid value 'snapshot' for 'skip_types', expected single, pre or post" },
         .{ .text = "max_entries = -1", .line = 1, .message = "invalid value '-1' for 'max_entries', expected a number" },
         .{ .text = "reserve = lots", .line = 1, .message = "invalid value 'lots' for 'reserve', expected auto or a number of MiB" },
@@ -258,7 +273,7 @@ test "dist/limen.conf with every key line uncommented parses to the defaults" {
     var counts = key_lines.iterator();
     while (counts.next()) |entry| try testing.expectEqual(@as(usize, 1), entry.value.*);
 
-    try testing.expectEqualDeep(Config{}, (try parse(arena, uncommented.items)).ok);
+    try testing.expectEqualDeep(Config{ .efi_dir = default_efi_dir }, (try parse(arena, uncommented.items)).ok);
 }
 
 test "fuzz: the config file is accepted valid or rejected at a setting" {
@@ -279,6 +294,7 @@ fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
         "title = Example Linux",
         "cmdline_macro = CMDLINE",
         "update_efi = no",
+        "efi_dir = /opt/limine/bin",
         "snapshots = off",
         "snapshots_dir = /.snapshots",
         "snapper_subvolume = /",
@@ -293,6 +309,7 @@ fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
         "cmdline_macro = a-b",
         "cmdline_macro =",
         "update_efi = maybe",
+        "efi_dir = opt",
         "max_entries = 4294967296",
         "reserve = -1",
         "skip_types = pre,,x",
@@ -322,6 +339,7 @@ fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
             try testing.expect(std.mem.eql(u8, config.esp, "/") or !std.mem.endsWith(u8, config.esp, "/"));
             try testing.expect(config.cmdline_macro.len > 0);
             for (config.cmdline_macro) |c| try testing.expect(std.ascii.isAlphanumeric(c) or c == '_');
+            if (config.efi_dir) |dir| try testing.expect(std.mem.startsWith(u8, dir, "/"));
             for ([_]?[]const u8{ config.title, config.limine_conf }) |optional| {
                 const value = optional orelse continue;
                 try testing.expect(value.len > 0 and value[0] != '/');

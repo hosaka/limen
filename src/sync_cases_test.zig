@@ -417,7 +417,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     try testing.expectEqualStrings(settled_tree, try snapshotTree(arena, root));
     if (!dry_run) {
         if (second.out.len > 0) try testing.expect(std.mem.endsWith(u8, lastLine(second.out), "unchanged"));
-        for ([_][]const u8{ "from the limine package", "dropped", "removed" }) |change| {
+        for ([_][]const u8{ "limen: updated ", "dropped", "removed" }) |change| {
             try testing.expect(std.mem.find(u8, second.out, change) == null);
         }
     }

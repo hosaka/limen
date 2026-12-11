@@ -46,7 +46,7 @@ ${CMDLINE}=root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rootflags=subvol=/@ rw
     protocol: efi
     path: uuid(d0727da1-f3df-460e-9088-1b7c5703aa49):/EFI/Microsoft/Boot/bootmgfw.efi
 --- stdout
-limen: updated /boot/EFI/limine/BOOTX64.EFI from the limine package
+limen: updated /boot/EFI/limine/BOOTX64.EFI from /usr/share/limine/BOOTX64.EFI
 limen: kernel 6.18.67_1 is the default, no older kernels
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 --- log

@@ -196,13 +196,13 @@ pub fn failProblem(
         .snapshot_boot => |num| return refuseBoot(ctx, mode, outcome, .{ .snapshot = num }),
         .replaced_root => |path| return refuseBoot(ctx, mode, outcome, .{ .replaced_root = path }),
         .conf => |conf_problem| {
-            printKernelWarnings(ctx, target, input.discovery);
+            printInputWarnings(ctx, target, input);
             const exit = outcome.fail(ctx, "{s}, nothing was changed", .{describeProblem(ctx, conf_problem, conf.display)});
             if (conf_problem == .no_kernels_block) printInitHint(ctx, input.conf_text);
             return exit;
         },
         .no_kernels => {
-            printKernelWarnings(ctx, target, input.discovery);
+            printInputWarnings(ctx, target, input);
             return outcome.fail(ctx, "no kernels with modules in {s}, nothing was changed", .{target.esp_display});
         },
         .capture_refused => |refused| {
@@ -288,10 +288,10 @@ pub fn printPlanned(
     preface: Preface,
 ) void {
     ctx.out.writeAll(preface.planned) catch {};
-    printKernelWarnings(ctx, target, input.discovery);
+    printInputWarnings(ctx, target, input);
     const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
     for (plan.efi_updates) |binary| {
-        ctx.out.print("limen: would update {s}/{s} from the limine package\n", .{ conf_dir_display, binary.name }) catch {};
+        ctx.out.print("limen: would update {s}/{s} from {s}\n", .{ conf_dir_display, binary.name, binary.source }) catch {};
     }
     printDefaultKernel(ctx, plan);
     printPlannedRemovals(ctx.arena, ctx.out, target, plan) catch {};
@@ -312,7 +312,7 @@ pub fn failExecution(
     preface: Preface,
     outcome: *Outcome,
 ) Exit {
-    printKernelWarnings(ctx, target, input.discovery);
+    printInputWarnings(ctx, target, input);
     printUpdatedEfi(ctx, std.fs.path.dirname(conf.display) orelse "", plan.efi_updates[0..failure.efi_written]);
     if (failure.deleting or failure.interim) printDrops(ctx.out, plan.drops) catch {};
     return failWrite(ctx, outcome, conf, failure, preface);
@@ -328,7 +328,7 @@ pub fn printDone(
     outcome: *Outcome,
 ) Exit {
     ctx.out.writeAll(preface.done) catch {};
-    printKernelWarnings(ctx, target, input.discovery);
+    printInputWarnings(ctx, target, input);
     printUpdatedEfi(ctx, std.fs.path.dirname(conf.display) orelse "", plan.efi_updates);
     printDefaultKernel(ctx, plan);
     printDrops(ctx.out, plan.drops) catch {};
@@ -396,7 +396,8 @@ pub fn refuseBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, booted: sn
     return outcome.refuse(ctx, mode, "{s}", .{message});
 }
 
-fn printKernelWarnings(ctx: *const Context, target: state.Target, discovery: layout.Discovery) void {
+fn printInputWarnings(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput) void {
+    const discovery = input.discovery;
     for (discovery.skipped) |kernel| {
         ctx.err.print("limen: warning: skipped {s}/{s}: no modules for {s}\n", .{ target.esp_display, kernel.vmlinuz.name, kernel.version }) catch {};
     }
@@ -404,6 +405,9 @@ fn printKernelWarnings(ctx: *const Context, target: state.Target, discovery: lay
         if (kernel.initramfs == null) {
             ctx.err.print("limen: warning: kernel {s} has no initramfs, its entry boots without one\n", .{kernel.version}) catch {};
         }
+    }
+    if (input.efi_dir_missing) |dir| {
+        ctx.err.print("limen: warning: efi_dir {s} does not exist, the EFI binary was not updated\n", .{dir}) catch {};
     }
 }
 
@@ -546,7 +550,7 @@ fn logOutcome(arena: Allocator, prefix: []const u8, plan: plan_mod.Plan, conf_st
 
 fn printUpdatedEfi(ctx: *const Context, conf_dir_display: []const u8, binaries: []const plan_mod.EfiBinary) void {
     for (binaries) |binary| {
-        ctx.out.print("limen: updated {s}/{s} from the limine package\n", .{ conf_dir_display, binary.name }) catch {};
+        ctx.out.print("limen: updated {s}/{s} from {s}\n", .{ conf_dir_display, binary.name, binary.source }) catch {};
     }
 }
 

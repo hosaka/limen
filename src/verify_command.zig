@@ -125,7 +125,7 @@ fn checkKernelFiles(ctx: *const Context, esp_root: []const layout.EspFile) Alloc
 }
 
 fn checkEfi(ctx: *const Context, target: state.Target, conf: state.Conf, failure: *state.ReadFailure) ![]const verify_mod.EfiCheck {
-    const binaries = try state.readEfiBinaries(ctx.io, ctx.arena, target.root, target.root_display, conf, true, failure);
+    const binaries = (try state.readEfiBinaries(ctx.io, ctx.arena, target.root, target.root_display, conf, ctx.config.efi_dir, true, failure)).binaries;
     const checks = try ctx.arena.alloc(verify_mod.EfiCheck, binaries.len);
     for (binaries, checks) |binary, *check| check.* = .{ .name = binary.name, .differs = binary.differs };
     return checks;
@@ -149,7 +149,7 @@ fn reportPaths(ctx: *const Context, target: state.Target) Allocator.Error!verify
     return .{
         .esp = std.mem.trimEnd(u8, target.esp_display, "/"),
         .conf_dir = if (target.conf) |conf| std.fs.path.dirname(conf.display) orelse "" else "",
-        .package = try std.fmt.allocPrint(ctx.arena, "{s}/{s}", .{ ctx.root_display, state.package_efi_dir }),
+        .efi_dir = std.mem.trimEnd(u8, try state.efiDirDisplay(ctx.arena, ctx.root_display, ctx.config.efi_dir), "/"),
     };
 }
 

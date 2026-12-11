@@ -9,7 +9,7 @@ Limen keeps the [Limine](https://github.com/Limine-Bootloader/Limine) boot menu 
 
 ## What it does
 
-`limen sync` rebuilds the kernels block of `limine.conf` from the installed kernels and refreshes the Limine EFI binary next to it. The newest kernel becomes the top-level menu entry and older kernels go into an "older kernels" directory, newest first. Everything outside the block is left untouched, and limine.conf is only rewritten when its content changes. limen reads the current state each time, so it never needs to be told what changed.
+`limen sync` rebuilds the kernels block of `limine.conf` from the installed kernels and refreshes the Limine EFI binary next to it, from `/usr/share/limine` or the directory `efi_dir` names in `/etc/limen.conf`. The newest kernel becomes the top-level menu entry and older kernels go into an "older kernels" directory, newest first. Everything outside the block is left untouched, and limine.conf is only rewritten when its content changes. limen reads the current state each time, so it never needs to be told what changed.
 
 With snapper, limen can also give snapshots their own boot entries, which boot a snapshot read-only with its changes kept in RAM. See [Snapshot entries](#snapshot-entries). They are optional: without them limen manages the kernel entries only and needs neither btrfs nor snapper.
 

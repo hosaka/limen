@@ -25,7 +25,7 @@ pub const StoreCheck = struct { file: Named, state: StoreState, size: u64, sourc
 pub const EmptyFile = struct { name: []const u8, role: layout.FileRole };
 pub const EfiCheck = struct { name: []const u8, differs: bool };
 pub const Findings = struct { store: []const StoreCheck, empty: []const EmptyFile, kernels: usize, efi: []const EfiCheck };
-pub const Paths = struct { esp: []const u8, conf_dir: []const u8, package: []const u8 };
+pub const Paths = struct { esp: []const u8, conf_dir: []const u8, efi_dir: []const u8 };
 pub const Repairable = struct { store: bool, efi: bool };
 pub const Repair = struct { damaged: []const []const u8, restorable: []const snapshots.NewFile };
 
@@ -153,7 +153,7 @@ fn writeEmptyLines(w: *Io.Writer, findings: Findings, paths: Paths) Io.Writer.Er
 fn writeEfiLines(w: *Io.Writer, findings: Findings, paths: Paths) Io.Writer.Error!void {
     for (findings.efi) |check| {
         if (!check.differs) continue;
-        try w.print("limen: {s}/{s} differs from {s}/{s}, the next sync replaces it\n", .{ paths.conf_dir, check.name, paths.package, check.name });
+        try w.print("limen: {s}/{s} differs from {s}/{s}, the next sync replaces it\n", .{ paths.conf_dir, check.name, paths.efi_dir, check.name });
     }
 }
 
@@ -244,7 +244,7 @@ fn render(findings: Findings, repairable: Repairable) ![]const u8 {
 }
 
 const all_repairable: Repairable = .{ .store = true, .efi = true };
-const test_paths: Paths = .{ .esp = "/boot", .conf_dir = "/boot/EFI/limine", .package = "/usr/share/limine" };
+const test_paths: Paths = .{ .esp = "/boot", .conf_dir = "/boot/EFI/limine", .efi_dir = "/usr/share/limine" };
 const store_name = "0123456789abcdef0123456789abcdef";
 
 test "a store file several records share is listed once with all their snapshots" {
@@ -311,6 +311,20 @@ test "the report names each problem and what can restore it" {
             "limen: checked 3 store files (0 MiB), 2 kernels and 1 EFI binary: 6 problems, re-run with --repair\n",
         out,
     );
+}
+
+test "the report names a configured efi_dir" {
+    const findings: Findings = .{
+        .store = &.{},
+        .empty = &.{},
+        .kernels = 1,
+        .efi = &.{.{ .name = "BOOTX64.EFI", .differs = true }},
+    };
+    var aw: Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    const paths: Paths = .{ .esp = "/boot", .conf_dir = "/boot/EFI/limine", .efi_dir = "/opt/limine/bin" };
+    try writeReport(&aw.writer, findings, paths, all_repairable);
+    try testing.expect(std.mem.find(u8, aw.written(), "differs from /opt/limine/bin/BOOTX64.EFI, the next sync replaces it\n") != null);
 }
 
 test "the report lists several snapshots and kernels of one store file" {

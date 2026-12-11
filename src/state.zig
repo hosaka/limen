@@ -3,7 +3,8 @@ const Io = std.Io;
 const Dir = Io.Dir;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
-const Config = @import("config.zig").Config;
+const config_file = @import("config.zig");
+const Config = config_file.Config;
 const layout = @import("layout.zig");
 const esp_files = @import("esp.zig");
 const os_release = @import("os_release.zig");
@@ -19,7 +20,6 @@ const conf_limit: Io.Limit = .limited(1024 * 1024);
 const efi_limit: Io.Limit = .limited(16 * 1024 * 1024);
 // readFileAlloc fails once the limit is reached, and an info.xml of exactly 64 KiB is valid.
 const info_limit: Io.Limit = .limited(64 * 1024 + 1);
-pub const package_efi_dir = "usr/share/limine";
 const os_release_paths = [_][]const u8{ "etc/os-release", "usr/lib/os-release" };
 const default_title = "Linux";
 
@@ -168,32 +168,42 @@ fn readInstalled(io: Io, arena: Allocator, dir: Dir, name: []const u8, from_devi
     };
 }
 
-pub fn readEfiBinaries(io: Io, arena: Allocator, root: Dir, root_display: []const u8, conf: Conf, from_device: bool, failure: *ReadFailure) ![]const plan.EfiBinary {
-    const package_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ root_display, package_efi_dir });
-    const maybe_package_dir = openDirIfPresent(io, root, package_efi_dir) catch |err|
-        return noteFailure(failure, arena, &.{package_display}, err);
-    const package_dir = maybe_package_dir orelse return &.{};
-    defer package_dir.close(io);
+pub const EfiRead = struct { binaries: []const plan.EfiBinary, missing_dir: ?[]const u8 };
+
+/// The display path of the directory the EFI binaries come from, `efi_dir` or the default.
+pub fn efiDirDisplay(arena: Allocator, root_display: []const u8, efi_dir: ?[]const u8) Allocator.Error![]const u8 {
+    return displayPath(arena, root_display, efi_dir orelse config_file.default_efi_dir);
+}
+
+/// A missing directory gives no binaries, and is reported in `missing_dir` only when `efi_dir` names it, so that a typo
+/// does not pass silently while a system without the default directory stays quiet.
+pub fn readEfiBinaries(io: Io, arena: Allocator, root: Dir, root_display: []const u8, conf: Conf, efi_dir: ?[]const u8, from_device: bool, failure: *ReadFailure) !EfiRead {
+    const source_display = try efiDirDisplay(arena, root_display, efi_dir);
+    const maybe_source_dir = openDirIfPresent(io, root, relative(efi_dir orelse config_file.default_efi_dir)) catch |err|
+        return noteFailure(failure, arena, &.{source_display}, err);
+    const source_dir = maybe_source_dir orelse return .{ .binaries = &.{}, .missing_dir = if (efi_dir != null) source_display else null };
+    defer source_dir.close(io);
     const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
-    const package_files = try listFiles(io, arena, package_dir, package_display, failure);
+    const source_files = try listFiles(io, arena, source_dir, source_display, failure);
     var binaries: std.ArrayList(plan.EfiBinary) = .empty;
     for (try listFiles(io, arena, conf.dir, conf_dir_display, failure)) |installed| {
         if (!isEfiBinary(installed.name)) continue;
-        for (package_files) |packaged| {
+        for (source_files) |packaged| {
             if (!std.ascii.eqlIgnoreCase(installed.name, packaged.name)) continue;
-            const package_bytes = package_dir.readFileAlloc(io, packaged.name, arena, efi_limit) catch |err|
-                return noteFailure(failure, arena, &.{ package_display, "/", packaged.name }, err);
+            const package_bytes = source_dir.readFileAlloc(io, packaged.name, arena, efi_limit) catch |err|
+                return noteFailure(failure, arena, &.{ source_display, "/", packaged.name }, err);
             const installed_bytes = readInstalled(io, arena, conf.dir, installed.name, from_device) catch |err|
                 return noteFailure(failure, arena, &.{ conf_dir_display, "/", installed.name }, err);
             try binaries.append(arena, .{
                 .name = installed.name,
+                .source = try std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, source_display, "/"), packaged.name }),
                 .package_bytes = package_bytes,
                 .differs = !std.mem.eql(u8, package_bytes, installed_bytes),
             });
             break;
         }
     }
-    return binaries.items;
+    return .{ .binaries = binaries.items, .missing_dir = null };
 }
 
 pub fn readConfText(io: Io, arena: Allocator, conf: Conf, failure: *ReadFailure) ![]const u8 {
@@ -207,12 +217,17 @@ pub fn readSyncInput(io: Io, arena: Allocator, target: Target, conf: Conf, confi
 
 /// Reads the rest of what a sync plans from, for limine.conf's text `conf_text`.
 pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, conf_text: []const u8, config: Config, failure: *ReadFailure) !plan.SyncInput {
+    const efi: EfiRead = if (config.update_efi)
+        try readEfiBinaries(io, arena, target.root, target.root_display, conf, config.efi_dir, false, failure)
+    else
+        .{ .binaries = &.{}, .missing_dir = null };
     return .{
         .conf_text = conf_text,
         .macro_name = config.cmdline_macro,
         .title = try readTitle(io, arena, target.root, target.root_display, config, failure),
         .discovery = try layout.discover(arena, try readLayoutInput(io, arena, target, failure)),
-        .efi = if (config.update_efi) try readEfiBinaries(io, arena, target.root, target.root_display, conf, false, failure) else &.{},
+        .efi = efi.binaries,
+        .efi_dir_missing = efi.missing_dir,
     };
 }
 

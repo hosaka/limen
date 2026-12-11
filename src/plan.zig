@@ -8,7 +8,8 @@ const record = @import("record.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
 
-pub const EfiBinary = struct { name: []const u8, package_bytes: []const u8, differs: bool };
+/// `source` is the display path of the file `package_bytes` was read from.
+pub const EfiBinary = struct { name: []const u8, source: []const u8, package_bytes: []const u8, differs: bool };
 
 /// What becomes of the snapshots block: `copy` leaves it, the records and the store as they are (support inactive,
 /// or no snapshots pair), `empty` renders it empty (`snapshots = off`), `active` plans it.
@@ -20,6 +21,8 @@ pub const SyncInput = struct {
     title: []const u8,
     discovery: layout.Discovery,
     efi: []const EfiBinary,
+    /// The display path of a configured `efi_dir` that does not exist.
+    efi_dir_missing: ?[]const u8 = null,
     booted: snapshots.Booted = .normal,
     snapshots: Snapshots = .copy,
     /// Leftovers of an interrupted run, relative to the ESP; deleted only when the snapshots block is planned.
@@ -263,8 +266,8 @@ test "only differing EFI binaries are planned" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const efi = [_]EfiBinary{
-        .{ .name = "BOOTX64.EFI", .package_bytes = "x64", .differs = true },
-        .{ .name = "BOOTIA32.EFI", .package_bytes = "ia32", .differs = false },
+        .{ .name = "BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .package_bytes = "x64", .differs = true },
+        .{ .name = "BOOTIA32.EFI", .source = "/usr/share/limine/BOOTIA32.EFI", .package_bytes = "ia32", .differs = false },
     };
     const conf = conf_prefix ++ block_head ++ entry_6_18_67 ++ conf_suffix;
     const plan = (try planSync(arena_state.allocator(), syncInput(conf, .{ .kernels = &.{kernel}, .skipped = &.{} }, &efi))).ok;

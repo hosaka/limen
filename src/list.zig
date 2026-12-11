@@ -32,6 +32,8 @@ pub const Input = struct {
     /// The whole line under the snapshots header when the snapshot data could not be read.
     snapshots_unreadable: ?[]const u8 = null,
     tz: ?*const std.tz.Tz,
+    /// The text after "rollback " in the header, when there is a rollback line.
+    rollback: ?[]const u8 = null,
 };
 
 pub fn formatSize(w: *std.Io.Writer, bytes: u64) std.Io.Writer.Error!void {
@@ -112,6 +114,7 @@ pub fn render(w: *std.Io.Writer, input: Input) std.Io.Writer.Error!void {
     } else {
         try w.print("config   none found in {s}\n", .{input.esp_display});
     }
+    if (input.rollback) |text| try w.print("rollback {s}\n", .{text});
 
     try w.writeAll("\nkernels\n");
     const width = versionWidth(input.discovery);

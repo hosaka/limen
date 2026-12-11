@@ -1235,7 +1235,8 @@ then `deleted the old root /@.old`, then the lines of `sync`. With nothing to de
 `nothing to finish` before the lines of `sync`, and exits 0. If deleting `<P>.old` fails, limen prints what it
 deleted and the lines of `sync`, then fails with
 `could not delete the old root /@.old: <reason>, run 'limen rollback --finish' again to delete it`. `--dry-run`
-behaves as for `rollback`.
+behaves as for `rollback`. `list` run as root shows a rollback line while `<P>.old` exists
+([section 10](#10-command-line-interface)).
 
 **`rollback --undo`** is the way back when the rolled-back system does not work. It exchanges `<P>` and `<P>.old`
 again and renders the kernels block for the modules of the root that ends up as P. Until `--finish` has run, the old
@@ -1514,7 +1515,11 @@ The first line is `booted   normal (kernel V)` or `booted   snapshot N (kernel V
 `/proc/sys/kernel/osrelease` (`booted   snapshot (kernel V)` when N is unknown, and
 `booted   normal (kernel V), the root was replaced, reboot first` in the replaced-root state of
 [section 8.11](#811-rolling-back)). `list --root` leaves it out:
-the running system's boot says nothing about the target. The esp line names the store's size and file count
+the running system's boot says nothing about the target. Run as root, on the running system, outside the
+replaced-root state, with active snapshot support and a conf whose macro names P by path, `list` mounts the btrfs
+top level and prints `rollback <P>.old is left from a rollback, 'limen rollback --finish' deletes it, 'limen rollback --undo' swaps it back`
+after the config line while `<P>.old` exists. When the top level cannot be mounted or read, the line reads
+`rollback unknown: <reason>` and the run still succeeds. Otherwise there is no rollback line. The esp line names the store's size and file count
 when the store has files. The snapshots section is there only when snapshot support is active and limine.conf
 has the snapshots pair, and it shows what `sync` would render, taken from the same plan: each entry's kernel,
 or `no entry` with the reason limen knows (`invalid info.xml`, `skip_types`,

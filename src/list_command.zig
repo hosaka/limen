@@ -17,6 +17,7 @@ const test_support = @import("test_support.zig");
 const report = @import("report.zig");
 const lock = @import("lock.zig");
 const reason = @import("reason.zig").reason;
+const rollback_command = @import("rollback_command.zig");
 
 const osrelease_path = "/proc/sys/kernel/osrelease";
 
@@ -71,6 +72,10 @@ pub fn list(ctx: *const Context) Exit {
         const sizes: ListedState = if (store_listing) |l| .{ .store_bytes = storeBytes(l.files), .store_files = l.files.len } else .{};
         break :skip .{ sizes, line };
     };
+    const rollback_line = rollbackLine(ctx, target, env) catch {
+        ctx.err.writeAll("limen: " ++ report.read_out_of_memory ++ "\n") catch {};
+        return .failure;
+    };
     list_mod.render(ctx.out, .{
         .booted = if (ctx.root_display.len == 0) env.booted else null,
         .booted_kernel = if (ctx.root_display.len == 0) readBootedKernel(ctx) else null,
@@ -84,8 +89,21 @@ pub fn list(ctx: *const Context) Exit {
         .snapshots = listed.snapshots,
         .snapshots_unreadable = unreadable,
         .tz = listed.tz,
+        .rollback = rollback_line,
     }) catch return .failure;
     return .ok;
+}
+
+fn rollbackLine(ctx: *const Context, target: state.Target, env: snapshots.Environment) !?[]const u8 {
+    return switch (try rollback_command.leftoverOld(ctx, target, env)) {
+        .none => null,
+        .exists => |old| try std.fmt.allocPrint(
+            ctx.arena,
+            "{s} is left from a rollback, 'limen rollback --finish' deletes it, 'limen rollback --undo' swaps it back",
+            .{old},
+        ),
+        .unknown => |text| try std.fmt.allocPrint(ctx.arena, "unknown: {s}", .{text}),
+    };
 }
 
 const ListedState = struct {

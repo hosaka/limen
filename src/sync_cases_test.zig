@@ -268,12 +268,13 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
     var out: Io.Writer.Allocating = .init(arena);
     var err: Io.Writer.Allocating = .init(arena);
     // syncfs needs a real file descriptor, which only an iterable directory has.
-    const top_dir: ?Dir = if (setup.top_level != null) try root.openDir(testing.io, "top", .{ .iterate = true }) else null;
-    defer if (top_dir) |dir| dir.close(testing.io);
-    const top_level_override: ?context.TopLevelOverride = if (setup.top_level) |declared|
-        .{ .top = try presentTopLevel(arena, top_dir.?, declared), .dir = top_dir.? }
-    else
-        null;
+    var top_dir = try root.openDir(testing.io, "top", .{ .iterate = true });
+    defer top_dir.close(testing.io);
+    // A case without a top level gets an empty one, so that no command tries to mount a real file system.
+    const top_level_override: context.TopLevelOverride = .{
+        .top = if (setup.top_level) |declared| try presentTopLevel(arena, top_dir, declared) else .{},
+        .dir = top_dir,
+    };
     const ctx: context.Context = .{
         .io = testing.io,
         .arena = arena,
@@ -333,7 +334,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     defer tmp.cleanup();
     const root = tmp.dir;
     try buildTree(root, case.tree);
-    if (case.top_level != null) try root.createDirPath(testing.io, "top");
+    try root.createDirPath(testing.io, "top");
     for (case.files) |file| try test_support.writeFile(root, file.path, file.content);
     const input = case.limine_conf orelse return error.MissingLimineConf;
     try test_support.writeFile(root, test_support.conf_path, input);

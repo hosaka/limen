@@ -752,27 +752,17 @@ const TopLevel = struct {
     /// Mounts the top level and learns what it holds at `paths` and below `nested_in`, after failing the run when it
     /// cannot.
     fn open(ctx: *const Context, paths: []const []const u8, nested_in: []const []const u8, outcome: *Outcome) ?TopLevel {
-        if (ctx.top_level_override) |fixture| return .{ .dir = fixture.dir, .top = fixture.top, .mounted = null };
-        const mounts = mountinfo.parse(ctx.arena, ctx.live.?.mountinfo) catch {
+        const opened = tryOpen(ctx, paths, nested_in) catch {
             _ = report.failOutOfMemory(ctx, outcome);
             return null;
         };
-        // Active snapshot support found this mount, on btrfs.
-        const source = mountinfo.containing(mounts, ctx.config.snapshots_dir).?.source;
-        const source_z = ctx.arena.dupeSentinel(u8, source, 0) catch {
-            _ = report.failOutOfMemory(ctx, outcome);
-            return null;
-        };
-        const mounted = btrfs.mountTopLevel(source_z) catch |err| {
-            _ = outcome.fail(ctx, "could not mount the top level of {s}: {s}, nothing was changed", .{ source, reason(err) });
-            return null;
-        };
-        const top = gather(ctx.io, ctx.arena, mounted.dir, paths, nested_in) catch |err| {
-            mounted.close();
-            _ = outcome.fail(ctx, "could not read the subvolumes on {s}: {s}, nothing was changed", .{ source, reason(err) });
-            return null;
-        };
-        return .{ .dir = mounted.dir, .top = top, .mounted = mounted };
+        switch (opened) {
+            .top_level => |top_level| return top_level,
+            .failed => |text| {
+                _ = outcome.fail(ctx, "{s}, nothing was changed", .{text});
+                return null;
+            },
+        }
     }
 
     fn snapshot(self: TopLevel, io: Io, source_path: []const u8, dest_path: []const u8) !void {
@@ -809,6 +799,53 @@ const TopLevel = struct {
         if (self.mounted) |mounted| mounted.close();
     }
 };
+
+const Opened = union(enum) { top_level: TopLevel, failed: []const u8 };
+
+/// Mounts the top level and learns what it holds, or says why it could not, without failing a run.
+fn tryOpen(ctx: *const Context, paths: []const []const u8, nested_in: []const []const u8) Allocator.Error!Opened {
+    if (ctx.top_level_override) |fixture| return .{ .top_level = .{ .dir = fixture.dir, .top = fixture.top, .mounted = null } };
+    const mounts = try mountinfo.parse(ctx.arena, ctx.live.?.mountinfo);
+    // Active snapshot support found this mount, on btrfs.
+    const source = mountinfo.containing(mounts, ctx.config.snapshots_dir).?.source;
+    const source_z = try ctx.arena.dupeSentinel(u8, source, 0);
+    const mounted = btrfs.mountTopLevel(source_z) catch |err| {
+        return .{ .failed = try std.fmt.allocPrint(ctx.arena, "could not mount the top level of {s}: {s}", .{ source, reason(err) }) };
+    };
+    const top = gather(ctx.io, ctx.arena, mounted.dir, paths, nested_in) catch |err| {
+        mounted.close();
+        return .{ .failed = try std.fmt.allocPrint(ctx.arena, "could not read the subvolumes on {s}: {s}", .{ source, reason(err) }) };
+    };
+    return .{ .top_level = .{ .dir = mounted.dir, .top = top, .mounted = mounted } };
+}
+
+/// What `list` shows about a rollback that --finish has not ended.
+pub const Leftover = union(enum) { none, exists: []const u8, unknown: []const u8 };
+
+/// Looks for the old root of a rollback at the top level. Only root can mount it, and `list` must neither fail nor
+/// print anything for a system that cannot have such a rollback, so every other case is `.none`.
+pub fn leftoverOld(ctx: *const Context, target: state.Target, env: snapshots.Environment) Allocator.Error!Leftover {
+    if (!ctx.privileged or ctx.root_display.len != 0 or ctx.live == null) return .none;
+    if (env.booted == .replaced_root or report.inactiveSupport(ctx, env.support) != null) return .none;
+    const conf = target.conf orelse return .none;
+    var read_failure: state.ReadFailure = undefined;
+    const conf_text = state.readConfText(ctx.io, ctx.arena, conf, &read_failure) catch return .none;
+    const macro_value = switch (restore.rootOfConf(conf_text, ctx.config.cmdline_macro)) {
+        .by_path => |value| value,
+        .problem => return .none,
+    };
+    const root_names = try rollback_mod.names(ctx.arena, macro_value) orelse return .none;
+    switch (try tryOpen(ctx, &.{root_names.old}, &.{})) {
+        .failed => |text| return .{ .unknown = text },
+        .top_level => |top_level| {
+            defer top_level.close();
+            return switch (rollback_mod.entryAt(top_level.top, root_names.old)) {
+                .absent => .none,
+                .other, .subvolume => .{ .exists = root_names.old },
+            };
+        },
+    }
+}
 
 fn gather(io: Io, arena: Allocator, dir: Io.Dir, paths: []const []const u8, nested_in: []const []const u8) !rollback_mod.Top {
     var subvolumes: std.ArrayList(rollback_mod.Subvolume) = .empty;
@@ -1502,4 +1539,55 @@ test "the problems no golden case reaches read as the spec words them" {
         "/@.old is the default subvolume of the file system, make /@ the default first with 'btrfs subvolume set-default /'",
         describe(&ctx, .{ .old_is_default = names }),
     );
+}
+
+test "leftoverOld: only as root, on the running system, outside the replaced-root state" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{
+        .sub_path = "limine.conf",
+        .data = "${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet\n\n# BEGIN limen kernels\n# END limen kernels\n",
+    });
+    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const target: state.Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = conf };
+    const live: snapshots.Live = .{
+        .mountinfo = "28 1 0:26 /@ / rw - btrfs /dev/vda3 rw,subvol=/@\n",
+        .cmdline = "root=UUID=abc rootflags=subvol=/@ rw quiet\n",
+    };
+    const normal: snapshots.Environment = .{ .support = .{ .active = .{ .subvol_prefix = "/@snapshots" } }, .booted = .normal };
+    const replaced: snapshots.Environment = .{ .support = normal.support, .booted = .{ .replaced_root = "/@.old" } };
+    const both: rollback_mod.Top = .{ .subvolumes = &.{ .{ .path = "/@", .id = 262 }, .{ .path = "/@.old", .id = 256 } } };
+    const only_root: rollback_mod.Top = .{ .subvolumes = &.{.{ .path = "/@", .id = 262 }} };
+
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    var ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+        .live = live,
+        .top_level_override = .{ .top = both, .dir = tmp.dir },
+    };
+    try testing.expectEqualDeep(Leftover{ .exists = "/@.old" }, try leftoverOld(&ctx, target, normal));
+    try testing.expectEqualDeep(Leftover.none, try leftoverOld(&ctx, target, replaced));
+
+    ctx.privileged = false;
+    try testing.expectEqualDeep(Leftover.none, try leftoverOld(&ctx, target, normal));
+    ctx.privileged = true;
+
+    ctx.root_display = "/mnt";
+    try testing.expectEqualDeep(Leftover.none, try leftoverOld(&ctx, target, normal));
+    ctx.root_display = "";
+
+    ctx.top_level_override = .{ .top = only_root, .dir = tmp.dir };
+    try testing.expectEqualDeep(Leftover.none, try leftoverOld(&ctx, target, normal));
 }

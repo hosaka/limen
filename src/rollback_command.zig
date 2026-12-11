@@ -143,25 +143,43 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
     execute.publishRestores(io, ctx.arena, target, planned.copies, staged, &failure) catch
         return swapped.fail(planned.copies[0..failure.restored], "could not restore {s}: {s}", .{ failure.path, reason(failure.err) });
     execute.execute(io, ctx.arena, target, conf, planned.plan, &failure) catch {
+        if (!failure.conf_replaced) return swapped.fail(planned.copies, "could not write {s}: {s}", .{ failure.path, reason(failure.err) });
         // The new limine.conf boots the kernels for the snapshot's modules, which the old root may lack, so once it is
-        // in place the swap stands.
-        if (failure.conf_replaced) return outcome.fail(ctx, "snapshot {d} is the root now, but could not sync {s} after replacing it: {s}", .{
+        // in place the swap stands, and so do the next steps.
+        _ = report.printDone(ctx, target, conf, planned.sync_input, planned.plan, checked.preface, outcome);
+        printRollbackSteps(ctx, checked);
+        return failDone(ctx, outcome, "snapshot {d} is the root now, but could not sync {s} after replacing it: {s}", .{
             checked.num,
             conf.display,
             reason(failure.err),
         });
-        return swapped.fail(planned.copies, "could not write {s}: {s}", .{ failure.path, reason(failure.err) });
     };
 
     const exit = report.printDone(ctx, target, conf, planned.sync_input, planned.plan, checked.preface, outcome);
+    printRollbackSteps(ctx, checked);
+    return exit;
+}
+
+/// The lines after a rollback that say what to do next.
+fn printRollbackSteps(ctx: *const Context, checked: Checked) void {
     switch (checked.boot) {
         .snapshot => ctx.out.writeAll("limen: reboot into the first entry now\n") catch {},
-        .normal, .replaced => ctx.out.print("limen: reboot into the first entry now, changes made before the reboot stay in {s}\n", .{names.broken}) catch {},
+        .normal, .replaced => ctx.out.print("limen: reboot into the first entry now, changes made before the reboot stay in {s}\n", .{
+            checked.names.broken,
+        }) catch {},
     }
     ctx.out.print("limen: once the system works, regenerate the initramfs of kernel {s} and run 'limen rollback --finish'\n", .{
-        planned.plan.kernels[0].version,
+        checked.planned.plan.kernels[0].version,
     }) catch {};
-    return exit;
+}
+
+/// Fails a run whose changes stand, after `report.printDone` reported them, so that the log names them after the
+/// failure.
+fn failDone(ctx: *const Context, outcome: *Outcome, comptime fmt: []const u8, args: anytype) Exit {
+    const done = outcome.text;
+    _ = outcome.fail(ctx, fmt, args);
+    outcome.text = std.fmt.allocPrint(ctx.arena, "{s} ({s})", .{ outcome.text, done }) catch outcome.text;
+    return .failure;
 }
 
 const copy_kept_fmt = "could not delete the copy {s}: {s}, run 'limen rollback --finish' to delete it";
@@ -400,15 +418,11 @@ fn carryOutFinish(ctx: *const Context, target: state.Target, conf: state.Conf, t
     execute.execute(ctx.io, ctx.arena, target, conf, planned.plan, &failure) catch
         return report.failExecution(ctx, target, conf, planned.input, planned.plan, failure, prefaces.preface, outcome);
     if (checked.delete_broken) top_level.destroy(ctx.io, checked.names.broken) catch |err| {
-        // The changes on the ESP stand, so they are reported as done, and the log names them after the failure.
         _ = report.printDone(ctx, target, conf, planned.input, planned.plan, prefaces.old_root_kept, outcome);
-        const done = outcome.text;
-        _ = outcome.fail(ctx, "could not delete the old root {s}: {s}, run 'limen rollback --finish' again to delete it", .{
+        return failDone(ctx, outcome, "could not delete the old root {s}: {s}, run 'limen rollback --finish' again to delete it", .{
             checked.names.broken,
             reason(err),
         });
-        outcome.text = std.fmt.allocPrint(ctx.arena, "{s} ({s})", .{ outcome.text, done }) catch outcome.text;
-        return .failure;
     };
     return report.printDone(ctx, target, conf, planned.input, planned.plan, prefaces.preface, outcome);
 }
@@ -553,17 +567,26 @@ fn carryOutUndo(ctx: *const Context, target: state.Target, conf: state.Conf, top
         return failUndo(ctx, conf, top_level, names, outcome, "could not sync the btrfs file system: {s}", .{reason(err)});
     var failure: execute.Failure = undefined;
     execute.execute(ctx.io, ctx.arena, target, conf, kernels.plan, &failure) catch {
-        // The new limine.conf boots the kernels for the new root's modules, so once it is in place the exchange stands.
-        if (failure.conf_replaced) return outcome.fail(ctx, "{s} and {s} are exchanged, but could not sync {s} after replacing it: {s}", .{
+        if (!failure.conf_replaced) return failUndo(ctx, conf, top_level, names, outcome, "could not write {s}: {s}", .{ failure.path, reason(failure.err) });
+        // The new limine.conf boots the kernels for the new root's modules, so once it is in place the exchange stands,
+        // and so does the next step.
+        _ = report.printDone(ctx, target, conf, kernels.sync_input, kernels.plan, checked.preface, outcome);
+        printUndoStep(ctx, checked);
+        return failDone(ctx, outcome, "{s} and {s} are exchanged, but could not sync {s} after replacing it: {s}", .{
             names.root,
             names.broken,
             conf.display,
             reason(failure.err),
         });
-        return failUndo(ctx, conf, top_level, names, outcome, "could not write {s}: {s}", .{ failure.path, reason(failure.err) });
     };
 
     const exit = report.printDone(ctx, target, conf, kernels.sync_input, kernels.plan, checked.preface, outcome);
+    printUndoStep(ctx, checked);
+    return exit;
+}
+
+/// The line after an undo that says what to do next.
+fn printUndoStep(ctx: *const Context, checked: UndoChecked) void {
     const reboot = switch (checked.boot) {
         // The running system is the old root, which the exchange made the root again.
         .replaced => "",
@@ -571,10 +594,9 @@ fn carryOutUndo(ctx: *const Context, target: state.Target, conf: state.Conf, top
     };
     ctx.out.print("limen: {s}regenerate the initramfs of kernel {s}, then run 'limen rollback --finish' to delete {s}\n", .{
         reboot,
-        kernels.plan.kernels[0].version,
-        names.broken,
+        checked.kernels.plan.kernels[0].version,
+        checked.names.broken,
     }) catch {};
-    return exit;
 }
 
 /// Exchanges the names back and fails the run with the cause and whether the roots are back.
@@ -957,8 +979,14 @@ fn makeScriptedEsp(dir: Io.Dir) !void {
 }
 
 /// Carries out a rollback to snapshot 4 from a normal boot of /@ against `top_level`, on the ESP root `esp` that
-/// `makeScriptedEsp` made. `copies` are in the store.
-fn carryOutScripted(arena: Allocator, esp: Io.Dir, top_level: *ScriptedTopLevel, copies: []const restore.Copy) !ScriptedRun {
+/// `makeScriptedEsp` made. `copies` are in the store, and the plan deletes `esp_deletes` after it writes limine.conf.
+fn carryOutScripted(
+    arena: Allocator,
+    esp: Io.Dir,
+    top_level: *ScriptedTopLevel,
+    copies: []const restore.Copy,
+    esp_deletes: []const []const u8,
+) !ScriptedRun {
     var out: Io.Writer.Allocating = .init(arena);
     var err: Io.Writer.Allocating = .init(arena);
     const ctx: Context = .{
@@ -984,7 +1012,7 @@ fn carryOutScripted(arena: Allocator, esp: Io.Dir, top_level: *ScriptedTopLevel,
         .copies = copies,
         .matching = &.{},
         .sync_input = .{ .conf_text = "old\n", .macro_name = "CMDLINE", .title = "Linux", .discovery = .{ .kernels = &kernels, .skipped = &.{} }, .efi = &.{} },
-        .plan = .{ .efi_updates = &.{}, .current_conf = "old\n", .new_conf = "new\n", .kernels = &kernels, .skipped = &.{} },
+        .plan = .{ .efi_updates = &.{}, .current_conf = "old\n", .new_conf = "new\n", .kernels = &kernels, .skipped = &.{}, .esp_deletes = esp_deletes },
         .macro_value = "root=UUID=abc rootflags=subvol=/@ rw",
     };
     const snapshot_path = "/@snapshots/4/snapshot";
@@ -1010,7 +1038,7 @@ test "a rollback whose exchange fails deletes the copy or says it is kept" {
     try makeScriptedEsp(tmp.dir);
 
     var top_level: ScriptedTopLevel = .{ .exchange_error = error.NoSpaceLeft, .destroy_error = error.DeviceBusy };
-    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{});
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{});
     try testing.expectEqual(Exit.failure, run.exit);
     try testing.expectEqualStrings(
         "limen: could not exchange /@ and /@.broken: no space left on the device, and could not delete the copy /@.broken: " ++
@@ -1036,7 +1064,7 @@ test "a rollback that cannot put the old root back after a failed restore says w
     const copies = [_]restore.Copy{.{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaces = false }};
 
     var top_level: ScriptedTopLevel = .{ .sync_errors = &.{ null, error.ReadOnlyFileSystem, error.ReadOnlyFileSystem } };
-    const run = try carryOutScripted(arena, tmp.dir, &top_level, &copies);
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &copies, &.{});
     try testing.expectEqual(Exit.failure, run.exit);
     try testing.expectEqualStrings(
         "limen: could not restore /boot/vmlinuz-6.18.60_1: is a directory, and could not put the old root back: " ++
@@ -1062,7 +1090,7 @@ test "a rollback syncs once more after a failed sync of the exchange" {
     try makeScriptedEsp(tmp.dir);
 
     var top_level: ScriptedTopLevel = .{ .sync_errors = &.{error.FileSystem} };
-    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{});
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{});
     try testing.expectEqual(Exit.ok, run.exit);
     try testing.expectEqualStrings("", run.err);
     try testing.expectEqualStrings(
@@ -1107,7 +1135,7 @@ test "a rollback whose exchange two syncs refuse puts the old root back or says 
         defer tmp.cleanup();
         try makeScriptedEsp(tmp.dir);
         var top_level: ScriptedTopLevel = .{ .sync_errors = c.sync_errors };
-        const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{});
+        const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{});
         try testing.expectEqual(Exit.failure, run.exit);
         try testing.expectEqualStrings(c.message, run.err);
         try testing.expectEqualStrings("", run.out);
@@ -1117,6 +1145,116 @@ test "a rollback whose exchange two syncs refuse puts the old root back or says 
         var buf: [16]u8 = undefined;
         try testing.expectEqualStrings("old\n", try tmp.dir.readFile(testing.io, "limine.conf", &buf));
     }
+}
+
+test "a rollback that fails after limine.conf is in place reports the swap and the next steps" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try makeScriptedEsp(tmp.dir);
+    // Rollback's plans delete nothing, so a deletion that fails stands in for the sync after the rename, the one
+    // failure after it that a test can cause.
+    try tmp.dir.createDirPath(testing.io, "in-the-way/file");
+
+    var top_level: ScriptedTopLevel = .{};
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{"in-the-way"});
+    try testing.expectEqual(Exit.failure, run.exit);
+    try testing.expectEqualStrings(
+        "limen: snapshot 4 is the root now, the old root is /@.broken\n" ++
+            "limen: kernel 6.18.60_1 is the default, no older kernels\n" ++
+            "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n" ++
+            "limen: reboot into the first entry now, changes made before the reboot stay in /@.broken\n" ++
+            "limen: once the system works, regenerate the initramfs of kernel 6.18.60_1 and run 'limen rollback --finish'\n",
+        run.out,
+    );
+    try testing.expectEqualStrings(
+        "limen: snapshot 4 is the root now, but could not sync /boot/EFI/limine/limine.conf after replacing it: is a directory\n",
+        run.err,
+    );
+    try testing.expectEqualStrings(
+        "error: snapshot 4 is the root now, but could not sync /boot/EFI/limine/limine.conf after replacing it: is a directory " ++
+            "(rolled back to 4, the old root is /@.broken, default 6.18.60_1, 0 older, 0 EFI updated, limine.conf updated)",
+        run.log,
+    );
+    try testing.expectEqual(1, top_level.exchanges);
+    try testing.expect(!top_level.destroyed);
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("new\n", try tmp.dir.readFile(testing.io, "limine.conf", &buf));
+}
+
+test "an undo that fails after limine.conf is in place reports the exchange and the next step" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "limine.conf", .data = "old\n" });
+    // An undo's plan deletes nothing, so a deletion that fails stands in for the sync after the rename.
+    try tmp.dir.createDirPath(io, "in-the-way/file");
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const target: state.Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = conf };
+    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const kernels = [_]layout.Kernel{.{
+        .version = "6.18.67_1",
+        .vmlinuz = .{ .name = "vmlinuz-6.18.67_1", .size = 6 },
+        .initramfs = .{ .name = "initramfs-6.18.67_1.img", .size = 9 },
+    }};
+    const checked: UndoChecked = .{
+        .boot = .snapshot,
+        .names = names,
+        .kernels = .{
+            .sync_input = .{ .conf_text = "old\n", .macro_name = "CMDLINE", .title = "Linux", .discovery = .{ .kernels = &kernels, .skipped = &.{} }, .efi = &.{} },
+            .plan = .{
+                .efi_updates = &.{},
+                .current_conf = "old\n",
+                .new_conf = "new\n",
+                .kernels = &kernels,
+                .skipped = &.{},
+                .esp_deletes = &.{"in-the-way"},
+            },
+        },
+        .preface = try undoPreface(arena, names),
+    };
+    var top_level: ScriptedTopLevel = .{};
+    var outcome: Outcome = .{};
+
+    try testing.expectEqual(Exit.failure, carryOutUndo(&ctx, target, conf, &top_level, checked, &outcome));
+    try testing.expectEqualStrings(
+        "limen: exchanged /@ and /@.broken, /@ is the root from before the rollback\n" ++
+            "limen: kernel 6.18.67_1 is the default, no older kernels\n" ++
+            "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n" ++
+            "limen: reboot into the first entry, regenerate the initramfs of kernel 6.18.67_1, then run 'limen rollback --finish' " ++
+            "to delete /@.broken\n",
+        out.written(),
+    );
+    try testing.expectEqualStrings(
+        "limen: /@ and /@.broken are exchanged, but could not sync /boot/EFI/limine/limine.conf after replacing it: is a directory\n",
+        err.written(),
+    );
+    try testing.expectEqualStrings(
+        "error: /@ and /@.broken are exchanged, but could not sync /boot/EFI/limine/limine.conf after replacing it: is a directory " ++
+            "(exchanged /@ and /@.broken, default 6.18.67_1, 0 older, 0 EFI updated, limine.conf updated)",
+        outcome.text,
+    );
+    try testing.expectEqual(1, top_level.exchanges);
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("new\n", try tmp.dir.readFile(io, "limine.conf", &buf));
 }
 
 test "a failed undo says whether the roots are back" {

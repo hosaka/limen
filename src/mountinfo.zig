@@ -8,6 +8,8 @@ pub const Mount = struct {
     root: []const u8,
     mount_point: []const u8,
     fstype: []const u8,
+    source: []const u8,
+    subvol: ?[]const u8,
 };
 
 const pre_separator_fields = 6;
@@ -31,14 +33,27 @@ pub fn parse(arena: Allocator, text: []const u8) Allocator.Error![]const Mount {
                 break;
             }
         }
+        const type_name = fstype orelse continue;
+        const source = it.next() orelse continue;
         try mounts.append(arena, .{
             .dev = try arena.dupe(u8, fields[2].?),
             .root = try unescape(arena, fields[3].?),
             .mount_point = try unescape(arena, fields[4].?),
-            .fstype = try arena.dupe(u8, fstype orelse continue),
+            .fstype = try arena.dupe(u8, type_name),
+            .source = try unescape(arena, source),
+            .subvol = try subvolOption(arena, it.next() orelse ""),
         });
     }
     return mounts.items;
+}
+
+fn subvolOption(arena: Allocator, super_options: []const u8) Allocator.Error!?[]const u8 {
+    var value: ?[]const u8 = null;
+    var options = std.mem.splitScalar(u8, super_options, ',');
+    while (options.next()) |option| {
+        if (std.mem.startsWith(u8, option, "subvol=")) value = option["subvol=".len..];
+    }
+    return if (value) |escaped| try unescape(arena, escaped) else null;
 }
 
 fn unescape(arena: Allocator, field: []const u8) Allocator.Error![]const u8 {
@@ -106,6 +121,40 @@ test "decodes octal escapes" {
     const mounts = try parse(arena_state.allocator(), "1 0 0:1 / /mnt/my\\040disk\\134x rw - ext4 /dev/x rw\n");
     try testing.expectEqual(1, mounts.len);
     try testing.expectEqualStrings("/mnt/my disk\\x", mounts[0].mount_point);
+}
+
+test "the source and the subvol option come after the separator" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const mounts = try parse(arena_state.allocator(),
+        \\29 1 0:27 /@ / rw,noatime - btrfs /dev/vda2 rw,compress=zstd:3,discard=async,space_cache=v2,subvolid=256,subvol=/@
+        \\29 1 0:27 /@.broken / rw,noatime - btrfs /dev/vda2 rw,compress=zstd:3,discard=async,space_cache=v2,subvolid=256,subvol=/@.broken
+        \\33 28 254:1 / /boot rw - vfat /dev/vda1 rw,fmask=0022
+        \\34 28 254:1 / /x rw - btrfs
+        \\
+    );
+    try testing.expectEqual(3, mounts.len);
+    try testing.expectEqualStrings("/dev/vda2", mounts[0].source);
+    try testing.expectEqualStrings("/@", mounts[0].subvol.?);
+    try testing.expectEqualStrings("/dev/vda2", mounts[1].source);
+    try testing.expectEqualStrings("/@.broken", mounts[1].subvol.?);
+    try testing.expectEqualStrings("/dev/vda1", mounts[2].source);
+    try testing.expectEqual(null, mounts[2].subvol);
+}
+
+test "the last subvol option wins" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const mounts = try parse(arena_state.allocator(), "1 0 0:1 / / rw - btrfs /dev/x subvol=/a,subvol=/b\n");
+    try testing.expectEqualStrings("/b", mounts[0].subvol.?);
+}
+
+test "escaped sources and subvolumes are unescaped" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const mounts = try parse(arena_state.allocator(), "1 0 0:1 / / rw - btrfs /dev/disk/by-label/my\\040disk rw,subvol=/a\\054b\n");
+    try testing.expectEqualStrings("/dev/disk/by-label/my disk", mounts[0].source);
+    try testing.expectEqualStrings("/a,b", mounts[0].subvol.?);
 }
 
 test "skips lines without a separator or enough fields" {
@@ -184,6 +233,8 @@ fn fuzzMountinfo(_: void, smith: *testing.Smith) anyerror!void {
         "33 28 259:6 / /boot rw - vfat /dev/y rw",
         "40 28 0:26 /with\\040space /mnt/a\\134b rw - btrfs /dev/x rw",
         "41 28 0:26 /x /y rw shared:1 - btrfs /dev/x rw",
+        "42 28 0:26 /@ /z rw - btrfs /dev/disk/by-label/my\\040disk rw,subvol=/a\\054b,subvolid=5,subvol=/@",
+        "43 28 0:26 /@ /w rw - btrfs /dev/x rw,subvolid=5",
         "1 2 3 4 5 6",
         "1 2 3 4 5 6 -",
         "\\\\\\ \\0 \\08 \\777",
@@ -200,6 +251,8 @@ fn fuzzMountinfo(_: void, smith: *testing.Smith) anyerror!void {
     for (mounts) |mount| {
         try testing.expect(mount.dev.len > 0 and mount.root.len > 0);
         try testing.expect(mount.mount_point.len > 0 and mount.fstype.len > 0);
+        try testing.expect(mount.source.len > 0);
+        if (std.mem.indexOf(u8, text, "subvol=") == null) try testing.expectEqual(null, mount.subvol);
     }
     const mount = containing(mounts, path) orelse return;
     try testing.expect(std.mem.startsWith(u8, path, std.mem.trimEnd(u8, mount.mount_point, "/")));

@@ -2,6 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const fuzz_support = @import("fuzz_support.zig");
+const mountinfo = @import("mountinfo.zig");
 
 pub const global_namespace = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
 pub const load_option_active: u32 = 0x1;
@@ -191,6 +192,67 @@ pub fn render(writer: *std.Io.Writer, arena: Allocator, entry: BootEntry, protoc
         },
         .efi_boot_entry => try writer.print("    protocol: efi_boot_entry\n    entry: {s}\n", .{entry.description}),
     }
+}
+
+pub const Uevent = struct { dev: []const u8, partuuid: []const u8 };
+
+pub fn parseUevent(arena: Allocator, text: []const u8) Allocator.Error!?Uevent {
+    var major: ?[]const u8 = null;
+    var minor: ?[]const u8 = null;
+    var partuuid: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (major == null and std.mem.startsWith(u8, line, "MAJOR=")) major = line["MAJOR=".len..];
+        if (minor == null and std.mem.startsWith(u8, line, "MINOR=")) minor = line["MINOR=".len..];
+        if (partuuid == null and std.mem.startsWith(u8, line, "PARTUUID=")) partuuid = line["PARTUUID=".len..];
+    }
+    return .{
+        .dev = try std.fmt.allocPrint(arena, "{s}:{s}", .{ major orelse return null, minor orelse return null }),
+        .partuuid = try arena.dupe(u8, partuuid orelse return null),
+    };
+}
+
+pub fn mountPointOf(mounts: []const mountinfo.Mount, dev: []const u8) ?[]const u8 {
+    for (mounts) |mount| {
+        if (std.mem.eql(u8, mount.dev, dev) and std.mem.eql(u8, mount.root, "/")) return mount.mount_point;
+    }
+    return null;
+}
+
+fn isShortNameCharacter(byte: u8) bool {
+    return std.ascii.isAlphanumeric(byte) or std.mem.indexOfScalar(u8, "!#$%&'()-@^_`{}~", byte) != null;
+}
+
+pub fn fitsShortName(name: []const u8) bool {
+    const dot = std.mem.indexOfScalar(u8, name, '.');
+    const base = name[0 .. dot orelse name.len];
+    const extension = if (dot) |index| name[index + 1 ..] else "";
+    if (base.len < 1 or base.len > 8) return false;
+    if (dot != null and (extension.len < 1 or extension.len > 3)) return false;
+    for ([_][]const u8{ base, extension }) |part| {
+        for (part) |byte| {
+            if (!isShortNameCharacter(byte)) return false;
+        }
+    }
+    return true;
+}
+
+pub fn needsCaseCheck(path: []const u8) bool {
+    var parts = std.mem.tokenizeScalar(u8, path, '/');
+    while (parts.next()) |part| {
+        if (!fitsShortName(part)) return true;
+    }
+    return false;
+}
+
+pub fn pickName(names: []const []const u8, wanted: []const u8) ?[]const u8 {
+    for (names) |name| {
+        if (std.mem.eql(u8, name, wanted)) return name;
+    }
+    for (names) |name| {
+        if (std.ascii.eqlIgnoreCase(name, wanted)) return name;
+    }
+    return null;
 }
 
 fn untilNul(utf16le: []const u8) []const u8 {
@@ -535,16 +597,121 @@ test "renders the target machine's Windows entry both ways" {
     );
 }
 
-test "fuzz: a boot variable decodes or is skipped, and renders as one top-level entry" {
+test "8.3 names and the paths that need their case checked" {
+    for ([_][]const u8{ "EFI", "BOOT", "BOOTX64.EFI", "bootmgfw.efi", "shimx64.efi", "fedora" }) |name| {
+        try testing.expect(fitsShortName(name));
+    }
+    for ([_][]const u8{ "Microsoft", "MICROSOFT", "a.b.c", "toolongname.efi", "x.toolong", "", "a b", "a+b" }) |name| {
+        try testing.expect(!fitsShortName(name));
+    }
+    try testing.expect(needsCaseCheck("/EFI/MICROSOFT/BOOT/BOOTMGFW.EFI"));
+    try testing.expect(!needsCaseCheck("/EFI/fedora/shimx64.efi"));
+}
+
+test "a uevent names the partition's device and GUID" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    try testing.fuzz({}, fuzzVariable, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+    const arena = arena_state.allocator();
+    const found = (try parseUevent(arena, "MAJOR=259\nMINOR=1\nDEVNAME=nvme0n1p1\nDEVTYPE=partition\nPARTN=1\nPARTUUID=d0727da1-f3df-460e-9088-1b7c5703aa49\n")).?;
+    try testing.expectEqualStrings("259:1", found.dev);
+    try testing.expectEqualStrings("d0727da1-f3df-460e-9088-1b7c5703aa49", found.partuuid);
+    try testing.expectEqual(@as(?Uevent, null), try parseUevent(arena, "MAJOR=259\nMINOR=1\nDEVTYPE=disk\n"));
+}
+
+test "pickName prefers the exact name" {
+    try testing.expectEqualStrings("boot", pickName(&.{ "BOOT", "boot" }, "boot").?);
+    try testing.expectEqualStrings("Microsoft", pickName(&.{"Microsoft"}, "MICROSOFT").?);
+    try testing.expectEqual(@as(?[]const u8, null), pickName(&.{"x"}, "y"));
+}
+
+fn fuzzCase(arena: Allocator, smith: *testing.Smith) !void {
+    var text_buf: [1024]u8 = undefined;
+    const text = fuzz_support.lines(smith, &text_buf, &.{
+        "MAJOR=254",
+        "MINOR=3",
+        "MAJOR=8",
+        "PARTUUID=d0727da1-f3df-460e-9088-1b7c5703aa49",
+        "PARTUUID=D0727DA1-F3DF-460E-9088-1B7C5703AA49",
+        "DEVNAME=vdb3",
+        "",
+    });
+    var major: ?[]const u8 = null;
+    var minor: ?[]const u8 = null;
+    var partuuid: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (major == null and std.mem.startsWith(u8, line, "MAJOR=")) major = line["MAJOR=".len..];
+        if (minor == null and std.mem.startsWith(u8, line, "MINOR=")) minor = line["MINOR=".len..];
+        if (partuuid == null and std.mem.startsWith(u8, line, "PARTUUID=")) partuuid = line["PARTUUID=".len..];
+    }
+    if (try parseUevent(arena, text)) |uevent| {
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "{s}:{s}", .{ major.?, minor.? }), uevent.dev);
+        const line = try std.fmt.allocPrint(arena, "\nPARTUUID={s}\n", .{uevent.partuuid});
+        try testing.expect(std.mem.indexOf(u8, try std.fmt.allocPrint(arena, "\n{s}\n", .{text}), line) != null);
+    } else {
+        try testing.expect(major == null or minor == null or partuuid == null);
+    }
+
+    const devs = [_][]const u8{ "254:3", "8:1", "" };
+    const roots = [_][]const u8{ "/", "/EFI", "/@" };
+    var mounts: std.ArrayList(mountinfo.Mount) = .empty;
+    for (0..smith.valueRangeAtMost(u8, 0, 5)) |_| {
+        try mounts.append(arena, .{
+            .dev = devs[smith.index(devs.len)],
+            .root = roots[smith.index(roots.len)],
+            .mount_point = try std.fmt.allocPrint(arena, "/mnt/{d}", .{smith.value(u8)}),
+            .fstype = "vfat",
+            .source = "/dev/x",
+            .subvol = null,
+        });
+    }
+    for (devs) |dev| {
+        var expected: ?[]const u8 = null;
+        for (mounts.items) |mount| {
+            if (std.mem.eql(u8, mount.dev, dev) and std.mem.eql(u8, mount.root, "/")) {
+                expected = mount.mount_point;
+                break;
+            }
+        }
+        try testing.expectEqual(expected == null, mountPointOf(mounts.items, dev) == null);
+        if (expected) |mount_point| try testing.expectEqualStrings(mount_point, mountPointOf(mounts.items, dev).?);
+    }
+
+    const name_fragments = [_][]const u8{ "EFI", "efi", "Microsoft", "MICROSOFT", "boot", "BOOT", "a.b.c", "" };
+    var names: std.ArrayList([]const u8) = .empty;
+    for (0..smith.valueRangeAtMost(u8, 0, 5)) |_| try names.append(arena, name_fragments[smith.index(name_fragments.len)]);
+    const wanted = name_fragments[smith.index(name_fragments.len)];
+    var expected_name: ?[]const u8 = null;
+    for (names.items) |name| {
+        if (std.mem.eql(u8, name, wanted)) expected_name = name;
+    }
+    if (expected_name == null) {
+        for (names.items) |name| {
+            if (std.ascii.eqlIgnoreCase(name, wanted)) {
+                expected_name = name;
+                break;
+            }
+        }
+    }
+    try testing.expectEqualStrings(expected_name orelse "", pickName(names.items, wanted) orelse "");
+    try testing.expectEqual(expected_name == null, pickName(names.items, wanted) == null);
+
+    var path: std.ArrayList(u8) = .empty;
+    var any_long = false;
+    for (0..smith.valueRangeAtMost(u8, 0, 4)) |_| {
+        const part = name_fragments[smith.index(name_fragments.len)];
+        try path.append(arena, '/');
+        try path.appendSlice(arena, part);
+        if (part.len > 0 and !fitsShortName(part)) any_long = true;
+    }
+    try testing.expectEqual(any_long, needsCaseCheck(path.items));
 }
 
 fn fuzzVariable(_: void, smith: *testing.Smith) anyerror!void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    try fuzzCase(arena, smith);
 
     var description: std.ArrayList(u16) = .empty;
     const fragments = [_][]const u8{ "Windows Boot Manager", "/", "+", "${X}", " ", "\n", "日本" };
@@ -609,4 +776,10 @@ fn fuzzVariable(_: void, smith: *testing.Smith) anyerror!void {
             try testing.expectEqualStrings(entry.description, last["    entry: ".len..]);
         }
     }
+}
+
+test "fuzz: a boot variable decodes or is skipped, renders as one top-level entry, and finds its case on disk" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzVariable, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
 }

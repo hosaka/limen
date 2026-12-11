@@ -6,9 +6,13 @@ const context = @import("context.zig");
 const Context = context.Context;
 const Exit = context.Exit;
 const scan_mod = @import("scan.zig");
+const mountinfo = @import("mountinfo.zig");
+const state = @import("state.zig");
 const reason = @import("reason.zig").reason;
 
 const variable_limit = 64 * 1024;
+const uevent_limit = 4096;
+const mountinfo_limit = 4 * 1024 * 1024;
 
 pub const Sources = struct {
     efivars: []const u8 = "/sys/firmware/efi/efivars",
@@ -94,12 +98,76 @@ pub fn scanFrom(ctx: *const Context, protocol: ?scan_mod.Protocol, sources: Sour
         const chosen = decision.protocol orelse continue;
 
         if (printed > 0) ctx.out.writeAll("\n") catch return .failure;
-        scan_mod.render(ctx.out, ctx.arena, entry, chosen, entry.file.?) catch return .failure;
+        const path = switch (chosen) {
+            .efi => casedPath(ctx, sources, entry, name) catch return outOfMemory(ctx),
+            .efi_boot_entry => entry.file.?,
+        };
+        scan_mod.render(ctx.out, ctx.arena, entry, chosen, path) catch return .failure;
         printed += 1;
     }
 
     if (printed == 0) ctx.err.writeAll(no_entries) catch {};
     return .ok;
+}
+
+fn mountPointOfPartition(ctx: *const Context, sources: Sources, partition: [16]u8) !?[]const u8 {
+    var guid_buf: [36]u8 = undefined;
+    const guid = scan_mod.formatGuid(&guid_buf, partition);
+    var block = Dir.openDirAbsolute(ctx.io, sources.sys_block, .{ .iterate = true }) catch return null;
+    defer block.close(ctx.io);
+
+    var dev: ?[]const u8 = null;
+    var it = block.iterate();
+    while (it.next(ctx.io) catch null) |item| {
+        const uevent_path = try std.fmt.allocPrint(ctx.arena, "{s}/{s}/uevent", .{ sources.sys_block, item.name });
+        const text = state.readProcfs(ctx.io, ctx.arena, uevent_path, uevent_limit) orelse continue;
+        const uevent = (try scan_mod.parseUevent(ctx.arena, text)) orelse continue;
+        if (std.ascii.eqlIgnoreCase(uevent.partuuid, guid)) {
+            dev = uevent.dev;
+            break;
+        }
+    }
+
+    const mounts_text = state.readProcfs(ctx.io, ctx.arena, sources.mountinfo, mountinfo_limit) orelse return null;
+    return scan_mod.mountPointOf(try mountinfo.parse(ctx.arena, mounts_text), dev orelse return null);
+}
+
+fn listNames(ctx: *const Context, dir_path: []const u8) ![]const []const u8 {
+    var dir = try Dir.openDirAbsolute(ctx.io, dir_path, .{ .iterate = true });
+    defer dir.close(ctx.io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (try it.next(ctx.io)) |item| try names.append(ctx.arena, try ctx.arena.dupe(u8, item.name));
+    return names.items;
+}
+
+// Limine matches long names by case, so the path is printed as it is on the partition.
+fn casedPath(ctx: *const Context, sources: Sources, entry: scan_mod.BootEntry, name: []const u8) std.mem.Allocator.Error![]const u8 {
+    const file = entry.file.?;
+    const checked = scan_mod.needsCaseCheck(file);
+    const mount_point = (try mountPointOfPartition(ctx, sources, entry.partition.?)) orelse {
+        if (checked) ctx.err.print("limen: warning: the case of {s} ({s}) was not checked, its partition is not mounted. Limine matches long names by case: mount the partition and scan again, or check the path by hand\n", .{ file, name }) catch {};
+        return file;
+    };
+
+    var dir_path = mount_point;
+    var result: std.ArrayList(u8) = .empty;
+    var parts = std.mem.tokenizeScalar(u8, file, '/');
+    while (parts.next()) |part| {
+        const names = listNames(ctx, dir_path) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            if (checked) ctx.err.print("limen: warning: the case of {s} ({s}) was not checked, could not read {s}: {s}. Limine matches long names by case: check the path by hand\n", .{ file, name, dir_path, reason(err) }) catch {};
+            return file;
+        };
+        const picked = scan_mod.pickName(names, part) orelse {
+            ctx.err.print("limen: warning: {s} ({s}) is not on its partition, which is mounted at {s}\n", .{ file, name, mount_point }) catch {};
+            return file;
+        };
+        try result.append(ctx.arena, '/');
+        try result.appendSlice(ctx.arena, picked);
+        dir_path = try std.fmt.allocPrint(ctx.arena, "{s}/{s}", .{ std.mem.trimEnd(u8, dir_path, "/"), picked });
+    }
+    return result.items;
 }
 
 fn printNote(ctx: *const Context, note: scan_mod.Note, name: []const u8, entry_title: []const u8, written_with: ?scan_mod.Protocol) void {
@@ -155,13 +223,16 @@ fn bootOrder(arena: std.mem.Allocator, numbers: []const u16) !Staged {
     return .{ .name = "BootOrder", .bytes = bytes.items };
 }
 
-const Result = struct { exit: Exit, out: []const u8, err: []const u8, efivars: []const u8 };
+const Result = struct { exit: Exit, out: []const u8, err: []const u8, efivars: []const u8, tmp_path: []const u8 };
 
 const Setup = struct {
     files: []const Staged,
     create_efivars: bool = true,
     verbose: bool = false,
     protocol: ?scan_mod.Protocol = null,
+    uevent: ?[]const u8 = null,
+    mountinfo: []const u8 = "",
+    tree_files: []const []const u8 = &.{},
 };
 
 fn runScan(arena: std.mem.Allocator, setup: Setup) !Result {
@@ -171,7 +242,17 @@ fn runScan(arena: std.mem.Allocator, setup: Setup) !Result {
     const tmp_path = try arena.dupe(u8, path_buf[0..try tmp.dir.realPath(testing.io, &path_buf)]);
     if (setup.create_efivars) try tmp.dir.createDirPath(testing.io, "efivars");
     try tmp.dir.createDirPath(testing.io, "block");
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "mountinfo", .data = "" });
+    const mountinfo_text = try std.mem.replaceOwned(u8, arena, setup.mountinfo, "<tmp>", tmp_path);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "mountinfo", .data = mountinfo_text });
+    if (setup.uevent) |uevent| {
+        try tmp.dir.createDirPath(testing.io, "block/vdb3");
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "block/vdb3/uevent", .data = uevent });
+    }
+    for (setup.tree_files) |file| {
+        const sub_path = try std.fmt.allocPrint(arena, "standin/{s}", .{file});
+        if (std.fs.path.dirname(sub_path)) |parent| try tmp.dir.createDirPath(testing.io, parent);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = sub_path, .data = "" });
+    }
     for (setup.files) |file| {
         const sub_path = try std.fmt.allocPrint(arena, "efivars/{s}-{s}", .{ file.name, scan_mod.global_namespace });
         try tmp.dir.writeFile(testing.io, .{ .sub_path = sub_path, .data = file.bytes });
@@ -196,7 +277,7 @@ fn runScan(arena: std.mem.Allocator, setup: Setup) !Result {
         .sys_block = try std.fmt.allocPrint(arena, "{s}/block", .{tmp_path}),
         .mountinfo = try std.fmt.allocPrint(arena, "{s}/mountinfo", .{tmp_path}),
     });
-    return .{ .exit = exit, .out = out.written(), .err = err.written(), .efivars = efivars };
+    return .{ .exit = exit, .out = out.written(), .err = err.written(), .efivars = efivars, .tmp_path = tmp_path };
 }
 
 const windows_entry = "/Windows Boot Manager\n    comment: firmware entry Boot0000\n    protocol: efi_boot_entry\n    entry: Windows Boot Manager\n";
@@ -363,5 +444,91 @@ test "the notes of choose as warnings" {
         try std.fmt.allocPrint(arena, "/Windows${{x}}\n    comment: firmware entry Boot0008\n    protocol: efi\n    path: guid({s}):/EFI/Microsoft/Boot/bootmgfw.efi\n", .{guid}),
         unnameable.out,
     );
-    try testing.expectEqualStrings("limen: warning: Limine cannot find Boot0008 \"Windows${x}\" by its description, so it is written with efi\n", unnameable.err);
+    try testing.expectEqualStrings(
+        "limen: warning: Limine cannot find Boot0008 \"Windows${x}\" by its description, so it is written with efi\n" ++
+            "limen: warning: the case of /EFI/Microsoft/Boot/bootmgfw.efi (Boot0008) was not checked, its partition is not mounted. Limine matches long names by case: mount the partition and scan again, or check the path by hand\n",
+        unnameable.err,
+    );
+}
+
+const windows_guid = "d0727da1-f3df-460e-9088-1b7c5703aa49";
+const windows_uevent = "MAJOR=254\nMINOR=3\nPARTUUID=D0727DA1-F3DF-460E-9088-1B7C5703AA49\n";
+const windows_efi_entry = "/Windows\n    comment: firmware entry Boot0000\n    protocol: efi\n    path: guid(" ++ windows_guid ++ "):";
+
+fn windowsFiles(arena: std.mem.Allocator, file: []const u8) ![]const Staged {
+    const files = [_]Staged{ try bootOrder(arena, &.{0}), try gptEntry(arena, 0, "Windows", file) };
+    return arena.dupe(Staged, &files);
+}
+
+fn gptEntry(arena: std.mem.Allocator, number: u16, description: []const u8, file: []const u8) !Staged {
+    const units = try std.unicode.utf8ToUtf16LeAlloc(arena, description);
+    const hd = scan_mod.hdNode(2, .{ 0xa1, 0x7d, 0x72, 0xd0, 0xdf, 0xf3, 0x0e, 0x46, 0x90, 0x88, 0x1b, 0x7c, 0x57, 0x03, 0xaa, 0x49 });
+    const bytes = try scan_mod.testVariable(arena, scan_mod.load_option_active, units, &.{ &hd, try scan_mod.fileNode(arena, file) });
+    return .{ .name = try std.fmt.allocPrint(arena, "Boot{X:0>4}", .{number}), .bytes = bytes };
+}
+
+test "the case walk starts at the mount of the whole partition" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const result = try runScan(arena, .{
+        .files = try windowsFiles(arena, "/EFI/MICROSOFT/BOOT/BOOTMGFW.EFI"),
+        .protocol = .efi,
+        .uevent = windows_uevent,
+        .mountinfo = "41 28 254:3 /EFI <tmp>/bind rw - vfat /dev/vdb3 rw\n40 28 254:3 / <tmp>/standin rw - vfat /dev/vdb3 rw\n",
+        .tree_files = &.{"EFI/Microsoft/Boot/bootmgfw.efi"},
+    });
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings(windows_efi_entry ++ "/EFI/Microsoft/Boot/bootmgfw.efi\n", result.out);
+    try testing.expectEqualStrings("", result.err);
+}
+
+test "an unmounted partition keeps the firmware's path and warns" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const result = try runScan(arena, .{
+        .files = try windowsFiles(arena, "/EFI/MICROSOFT/BOOT/BOOTMGFW.EFI"),
+        .protocol = .efi,
+        .uevent = windows_uevent,
+    });
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings(windows_efi_entry ++ "/EFI/MICROSOFT/BOOT/BOOTMGFW.EFI\n", result.out);
+    try testing.expectEqualStrings(
+        "limen: warning: the case of /EFI/MICROSOFT/BOOT/BOOTMGFW.EFI (Boot0000) was not checked, its partition is not mounted. Limine matches long names by case: mount the partition and scan again, or check the path by hand\n",
+        result.err,
+    );
+}
+
+test "a file missing from its mounted partition is printed and warned about" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const result = try runScan(arena, .{
+        .files = try windowsFiles(arena, "/EFI/MICROSOFT/BOOT/BOOTMGFW.EFI"),
+        .protocol = .efi,
+        .uevent = windows_uevent,
+        .mountinfo = "40 28 254:3 / <tmp>/standin rw - vfat /dev/vdb3 rw\n",
+        .tree_files = &.{"EFI/Microsoft/Boot/other.efi"},
+    });
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings(windows_efi_entry ++ "/EFI/MICROSOFT/BOOT/BOOTMGFW.EFI\n", result.out);
+    try testing.expectEqualStrings(
+        try std.fmt.allocPrint(arena, "limen: warning: /EFI/MICROSOFT/BOOT/BOOTMGFW.EFI (Boot0000) is not on its partition, which is mounted at {s}/standin\n", .{result.tmp_path}),
+        result.err,
+    );
+}
+
+test "short names need no check" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const result = try runScan(arena, .{
+        .files = try windowsFiles(arena, "/EFI/BOOT/BOOTX64.EFI"),
+        .protocol = .efi,
+        .uevent = windows_uevent,
+    });
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings(windows_efi_entry ++ "/EFI/BOOT/BOOTX64.EFI\n", result.out);
+    try testing.expectEqualStrings("", result.err);
 }

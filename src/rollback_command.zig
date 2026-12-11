@@ -338,60 +338,97 @@ const FinishJob = struct {
             .planned => |planned| planned,
             .exit => |exit| return exit,
         };
-        const preface = finishPreface(ctx.arena, target, root_names, planned.deleted_kernels, delete_broken) catch
-            return report.failOutOfMemory(ctx, outcome);
+        const checked: FinishChecked = .{
+            .names = root_names,
+            .delete_broken = delete_broken,
+            .planned = planned,
+            .prefaces = finishPrefaces(ctx.arena, target, root_names, planned.deleted_kernels, delete_broken) catch
+                return report.failOutOfMemory(ctx, outcome),
+        };
         report.explain(ctx, target, conf, planned.input, planned.largest, planned.plan);
         if (ctx.dry_run) {
-            report.printPlanned(ctx, target, conf, planned.input, planned.plan, preface);
+            report.printPlanned(ctx, target, conf, planned.input, planned.plan, checked.prefaces.preface);
             return .ok;
         }
-
-        // The old root goes last, so that a failure on the ESP leaves it in place for the next run to delete.
-        var failure: execute.Failure = undefined;
-        execute.execute(ctx.io, ctx.arena, target, conf, planned.plan, &failure) catch
-            return report.failExecution(ctx, target, conf, planned.input, planned.plan, failure, preface, outcome);
-        if (delete_broken) top_level.destroy(ctx.io, root_names.broken) catch |err| return outcome.fail(
-            ctx,
-            "could not delete the old root {s}: {s}, run 'limen rollback --finish' again to delete it",
-            .{ root_names.broken, reason(err) },
-        );
-        return report.printDone(ctx, target, conf, planned.input, planned.plan, preface, outcome);
+        return carryOutFinish(ctx, target, conf, top_level, checked, outcome);
     }
 };
 
-fn finishPreface(
+/// What the checks and the plan of a finish settled, for the run to carry out.
+const FinishChecked = struct {
+    names: rollback_mod.Names,
+    delete_broken: bool,
+    planned: commands.Planned,
+    prefaces: FinishPrefaces,
+};
+
+/// `top_level` is a `TopLevel`, or a test's stand-in whose deletion fails as it scripts.
+fn carryOutFinish(ctx: *const Context, target: state.Target, conf: state.Conf, top_level: anytype, checked: FinishChecked, outcome: *Outcome) Exit {
+    const planned = checked.planned;
+    const prefaces = checked.prefaces;
+    // The old root goes last, so that a failure on the ESP leaves it in place for the next run to delete.
+    var failure: execute.Failure = undefined;
+    execute.execute(ctx.io, ctx.arena, target, conf, planned.plan, &failure) catch
+        return report.failExecution(ctx, target, conf, planned.input, planned.plan, failure, prefaces.preface, outcome);
+    if (checked.delete_broken) top_level.destroy(ctx.io, checked.names.broken) catch |err| {
+        // The changes on the ESP stand, so they are reported as done, and the log names them after the failure.
+        _ = report.printDone(ctx, target, conf, planned.input, planned.plan, prefaces.old_root_kept, outcome);
+        const done = outcome.text;
+        _ = outcome.fail(ctx, "could not delete the old root {s}: {s}, run 'limen rollback --finish' again to delete it", .{
+            checked.names.broken,
+            reason(err),
+        });
+        outcome.text = std.fmt.allocPrint(ctx.arena, "{s} ({s})", .{ outcome.text, done }) catch outcome.text;
+        return .failure;
+    };
+    return report.printDone(ctx, target, conf, planned.input, planned.plan, prefaces.preface, outcome);
+}
+
+/// The preface of a finish, and the one of a run that changed the ESP but could not delete the old root.
+const FinishPrefaces = struct { preface: report.Preface, old_root_kept: report.Preface };
+
+fn finishPrefaces(
     arena: Allocator,
     target: state.Target,
     root_names: rollback_mod.Names,
     deleted_kernels: []const layout.Kernel,
     delete_broken: bool,
-) Allocator.Error!report.Preface {
-    if (deleted_kernels.len == 0 and !delete_broken) {
-        const nothing = "limen: nothing to finish\n";
-        return .{ .planned = nothing, .done = nothing, .log = "nothing to finish" };
-    }
-    var planned: Io.Writer.Allocating = .init(arena);
-    var done: Io.Writer.Allocating = .init(arena);
+) Allocator.Error!FinishPrefaces {
+    var planned: std.ArrayList(u8) = .empty;
+    var done: std.ArrayList(u8) = .empty;
     var deleted: std.ArrayList([]const u8) = .empty;
     for (deleted_kernels) |kernel| {
         const names = try rollback_mod.skippedFiles(arena, &.{kernel});
         const files = try restore_command.joinFiles(arena, target, names);
-        planned.writer.print("limen: would delete {s} (no modules for {s})\n", .{ files, kernel.version }) catch return error.OutOfMemory;
-        done.writer.print("limen: deleted {s} (no modules for {s})\n", .{ files, kernel.version }) catch return error.OutOfMemory;
+        try planned.print(arena, "limen: would delete {s} (no modules for {s})\n", .{ files, kernel.version });
+        try done.print(arena, "limen: deleted {s} (no modules for {s})\n", .{ files, kernel.version });
         try deleted.appendSlice(arena, names);
     }
+    const old_root_kept: report.Preface = .{ .done = try arena.dupe(u8, done.items), .log = try deletedLog(arena, deleted.items) };
     if (delete_broken) {
-        planned.writer.print("limen: would delete the old root {s}\n", .{root_names.broken}) catch return error.OutOfMemory;
-        done.writer.print("limen: deleted the old root {s}\n", .{root_names.broken}) catch return error.OutOfMemory;
+        try planned.print(arena, "limen: would delete the old root {s}\n", .{root_names.broken});
+        try done.print(arena, "limen: deleted the old root {s}\n", .{root_names.broken});
         try deleted.append(arena, try std.fmt.allocPrint(arena, "the old root {s}", .{root_names.broken}));
     }
-    var log: Io.Writer.Allocating = .init(arena);
-    log.writer.writeAll("deleted ") catch return error.OutOfMemory;
-    for (deleted.items, 0..) |item, i| {
-        if (i > 0) log.writer.writeAll(if (i == deleted.items.len - 1) " and " else ", ") catch return error.OutOfMemory;
-        log.writer.writeAll(item) catch return error.OutOfMemory;
+    if (deleted.items.len == 0) {
+        const nothing = "limen: nothing to finish\n";
+        return .{ .preface = .{ .planned = nothing, .done = nothing, .log = "nothing to finish" }, .old_root_kept = old_root_kept };
     }
-    return .{ .planned = planned.written(), .done = done.written(), .log = log.written() };
+    return .{
+        .preface = .{ .planned = planned.items, .done = done.items, .log = try deletedLog(arena, deleted.items) },
+        .old_root_kept = old_root_kept,
+    };
+}
+
+fn deletedLog(arena: Allocator, deleted: []const []const u8) Allocator.Error![]const u8 {
+    if (deleted.len == 0) return "";
+    var log: std.ArrayList(u8) = .empty;
+    try log.appendSlice(arena, "deleted ");
+    for (deleted, 0..) |item, i| {
+        if (i > 0) try log.appendSlice(arena, if (i == deleted.len - 1) " and " else ", ");
+        try log.appendSlice(arena, item);
+    }
+    return log.items;
 }
 
 /// The subvolume prefix of the snapshots, after failing the run when snapshot support is not active.
@@ -714,27 +751,117 @@ test "finishing names every deleted file and the old root" {
         .{ .version = "6.18.66_1", .vmlinuz = .{ .name = "vmlinuz-6.18.66_1", .size = 1 }, .initramfs = null },
     };
 
-    const all = try finishPreface(arena, target, names, &kernels, true);
+    const kernel_lines = "limen: deleted /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)\n" ++
+        "limen: deleted /boot/vmlinuz-6.18.66_1 (no modules for 6.18.66_1)\n";
+    const all = try finishPrefaces(arena, target, names, &kernels, true);
     try testing.expectEqualStrings(
         "limen: would delete /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)\n" ++
             "limen: would delete /boot/vmlinuz-6.18.66_1 (no modules for 6.18.66_1)\n" ++
             "limen: would delete the old root /@.broken\n",
-        all.planned,
+        all.preface.planned,
     );
-    try testing.expectEqualStrings(
-        "limen: deleted /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)\n" ++
-            "limen: deleted /boot/vmlinuz-6.18.66_1 (no modules for 6.18.66_1)\n" ++
-            "limen: deleted the old root /@.broken\n",
-        all.done,
-    );
-    try testing.expectEqualStrings("deleted vmlinuz-6.18.67_1, initramfs-6.18.67_1.img, vmlinuz-6.18.66_1 and the old root /@.broken", all.log);
-    try testing.expectEqualStrings("deleted vmlinuz-6.18.66_1", (try finishPreface(arena, target, names, kernels[1..], false)).log);
-    try testing.expectEqualStrings("deleted the old root /@.broken", (try finishPreface(arena, target, names, &.{}, true)).log);
+    try testing.expectEqualStrings(kernel_lines ++ "limen: deleted the old root /@.broken\n", all.preface.done);
+    try testing.expectEqualStrings("deleted vmlinuz-6.18.67_1, initramfs-6.18.67_1.img, vmlinuz-6.18.66_1 and the old root /@.broken", all.preface.log);
+    try testing.expectEqualStrings(kernel_lines, all.old_root_kept.done);
+    try testing.expectEqualStrings("deleted vmlinuz-6.18.67_1, initramfs-6.18.67_1.img and vmlinuz-6.18.66_1", all.old_root_kept.log);
+    try testing.expectEqualStrings("deleted vmlinuz-6.18.66_1", (try finishPrefaces(arena, target, names, kernels[1..], false)).preface.log);
 
-    const nothing = try finishPreface(arena, target, names, &.{}, false);
+    const root_only = try finishPrefaces(arena, target, names, &.{}, true);
+    try testing.expectEqualStrings("deleted the old root /@.broken", root_only.preface.log);
+    try testing.expectEqualStrings("", root_only.old_root_kept.done);
+    try testing.expectEqualStrings("", root_only.old_root_kept.log);
+
+    const nothing = (try finishPrefaces(arena, target, names, &.{}, false)).preface;
     try testing.expectEqualStrings("limen: nothing to finish\n", nothing.planned);
     try testing.expectEqualStrings("limen: nothing to finish\n", nothing.done);
     try testing.expectEqualStrings("nothing to finish", nothing.log);
+}
+
+test "an old root that cannot be deleted leaves the changes on the ESP reported" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "limine.conf", .data = "old\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "vmlinuz-6.18.67_1", .data = "kernel" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "initramfs-6.18.67_1.img", .data = "initramfs" });
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const target: state.Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = conf };
+    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const kernels = [_]layout.Kernel{.{
+        .version = "6.18.60_1",
+        .vmlinuz = .{ .name = "vmlinuz-6.18.60_1", .size = 1 },
+        .initramfs = .{ .name = "initramfs-6.18.60_1.img", .size = 1 },
+    }};
+    const skipped = [_]layout.Kernel{.{
+        .version = "6.18.67_1",
+        .vmlinuz = .{ .name = "vmlinuz-6.18.67_1", .size = 6 },
+        .initramfs = .{ .name = "initramfs-6.18.67_1.img", .size = 9 },
+    }};
+    const drops = [_]snapshots.Drop{.{ .num = 3, .reason = .reserve }};
+    const checked: FinishChecked = .{
+        .names = names,
+        .delete_broken = true,
+        .planned = .{
+            .input = .{ .conf_text = "old\n", .macro_name = "CMDLINE", .title = "", .discovery = .{ .kernels = &kernels, .skipped = &.{} }, .efi = &.{} },
+            .plan = .{
+                .efi_updates = &.{},
+                .current_conf = "old\n",
+                .new_conf = "new\n",
+                .kernels = &kernels,
+                .skipped = &.{},
+                .esp_deletes = &.{ "vmlinuz-6.18.67_1", "initramfs-6.18.67_1.img" },
+                .record_deletes = &.{3},
+                .drops = &drops,
+                .snapshot_entries = .{ .kept = &.{}, .unrendered = &.{}, .rendered = 0, .freed_bytes = 0 },
+            },
+            .largest = .{ .vmlinuz = 1, .initramfs = 1 },
+            .records_planned = true,
+            .deleted_kernels = &skipped,
+        },
+        .prefaces = try finishPrefaces(arena, target, names, &skipped, true),
+    };
+    var top_level: ScriptedTopLevel = .{ .destroy_error = error.DeviceBusy };
+    var outcome: Outcome = .{};
+
+    try testing.expectEqual(Exit.failure, carryOutFinish(&ctx, target, conf, &top_level, checked, &outcome));
+    try testing.expectEqualStrings(
+        "limen: deleted /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)\n" ++
+            "limen: kernel 6.18.60_1 is the default, no older kernels\n" ++
+            "limen: dropped the entry of snapshot 3: below the space reserve\n" ++
+            "limen: dropped 1 (below the space reserve)\n" ++
+            "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n",
+        out.written(),
+    );
+    try testing.expectEqualStrings(
+        "limen: could not delete the old root /@.broken: in use, run 'limen rollback --finish' again to delete it\n",
+        err.written(),
+    );
+    try testing.expectEqualStrings(
+        "error: could not delete the old root /@.broken: in use, run 'limen rollback --finish' again to delete it " ++
+            "(deleted vmlinuz-6.18.67_1 and initramfs-6.18.67_1.img, default 6.18.60_1, 0 older, 0 EFI updated, " ++
+            "limine.conf updated, 0 snapshot entries, dropped 3)",
+        outcome.text,
+    );
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("new\n", try tmp.dir.readFile(io, "limine.conf", &buf));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "vmlinuz-6.18.67_1", .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "initramfs-6.18.67_1.img", .{}));
 }
 
 test "the problems no golden case reaches read as the spec words them" {

@@ -54,7 +54,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- stdout
-limen: would exchange /@ and /@.old
+limen: would put /@.old back as /@ and keep the current /@ as /@.old
 limen: kernel 6.18.67_1 is the default, older: 6.18.60_1
 limen: /boot/EFI/limine/limine.conf would change to:
 timeout: 3

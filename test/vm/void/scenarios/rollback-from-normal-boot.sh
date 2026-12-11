@@ -37,7 +37,7 @@ before=$(esp_and_subvolumes)
 vm_run "limen rollback --dry-run $N"
 assert_eq 0 "$VM_STATUS" "the status of limen rollback --dry-run $N: $VM_STDERR"
 assert_contains $'\n'"$VM_STDOUT"$'\n' \
-  $'\n'"limen: would copy /@snapshots/$N/snapshot to /@.old and exchange it with /@"$'\n' \
+  $'\n'"limen: would replace /@ with a writable copy of /@snapshots/$N/snapshot and keep the old root as /@.old"$'\n' \
   "the output of limen rollback --dry-run $N"
 assert_contains $'\n'"$VM_STDOUT"$'\n' \
   $'\n'"limen: would restore /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N"$'\n' \
@@ -75,8 +75,8 @@ assert_eq "limen: snapshot $N is the root now, the old root is /@.old
 limen: restored /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N
 limen: kernel $V is the default, no older kernels
 limen: $conf updated, previous version in limine.conf.old
-limen: reboot into the first entry now, changes made before the reboot stay in /@.old
-limen: once the system works, regenerate the initramfs of kernel $V and run 'limen rollback --finish'" \
+limen: reboot into the Linux entry now, changes made before the reboot stay in /@.old
+limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back" \
   "$rolled_back" "the output of limen rollback $N"
 mounts=$(vm_ok "cat /proc/self/mountinfo")
 assert_eq /@.old "$(mount_field "$mounts" / 4)" "the btrfs subvolume of / after limen rollback $N"
@@ -121,7 +121,7 @@ assert_eq 0 "$VM_STATUS" "the status of limen sync after the rollback: $VM_STDER
 before=$(esp_and_subvolumes)
 vm_run "limen rollback $N"
 assert_eq 1 "$VM_STATUS" "the status of limen rollback $N with /@.old present"
-assert_eq "limen: /@.old exists from an earlier rollback, run 'limen rollback --finish' to delete it, nothing was changed" \
+assert_eq "limen: /@.old exists from an earlier rollback, run 'limen rollback --finish' to delete it, or 'limen rollback --undo' to swap it back, nothing was changed" \
   "$VM_STDERR" "the errors of limen rollback $N with /@.old present"
 after=$(esp_and_subvolumes)
 assert_eq "$before" "$after" "limine.conf, /boot and the subvolumes after limen rollback $N with /@.old present"

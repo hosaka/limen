@@ -1129,7 +1129,7 @@ relative to the top level of the btrfs file system that holds `snapshots_dir`.
    `this boot was not started with rootflags=subvol=/@, roll back from an unedited entry or a snapshot entry`. The
    replaced-root state ends the run before this check, with its own message.
 5. On the top level, P is a subvolume, N's snapshot subvolume exists, and `<P>.old` does not:
-   `/@.old exists from an earlier rollback, run 'limen rollback --finish' to delete it`.
+   `/@.old exists from an earlier rollback, run 'limen rollback --finish' to delete it, or 'limen rollback --undo' to swap it back`.
 
 Subvolumes nested in P, for example container storage, are not part of any snapshot. They stay in `<P>.old`. The
 new root has an empty directory in place of each one that existed when N was taken, and nothing in place of one made
@@ -1200,9 +1200,11 @@ limen: restored /boot/vmlinuz-6.18.60_1 and /boot/initramfs-6.18.60_1.img from s
 limen: warning: skipped /boot/vmlinuz-6.18.67_1: no modules for 6.18.67_1
 limen: kernel 6.18.60_1 is the default, no older kernels
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
-limen: reboot into the first entry now, changes made before the reboot stay in /@.old
-limen: once the system works, regenerate the initramfs of kernel 6.18.60_1 and run 'limen rollback --finish'
+limen: reboot into the Linux entry now, changes made before the reboot stay in /@.old
+limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back
 ```
+
+The host-only initramfs may keep the old root's subvolume id until it is rebuilt, which the `rootflags=subvol=` of `${<cmdline_macro>}` overrides, so no rebuild is needed.
 
 The log line names N, the restored files and the old root. With `--dry-run` it prints what it would copy, swap,
 restore and replace, the warnings, and the new limine.conf, and changes nothing. It takes no lock, but it needs
@@ -1258,19 +1260,18 @@ the new P's modules. It copies no files. Like `restore-kernels`, it leaves the s
 records and the store alone. A failure before the new limine.conf is renamed into place exchanges the names back. A
 later failure keeps the exchange, prints the lines of a run that succeeded and fails with
 `/@ and /@.old are exchanged, but <what failed>`. A rollback can have replaced the initramfs of a kernel version
-that both roots have modules for. That file stays snapshot N's copy, which boots, and the closing line says to
-regenerate the initramfs of the default kernel, as after `rollback`.
+that both roots have modules for. That file stays snapshot N's copy, which boots.
 
 ```
 $ doas limen rollback --undo
-limen: exchanged /@ and /@.old, /@ is the root from before the rollback
+limen: /@ is the root that was /@.old, and /@.old is the root it replaced
 limen: kernel 6.18.67_1 is the default, older: 6.18.60_1
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
-limen: reboot into the first entry, regenerate the initramfs of kernel 6.18.67_1, then run 'limen rollback --finish' to delete /@.old
+limen: reboot into the Linux entry, then run 'limen rollback --finish' to delete /@.old
 ```
 
 In the replaced-root state, the old root is the running one, so the exchange ends that state, and the closing line
-leaves out the reboot. A power cut between the exchange and the new limine.conf leaves P and the kernel entries out
+leaves out the reboot, as in `limen: run 'limen rollback --finish' to delete /@.old`. A power cut between the exchange and the new limine.conf leaves P and the kernel entries out
 of step. Each `--undo` swaps and then renders for the root that ends up as P, so two more runs from a snapshot boot
 end where the interrupted one would have. `--dry-run` behaves as for `rollback`.
 

@@ -13,7 +13,9 @@ const Outcome = context.Outcome;
 const execute = @import("execute.zig");
 const join = @import("join.zig");
 const layout = @import("layout.zig");
+const limine_conf = @import("limine_conf.zig");
 const mountinfo = @import("mountinfo.zig");
+const plan_mod = @import("plan.zig");
 const report = @import("report.zig");
 const restore = @import("restore.zig");
 const restore_command = @import("restore_command.zig");
@@ -163,16 +165,23 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
     return exit;
 }
 
+/// The title of the entries limen rendered, as Limine shows it.
+fn entryTitle(ctx: *const Context, sync_input: plan_mod.SyncInput) []const u8 {
+    return limine_conf.sanitizeLine(ctx.arena, sync_input.title) catch sync_input.title;
+}
+
 /// The lines after a rollback that say what to do next.
 fn printRollbackSteps(ctx: *const Context, checked: Checked) void {
+    const title = entryTitle(ctx, checked.planned.sync_input);
     switch (checked.boot) {
-        .snapshot => ctx.out.writeAll("limen: reboot into the first entry now\n") catch {},
-        .normal, .replaced => ctx.out.print("limen: reboot into the first entry now, changes made before the reboot stay in {s}\n", .{
+        .snapshot => ctx.out.print("limen: reboot into the {s} entry now\n", .{title}) catch {},
+        .normal, .replaced => ctx.out.print("limen: reboot into the {s} entry now, changes made before the reboot stay in {s}\n", .{
+            title,
             checked.names.old,
         }) catch {},
     }
-    ctx.out.print("limen: once the system works, regenerate the initramfs of kernel {s} and run 'limen rollback --finish'\n", .{
-        checked.planned.plan.kernels[0].version,
+    ctx.out.print("limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete {s}, or 'limen rollback --undo' to put it back\n", .{
+        checked.names.old,
     }) catch {};
 }
 
@@ -326,7 +335,7 @@ fn rollbackPreface(
     planned: restore.Restore,
 ) Allocator.Error!report.Preface {
     const already = try restore_command.alreadyMatching(arena, target, num, planned.matching);
-    const copy = try std.fmt.allocPrint(arena, "limen: would copy {s} to {s} and exchange it with {s}\n", .{ snapshot_path, root_names.old, root_names.root });
+    const copy = try std.fmt.allocPrint(arena, "limen: would replace {s} with a writable copy of {s} and keep the old root as {s}\n", .{ root_names.root, snapshot_path, root_names.old });
     const swapped = try std.fmt.allocPrint(arena, "limen: snapshot {d} is the root now, the old root is {s}\n", .{ num, root_names.old });
     const log = try std.fmt.allocPrint(arena, "rolled back to {d}, the old root is {s}", .{ num, root_names.old });
     const copies = planned.copies;
@@ -551,8 +560,8 @@ fn undoPreface(arena: Allocator, root_names: rollback_mod.Names) Allocator.Error
     const root = root_names.root;
     const old = root_names.old;
     return .{
-        .planned = try std.fmt.allocPrint(arena, "limen: would exchange {s} and {s}\n", .{ root, old }),
-        .done = try std.fmt.allocPrint(arena, "limen: exchanged {s} and {s}, {s} is the root from before the rollback\n", .{ root, old, root }),
+        .planned = try std.fmt.allocPrint(arena, "limen: would put {s} back as {s} and keep the current {s} as {s}\n", .{ old, root, root, old }),
+        .done = try std.fmt.allocPrint(arena, "limen: {s} is the root that was {s}, and {s} is the root it replaced\n", .{ root, old, old }),
         .log = try std.fmt.allocPrint(arena, "exchanged {s} and {s}", .{ root, old }),
     };
 }
@@ -587,16 +596,14 @@ fn carryOutUndo(ctx: *const Context, target: state.Target, conf: state.Conf, top
 
 /// The line after an undo that says what to do next.
 fn printUndoStep(ctx: *const Context, checked: UndoChecked) void {
-    const reboot = switch (checked.boot) {
+    switch (checked.boot) {
         // The running system is the old root, which the exchange made the root again.
-        .replaced => "",
-        .snapshot, .normal => "reboot into the first entry, ",
-    };
-    ctx.out.print("limen: {s}regenerate the initramfs of kernel {s}, then run 'limen rollback --finish' to delete {s}\n", .{
-        reboot,
-        checked.kernels.plan.kernels[0].version,
-        checked.names.old,
-    }) catch {};
+        .replaced => ctx.out.print("limen: run 'limen rollback --finish' to delete {s}\n", .{checked.names.old}) catch {},
+        .snapshot, .normal => ctx.out.print("limen: reboot into the {s} entry, then run 'limen rollback --finish' to delete {s}\n", .{
+            entryTitle(ctx, checked.kernels.sync_input),
+            checked.names.old,
+        }) catch {},
+    }
 }
 
 /// Exchanges the names back and fails the run with the cause and whether the roots are back.
@@ -718,7 +725,7 @@ fn writeProblem(w: *Io.Writer, macro_name: []const u8, problem: rollback_mod.Pro
             .{root},
         ),
         .not_subvolume => |path| try w.print("{s} is not a subvolume of the btrfs file system", .{path}),
-        .old_exists => |old| try w.print("{s} exists from an earlier rollback, run 'limen rollback --finish' to delete it", .{old}),
+        .old_exists => |old| try w.print("{s} exists from an earlier rollback, run 'limen rollback --finish' to delete it, or 'limen rollback --undo' to swap it back", .{old}),
         .no_old => |old| try w.print("no rollback to undo, {s} does not exist", .{old}),
         .nested_in_old => |nested| {
             try join.write(w, nested.nested, "{s}");
@@ -1097,8 +1104,8 @@ test "a rollback syncs once more after a failed sync of the exchange" {
         "limen: snapshot 4 is the root now, the old root is /@.old\n" ++
             "limen: kernel 6.18.60_1 is the default, no older kernels\n" ++
             "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n" ++
-            "limen: reboot into the first entry now, changes made before the reboot stay in /@.old\n" ++
-            "limen: once the system works, regenerate the initramfs of kernel 6.18.60_1 and run 'limen rollback --finish'\n",
+            "limen: reboot into the Linux entry now, changes made before the reboot stay in /@.old\n" ++
+            "limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back\n",
         run.out,
     );
     try testing.expectEqual(1, top_level.exchanges);
@@ -1165,8 +1172,8 @@ test "a rollback that fails after limine.conf is in place reports the swap and t
         "limen: snapshot 4 is the root now, the old root is /@.old\n" ++
             "limen: kernel 6.18.60_1 is the default, no older kernels\n" ++
             "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n" ++
-            "limen: reboot into the first entry now, changes made before the reboot stay in /@.old\n" ++
-            "limen: once the system works, regenerate the initramfs of kernel 6.18.60_1 and run 'limen rollback --finish'\n",
+            "limen: reboot into the Linux entry now, changes made before the reboot stay in /@.old\n" ++
+            "limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back\n",
         run.out,
     );
     try testing.expectEqualStrings(
@@ -1236,10 +1243,10 @@ test "an undo that fails after limine.conf is in place reports the exchange and 
 
     try testing.expectEqual(Exit.failure, carryOutUndo(&ctx, target, conf, &top_level, checked, &outcome));
     try testing.expectEqualStrings(
-        "limen: exchanged /@ and /@.old, /@ is the root from before the rollback\n" ++
+        "limen: /@ is the root that was /@.old, and /@.old is the root it replaced\n" ++
             "limen: kernel 6.18.67_1 is the default, no older kernels\n" ++
             "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n" ++
-            "limen: reboot into the first entry, regenerate the initramfs of kernel 6.18.67_1, then run 'limen rollback --finish' " ++
+            "limen: reboot into the Linux entry, then run 'limen rollback --finish' " ++
             "to delete /@.old\n",
         out.written(),
     );

@@ -44,7 +44,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- error
-limen: /@.old exists from an earlier rollback, run 'limen rollback --finish' to delete it, nothing was changed
+limen: /@.old exists from an earlier rollback, run 'limen rollback --finish' to delete it, or 'limen rollback --undo' to swap it back, nothing was changed
 --- stdout
 --- log
-rollback: error: /@.old exists from an earlier rollback, run 'limen rollback --finish' to delete it, nothing was changed
+rollback: error: /@.old exists from an earlier rollback, run 'limen rollback --finish' to delete it, or 'limen rollback --undo' to swap it back, nothing was changed

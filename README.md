@@ -301,7 +301,7 @@ sudo limen rollback --dry-run
 sudo limen rollback
 ```
 
-Then reboot into the first entry of the menu. Once the system works, regenerate the initramfs of the default kernel, which was built for the old root, on Void with `sudo xbps-reconfigure -f linux6.18`, and run
+Then reboot into the entry limen names. Once you have checked the rolled-back system, run
 
 ```sh
 sudo limen rollback --finish
@@ -309,7 +309,7 @@ sudo limen rollback --finish
 
 which deletes the old root and the kernel files the rolled-back root has no modules for. Without `--finish`, the old root and those kernel files stay.
 
-If the rolled-back system does not work, `sudo limen rollback --undo` puts the old root back and renders the kernel entries for it. It runs in the rolled-back system, in a snapshot boot, or before the reboot. After an undo in the rolled-back system or a snapshot boot, reboot into the first entry. An undo before the reboot needs none, as the old root is still the running system. Then regenerate the initramfs of the default kernel and run `sudo limen rollback --finish`, which now deletes the copy of the snapshot, together with whatever was changed in the rolled-back system since the rollback.
+If the rolled-back system does not work, `sudo limen rollback --undo` puts the old root back and renders the kernel entries for it. It runs in the rolled-back system, in a snapshot boot, or before the reboot. After an undo in the rolled-back system or a snapshot boot, reboot into the entry limen names. An undo before the reboot needs none, as the old root is still the running system. Then run `sudo limen rollback --finish`, which now deletes the copy of the snapshot, together with whatever was changed in the rolled-back system since the rollback.
 
 Things to know:
 
@@ -317,7 +317,7 @@ Things to know:
 - Changes made between the rollback and the reboot stay in `@.old`.
 - Subvolumes nested in the root, such as container storage, are not part of a snapshot. They stay in `@.old`, and `rollback` warns about each one. `--finish` refuses until they are moved or deleted.
 - `--finish` also refuses while the old root is the btrfs default subvolume. The message names the `btrfs subvolume set-default` command that fixes it.
-- With `remember_last_entry` or `default_entry` in limine.conf, Limine may boot snapshot N's entry again after the reboot, which looks like a failed rollback. Pick the first entry on that reboot.
+- With `remember_last_entry` or `default_entry` in limine.conf, Limine may boot snapshot N's entry again after the reboot, which looks like a failed rollback. Pick the entry limen named on that reboot.
 - The rollback needs room on the ESP only for N's two kernel files, the reserve does not apply to it. So a later `sync` may drop the oldest snapshot entries to get back above the reserve.
 - limen lives in the root subvolume, so after the reboot the limen that runs is the one snapshot N had. When N is older than `rollback`, update limen before `--finish`.
 - When the power fails between the swap and the new limine.conf, the normal entry may boot a kernel the new root has no modules for. Boot snapshot N's entry and run `sudo limen restore-kernels --force N`, which finishes the rollback.

@@ -61,10 +61,10 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- stdout
-limen: exchanged /@ and /@.old, /@ is the root from before the rollback
+limen: /@ is the root that was /@.old, and /@.old is the root it replaced
 limen: kernel 6.18.67_1 is the default, older: 6.18.60_1
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
-limen: regenerate the initramfs of kernel 6.18.67_1, then run 'limen rollback --finish' to delete /@.old
+limen: run 'limen rollback --finish' to delete /@.old
 --- stderr
 --- log
 rollback --undo: exchanged /@ and /@.old, default 6.18.67_1, 1 older, 0 EFI updated, limine.conf updated

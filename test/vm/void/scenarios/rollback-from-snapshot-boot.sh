@@ -49,10 +49,10 @@ void_replace_kernel "$V" "$O"
 
 vm_ok "limen rollback $N"
 undone=$(vm_ok "limen rollback --undo")
-assert_eq "limen: exchanged /@ and /@.old, /@ is the root from before the rollback
+assert_eq "limen: /@ is the root that was /@.old, and /@.old is the root it replaced
 limen: kernel $O is the default, no older kernels
 limen: $conf updated, previous version in limine.conf.old
-limen: regenerate the initramfs of kernel $O, then run 'limen rollback --finish' to delete /@.old" \
+limen: run 'limen rollback --finish' to delete /@.old" \
   "$undone" "the output of limen rollback --undo before the reboot"
 mounts=$(vm_ok "cat /proc/self/mountinfo")
 assert_eq /@ "$(mount_field "$mounts" / 4)" "the btrfs subvolume of / after limen rollback --undo before the reboot"
@@ -65,8 +65,8 @@ assert_eq "limen: snapshot $N is the root now, the old root is /@.old
 limen: restored /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N
 limen: kernel $V is the default, no older kernels
 limen: $conf updated, previous version in limine.conf.old
-limen: reboot into the first entry now
-limen: once the system works, regenerate the initramfs of kernel $V and run 'limen rollback --finish'" \
+limen: reboot into the Linux entry now
+limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back" \
   "$rolled_back" "the output of limen rollback in a boot of snapshot $N"
 void_clear_default_entry
 vm_reboot || fail "the rolled-back root did not boot, the console ends with:"$'\n'"$(console_tail)"
@@ -82,10 +82,10 @@ assert_sync_unchanged "after the rollback"
 
 boot_snapshot_entry
 undone=$(vm_ok "limen rollback --undo")
-assert_eq "limen: exchanged /@ and /@.old, /@ is the root from before the rollback
+assert_eq "limen: /@ is the root that was /@.old, and /@.old is the root it replaced
 limen: kernel $O is the default, no older kernels
 limen: $conf updated, previous version in limine.conf.old
-limen: reboot into the first entry, regenerate the initramfs of kernel $O, then run 'limen rollback --finish' to delete /@.old" \
+limen: reboot into the Linux entry, then run 'limen rollback --finish' to delete /@.old" \
   "$undone" "the output of limen rollback --undo in a boot of snapshot $N"
 void_clear_default_entry
 vm_reboot || fail "the old root did not boot after limen rollback --undo, the console ends with:"$'\n'"$(console_tail)"

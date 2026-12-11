@@ -57,7 +57,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- stdout
-limen: would copy /@snapshots/12/snapshot to /@.old and exchange it with /@
+limen: would replace /@ with a writable copy of /@snapshots/12/snapshot and keep the old root as /@.old
 limen: would restore /boot/vmlinuz-6.18.60_1 from snapshot 12
 limen: would replace /boot/initramfs-6.18.60_1.img with snapshot 12's copy
 limen: kernel 6.18.60_1 is the default, no older kernels

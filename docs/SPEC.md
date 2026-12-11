@@ -553,9 +553,10 @@ manager itself, as it does without Limine. For other systems the direct load sav
 
 `--protocol efi` or `--protocol efi_boot_entry` writes every entry in that form, for example for another system that
 seals its disk key to the boot chain too. Only an entry whose file follows a Hard Drive node with a GPT partition
-GUID can be named in a `guid()` path. Any other entry gets `efi_boot_entry`, also under `--protocol efi`, which then
-warns. `--protocol` with another command is a usage error, `'--protocol' only applies to scan`, and so is a value other
-than these two.
+GUID can be named in a `guid()` path, and only when Limine can read its path as a value: no `${`, which Limine expands
+as a macro, no `#`, which starts a hash suffix, and nothing that cannot stand in one UTF-8 line. Any other entry gets
+`efi_boot_entry`, also under `--protocol efi`, which then warns. `--protocol` with another command is a usage error,
+`'--protocol' only applies to scan`, and so is a value other than these two.
 
 **The path's case.** On FAT, Limine matches a name case-insensitively only when it fits the 8.3 short form, and
 longer names must match their case on disk (CONFIG.md, "Paths"). The firmware's path is not always in that case:

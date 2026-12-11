@@ -173,6 +173,7 @@ fn casedPath(ctx: *const Context, sources: Sources, entry: scan_mod.BootEntry, n
 fn printNote(ctx: *const Context, note: scan_mod.Note, name: []const u8, entry_title: []const u8, written_with: ?scan_mod.Protocol) void {
     switch (note) {
         .not_on_gpt => ctx.err.print("limen: warning: {s} \"{s}\" is not on a GPT partition, so it is written with {s}\n", .{ name, entry_title, @tagName(written_with.?) }) catch {},
+        .unreadable_path => ctx.err.print("limen: warning: Limine cannot read the path of {s} \"{s}\", so it is written with {s}\n", .{ name, entry_title, @tagName(written_with.?) }) catch {},
         .not_nameable => ctx.err.print("limen: warning: Limine cannot find {s} \"{s}\" by its description, so it is written with {s}\n", .{ name, entry_title, @tagName(written_with.?) }) catch {},
         .neither => ctx.err.print("limen: warning: left out {s} \"{s}\": Limine can neither load it from a GPT partition nor find it by its description\n", .{ name, entry_title }) catch {},
     }
@@ -416,7 +417,7 @@ test "an entry Limine can neither load nor find is left out" {
     try testing.expectEqual(Exit.ok, result.exit);
     try testing.expectEqualStrings("", result.out);
     try testing.expectEqualStrings(
-        "limen: warning: left out Boot0009 \"a${b}\": Limine can neither load it from a GPT partition nor find it by its description\n" ++ no_entries,
+        "limen: warning: left out Boot0009 \"a {b}\": Limine can neither load it from a GPT partition nor find it by its description\n" ++ no_entries,
         result.err,
     );
 }
@@ -441,14 +442,32 @@ test "the notes of choose as warnings" {
     const unnameable = try runScan(arena, .{ .files = &windows });
     try testing.expectEqual(Exit.ok, unnameable.exit);
     try testing.expectEqualStrings(
-        try std.fmt.allocPrint(arena, "/Windows${{x}}\n    comment: firmware entry Boot0008\n    protocol: efi\n    path: guid({s}):/EFI/Microsoft/Boot/bootmgfw.efi\n", .{guid}),
+        try std.fmt.allocPrint(arena, "/Windows {{x}}\n    comment: firmware entry Boot0008\n    protocol: efi\n    path: guid({s}):/EFI/Microsoft/Boot/bootmgfw.efi\n", .{guid}),
         unnameable.out,
     );
     try testing.expectEqualStrings(
-        "limen: warning: Limine cannot find Boot0008 \"Windows${x}\" by its description, so it is written with efi\n" ++
+        "limen: warning: Limine cannot find Boot0008 \"Windows {x}\" by its description, so it is written with efi\n" ++
             "limen: warning: the case of /EFI/Microsoft/Boot/bootmgfw.efi (Boot0008) was not checked, its partition is not mounted. Limine matches long names by case: mount the partition and scan again, or check the path by hand\n",
         unnameable.err,
     );
+}
+
+test "a path that Limine cannot read is written with efi_boot_entry" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const files = [_]Staged{ try bootOrder(arena, &.{9}), try gptEntry(arena, 9, "Disk", "/EFI/a#b/x.efi") };
+    const expected = "/Disk\n    comment: firmware entry Boot0009\n    protocol: efi_boot_entry\n    entry: Disk\n";
+
+    const default = try runScan(arena, .{ .files = &files });
+    try testing.expectEqual(Exit.ok, default.exit);
+    try testing.expectEqualStrings(expected, default.out);
+    try testing.expectEqualStrings("", default.err);
+
+    const forced = try runScan(arena, .{ .files = &files, .protocol = .efi });
+    try testing.expectEqual(Exit.ok, forced.exit);
+    try testing.expectEqualStrings(expected, forced.out);
+    try testing.expectEqualStrings("limen: warning: Limine cannot read the path of Boot0009 \"Disk\", so it is written with efi_boot_entry\n", forced.err);
 }
 
 const windows_guid = "d0727da1-f3df-460e-9088-1b7c5703aa49";

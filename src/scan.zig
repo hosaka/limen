@@ -15,6 +15,7 @@ pub const BootEntry = struct {
     description_decoded: bool,
     partition: ?[16]u8,
     file: ?[]const u8,
+    file_decoded: bool,
 };
 
 const attribute_bytes = 4;
@@ -52,6 +53,7 @@ pub fn decodeVariable(arena: Allocator, number: u16, bytes: []const u8) Allocato
         .description_decoded = description.decoded,
         .partition = null,
         .file = null,
+        .file_decoded = true,
     };
 
     const list = bytes[list_start..][0..list_length];
@@ -79,7 +81,7 @@ pub fn decodeVariable(arena: Allocator, number: u16, bytes: []const u8) Allocato
                 const payload = node[node_header_bytes..];
                 if (payload.len % 2 != 0) return null;
                 const part = try decodeUtf16(arena, untilNul(payload));
-                if (!part.decoded or hasControlCharacter(part.utf8)) return null;
+                entry.file_decoded = entry.file_decoded and part.decoded;
                 if (path.items.len > 0) try path.append(arena, '\\');
                 try path.appendSlice(arena, part.utf8);
             },
@@ -153,21 +155,30 @@ pub fn nameable(entry: BootEntry) bool {
     return std.mem.trim(u8, entry.description, " \t").len == entry.description.len;
 }
 
-pub const Note = enum { not_on_gpt, not_nameable, neither };
+// Limine takes the path from the text after "path:", where "${" starts a macro and "#" a hash suffix.
+fn readablePath(entry: BootEntry) bool {
+    const file = entry.file orelse return false;
+    if (!entry.file_decoded or hasControlCharacter(file)) return false;
+    return std.mem.indexOf(u8, file, "${") == null and std.mem.indexOfScalar(u8, file, '#') == null;
+}
+
+pub const Note = enum { not_on_gpt, unreadable_path, not_nameable, neither };
 
 pub const Decision = struct { protocol: ?Protocol, note: ?Note };
 
 pub fn choose(entry: BootEntry, forced: ?Protocol) Decision {
     const wanted = forced orelse if (isWindows(entry)) Protocol.efi_boot_entry else Protocol.efi;
+    const loadable = entry.partition != null and readablePath(entry);
     switch (wanted) {
         .efi => {
-            if (entry.partition != null) return .{ .protocol = .efi, .note = null };
+            if (loadable) return .{ .protocol = .efi, .note = null };
             if (!nameable(entry)) return .{ .protocol = null, .note = .neither };
-            return .{ .protocol = .efi_boot_entry, .note = if (forced != null) .not_on_gpt else null };
+            if (forced == null) return .{ .protocol = .efi_boot_entry, .note = null };
+            return .{ .protocol = .efi_boot_entry, .note = if (entry.partition == null) .not_on_gpt else .unreadable_path };
         },
         .efi_boot_entry => {
             if (nameable(entry)) return .{ .protocol = .efi_boot_entry, .note = null };
-            if (entry.partition != null) return .{ .protocol = .efi, .note = .not_nameable };
+            if (loadable) return .{ .protocol = .efi, .note = .not_nameable };
             return .{ .protocol = null, .note = .neither };
         },
     }
@@ -175,8 +186,10 @@ pub fn choose(entry: BootEntry, forced: ?Protocol) Decision {
 
 pub fn title(arena: Allocator, entry: BootEntry) Allocator.Error![]const u8 {
     const spaced = try arena.dupe(u8, entry.description);
-    for (spaced) |*byte| {
-        if (byte.* < 0x20 or byte.* == 0x7f) byte.* = ' ';
+    for (spaced, 0..) |*byte, index| {
+        // Limine expands "${" anywhere in limine.conf, titles included.
+        const starts_macro = byte.* == '$' and index + 1 < spaced.len and spaced[index + 1] == '{';
+        if (byte.* < 0x20 or byte.* == 0x7f or starts_macro) byte.* = ' ';
     }
     const trimmed = std.mem.trimEnd(u8, std.mem.trimStart(u8, spaced, "/+ \t"), " \t");
     if (trimmed.len > 0) return trimmed;
@@ -457,12 +470,27 @@ test "malformed variables decode to nothing" {
     var node_len_2 = [_]u8{ 4, 1, 2, 0 };
     var node_past_list = [_]u8{ 4, 4, 40, 0, 'a', 0, 0, 0 };
     const odd_file = [_]u8{ 4, 4, 7, 0, 'a', 0, 0 };
-    const control_file = try fileNode(arena, "\\EFI\\a\nb");
-    const lone_surrogate_file = try fileNodeFromUnits(arena, &.{ '\\', 0xD800 });
-    const bad_nodes = [_][]const u8{ &node_len_2, &node_past_list, &short_hd_node, &odd_file, control_file, lone_surrogate_file };
+    const bad_nodes = [_][]const u8{ &node_len_2, &node_past_list, &short_hd_node, &odd_file };
     for (bad_nodes) |node| {
         try testing.expectEqual(@as(?BootEntry, null), try decodeTest(arena, &.{'x'}, &.{node}));
     }
+}
+
+test "a path that is not one line of UTF-16 still decodes" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const control = (try decodeTest(arena, &.{'x'}, &.{try fileNode(arena, "\\EFI\\a\nb")})).?;
+    try testing.expectEqualStrings("/EFI/a\nb", control.file.?);
+    try testing.expect(control.file_decoded);
+
+    const lone_surrogate = (try decodeTest(arena, &.{'x'}, &.{ try fileNode(arena, "\\EFI"), try fileNodeFromUnits(arena, &.{ 'a', 0xD800 }) })).?;
+    try testing.expectEqualStrings("/EFI/a\u{FFFD}", lone_surrogate.file.?);
+    try testing.expect(!lone_surrogate.file_decoded);
+
+    const plain = (try decodeTest(arena, &.{'x'}, &.{try fileNode(arena, "\\EFI\\x.efi")})).?;
+    try testing.expect(plain.file_decoded);
 }
 
 test "BootOrder ignores a trailing odd byte" {
@@ -476,7 +504,7 @@ test "BootOrder ignores a trailing odd byte" {
 }
 
 fn sample(description: []const u8, file: ?[]const u8, partition: ?[16]u8) BootEntry {
-    return .{ .number = 7, .attributes = load_option_active, .description = description, .description_decoded = true, .partition = partition, .file = file };
+    return .{ .number = 7, .attributes = load_option_active, .description = description, .description_decoded = true, .partition = partition, .file = file, .file_decoded = true };
 }
 
 test "what scan leaves out" {
@@ -559,6 +587,39 @@ test "the protocol each entry gets" {
     try testing.expectEqual(@as(?Note, .neither), decision.note);
 }
 
+test "an entry whose path Limine cannot read is not written with efi" {
+    var undecoded = sample("Fedora", "/EFI/a\u{FFFD}b/x.efi", guid_a);
+    undecoded.file_decoded = false;
+    const entries = [_]BootEntry{
+        sample("Fedora", "/EFI/a#b/x.efi", guid_a),
+        sample("Fedora", "/EFI/${X}/x.efi", guid_a),
+        sample("Fedora", "/EFI/a\nb/x.efi", guid_a),
+        sample("Fedora", "/EFI/a\x7fb/x.efi", guid_a),
+        undecoded,
+    };
+    for (entries) |entry| {
+        var decision = choose(entry, null);
+        try testing.expectEqual(@as(?Protocol, .efi_boot_entry), decision.protocol);
+        try testing.expectEqual(@as(?Note, null), decision.note);
+
+        decision = choose(entry, .efi);
+        try testing.expectEqual(@as(?Protocol, .efi_boot_entry), decision.protocol);
+        try testing.expectEqual(@as(?Note, .unreadable_path), decision.note);
+
+        var unnameable = entry;
+        unnameable.description = "";
+        for ([_]?Protocol{ null, .efi, .efi_boot_entry }) |forced| {
+            decision = choose(unnameable, forced);
+            try testing.expectEqual(@as(?Protocol, null), decision.protocol);
+            try testing.expectEqual(@as(?Note, .neither), decision.note);
+        }
+    }
+
+    const decision = choose(sample("Fedora", "/EFI/a\u{FFFD}b/x.efi", guid_a), .efi);
+    try testing.expectEqual(@as(?Protocol, .efi), decision.protocol);
+    try testing.expectEqual(@as(?Note, null), decision.note);
+}
+
 test "titles are one top-level entry" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -569,6 +630,9 @@ test "titles are one top-level entry" {
         .{ "a\nb", "a b" },
         .{ "a\x01b\x7f", "a b" },
         .{ " / ", "Boot0007" },
+        .{ "${X}/Nested", "{X}/Nested" },
+        .{ "a${b", "a {b" },
+        .{ "Windows${x}", "Windows {x}" },
     };
     for (cases) |case| {
         try testing.expectEqualStrings(case[1], try title(arena, sample(case[0], null, null)));
@@ -725,16 +789,17 @@ fn fuzzVariable(_: void, smith: *testing.Smith) anyerror!void {
         }
     }
 
-    const path_fragments = [_][]const u8{ "\\EFI\\Microsoft\\Boot\\bootmgfw.efi", "\\", "x.efi", "" };
+    const path_fragments = [_][]const u8{ "\\EFI\\Microsoft\\Boot\\bootmgfw.efi", "\\", "x.efi", "", "a#b", "${X}", "\n", "\x7f" };
     var nodes: std.ArrayList([]const u8) = .empty;
     for (0..smith.valueRangeAtMost(u8, 0, 6)) |_| {
-        switch (smith.valueRangeAtMost(u8, 0, 6)) {
+        switch (smith.valueRangeAtMost(u8, 0, 7)) {
             0 => try nodes.append(arena, &acpi_node),
             1 => try nodes.append(arena, &pci_node),
             2 => try nodes.append(arena, try arena.dupe(u8, &hdNode(1 + smith.valueRangeAtMost(u8, 0, 1), smith.value([16]u8)))),
             3 => try nodes.append(arena, try fileNode(arena, path_fragments[smith.index(path_fragments.len)])),
-            4 => try nodes.append(arena, &.{ 0x7f, 0x01, 4, 0 }),
-            5 => {
+            4 => try nodes.append(arena, try fileNodeFromUnits(arena, &.{ 'a', 0xD800 })),
+            5 => try nodes.append(arena, &.{ 0x7f, 0x01, 4, 0 }),
+            6 => {
                 const node = try arena.alloc(u8, smith.valueRangeAtMost(u8, 0, 48));
                 for (node) |*byte| byte.* = smith.value(u8);
                 if (node.len >= 4) std.mem.writeInt(u16, node[2..4], smith.value(u16), .little);
@@ -748,7 +813,7 @@ fn fuzzVariable(_: void, smith: *testing.Smith) anyerror!void {
     }
 
     const whole = try testVariable(arena, smith.value(u32), description.items, nodes.items);
-    const bytes = whole[0..smith.valueRangeAtMost(u16, 0, @intCast(whole.len))];
+    const bytes = whole[0..if (smith.value(bool)) whole.len else smith.index(whole.len + 1)];
     const entry = (try decodeVariable(arena, smith.value(u16), bytes)) orelse return;
     if (entry.file == null) return;
 
@@ -766,14 +831,23 @@ fn fuzzVariable(_: void, smith: *testing.Smith) anyerror!void {
         const first = lines.next().?;
         try testing.expect(first[0] == '/' and first.len >= 2);
         try testing.expect(first[1] != '/' and first[1] != '+');
+        try testing.expect(std.mem.indexOf(u8, first, "${") == null);
         var last: []const u8 = "";
         while (lines.next()) |line| {
             try testing.expect(std.mem.startsWith(u8, line, "    "));
             last = line;
         }
-        if (protocol == .efi_boot_entry) {
-            try testing.expectEqualStrings("    entry: ", last[0.."    entry: ".len]);
-            try testing.expectEqualStrings(entry.description, last["    entry: ".len..]);
+        switch (protocol) {
+            .efi_boot_entry => {
+                try testing.expectEqualStrings("    entry: ", last[0.."    entry: ".len]);
+                try testing.expectEqualStrings(entry.description, last["    entry: ".len..]);
+            },
+            .efi => {
+                try testing.expectEqualStrings("    path: ", last[0.."    path: ".len]);
+                const value = last["    path: ".len..];
+                try testing.expect(std.mem.indexOf(u8, value, "${") == null and std.mem.indexOfScalar(u8, value, '#') == null);
+                try testing.expect(!hasControlCharacter(value));
+            },
         }
     }
 }

@@ -13,6 +13,15 @@ pub const Mode = enum { interactive, hook, plugin };
 /// What a rollback finds on the btrfs top level, given instead of mounting it.
 pub const TopLevelOverride = struct { top: rollback.Top, dir: Dir };
 
+pub const Confirm = union(enum) {
+    /// --yes: go on without asking.
+    yes,
+    /// Ask, and read the answer from this terminal.
+    ask: *Io.Reader,
+    /// stdin is not a terminal and --yes was not given.
+    no_terminal,
+};
+
 pub const Context = struct {
     io: Io,
     arena: Allocator,
@@ -30,6 +39,8 @@ pub const Context = struct {
     space_override: ?esp_files.Space = null,
     top_level_override: ?TopLevelOverride = null,
     privileged: bool = true,
+    // Yes by default, because main always sets it and tests build contexts without a terminal to ask on.
+    confirm: Confirm = .yes,
     syslog_socket: []const u8 = syslog.socket_path,
 };
 

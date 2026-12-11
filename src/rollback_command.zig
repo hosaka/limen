@@ -116,9 +116,50 @@ const RollbackJob = struct {
             report.printPlanned(ctx, target, conf, planned.sync_input, planned.plan, checked.preface);
             return .ok;
         }
+        const question: Question = .{
+            .text = std.fmt.allocPrint(ctx.arena, "roll back to snapshot {d}?", .{self.num}) catch return report.failOutOfMemory(ctx, outcome),
+            .action = "roll back",
+        };
+        if (ask(ctx, target, conf, planned.sync_input, planned.plan, checked.preface, question, outcome)) |exit| return exit;
         return carryOut(ctx, target, conf, top_level, checked, outcome);
     }
 };
+
+const Question = struct { text: []const u8, action: []const u8 };
+
+/// Asks before a run changes anything. Null means go on, otherwise the exit to end the run with.
+fn ask(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    input: plan_mod.SyncInput,
+    plan: plan_mod.Plan,
+    preface: report.Preface,
+    question: Question,
+    outcome: *Outcome,
+) ?Exit {
+    const terminal = switch (ctx.confirm) {
+        .yes => return null,
+        .no_terminal => {
+            _ = outcome.fail(ctx, "stdin is not a terminal, add --yes to {s} without asking, nothing was changed", .{question.action});
+            return .usage;
+        },
+        .ask => |reader| reader,
+    };
+    report.printPlannedActions(ctx, target, conf, input, plan, preface);
+    ctx.err.print("limen: {s} [y/N] ", .{question.text}) catch {};
+    // stdout and stderr are buffered, and the question must be on the screen while limen waits for the answer.
+    ctx.out.flush() catch {};
+    ctx.err.flush() catch {};
+    if (terminal.takeDelimiterInclusive('\n')) |answer| {
+        if (rollback_mod.isYes(answer)) return null;
+    } else |err| switch (err) {
+        // The terminal echoes the newline of an answer, but not the end of input.
+        error.EndOfStream => ctx.err.writeByte('\n') catch {},
+        error.StreamTooLong, error.ReadFailed => {},
+    }
+    return outcome.fail(ctx, "not confirmed, nothing was changed", .{});
+}
 
 /// `top_level` is a `TopLevel`, or a test's stand-in whose steps fail as it scripts them.
 fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_level: anytype, checked: Checked, outcome: *Outcome) Exit {
@@ -408,6 +449,10 @@ const FinishJob = struct {
         if (ctx.dry_run) {
             report.printPlanned(ctx, target, conf, planned.input, planned.plan, checked.prefaces.preface);
             return .ok;
+        }
+        if (delete_old or planned.deleted_kernels.len > 0) {
+            const question: Question = .{ .text = "finish the rollback?", .action = "finish" };
+            if (ask(ctx, target, conf, planned.input, planned.plan, checked.prefaces.preface, question, outcome)) |exit| return exit;
         }
         return carryOutFinish(ctx, target, conf, top_level, checked, outcome);
     }
@@ -1590,4 +1635,101 @@ test "leftoverOld: only as root, on the running system, outside the replaced-roo
 
     ctx.top_level_override = .{ .top = only_root, .dir = tmp.dir };
     try testing.expectEqualDeep(Leftover.none, try leftoverOld(&ctx, target, normal));
+}
+
+/// Asks the question of a rollback to snapshot 12 whose plan renders one kernel.
+fn askRollbackTo12(ctx: *const Context, outcome: *Outcome) ?Exit {
+    const conf: state.Conf = .{ .dir = undefined, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const target: state.Target = .{ .root = undefined, .root_display = "", .esp = undefined, .esp_display = "/boot", .conf = conf };
+    const kernels = [_]layout.Kernel{.{
+        .version = "6.18.60_1",
+        .vmlinuz = .{ .name = "vmlinuz-6.18.60_1", .size = 6 },
+        .initramfs = .{ .name = "initramfs-6.18.60_1.img", .size = 9 },
+    }};
+    const input: plan_mod.SyncInput = .{ .conf_text = "old\n", .macro_name = "CMDLINE", .title = "Linux", .discovery = .{ .kernels = &kernels, .skipped = &.{} }, .efi = &.{} };
+    const plan: plan_mod.Plan = .{ .efi_updates = &.{}, .current_conf = "old\n", .new_conf = "new\n", .kernels = &kernels, .skipped = &.{} };
+    return ask(ctx, target, conf, input, plan, .{}, .{ .text = "roll back to snapshot 12?", .action = "roll back" }, outcome);
+}
+
+/// A buffered writer, as stderr is, that passes on to `sink` only what it drains.
+const DrainingWriter = struct {
+    sink: *Io.Writer,
+    writer: Io.Writer,
+
+    fn init(sink: *Io.Writer, buffer: []u8) DrainingWriter {
+        return .{ .sink = sink, .writer = .{ .buffer = buffer, .vtable = &.{ .drain = drain } } };
+    }
+
+    fn drain(w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
+        const self: *DrainingWriter = @alignCast(@fieldParentPtr("writer", w));
+        return w.consume(try self.sink.writeSplatHeader(w.buffered(), data, splat));
+    }
+};
+
+/// A terminal that answers y once `shown` ends with the question, and fails the read before that.
+const AnsweringTerminal = struct {
+    shown: *Io.Writer.Allocating,
+    reader: Io.Reader,
+
+    fn init(shown: *Io.Writer.Allocating, buffer: []u8) AnsweringTerminal {
+        return .{ .shown = shown, .reader = .{ .vtable = &.{ .stream = stream }, .buffer = buffer, .seek = 0, .end = 0 } };
+    }
+
+    fn stream(r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
+        const self: *AnsweringTerminal = @alignCast(@fieldParentPtr("reader", r));
+        if (!std.mem.endsWith(u8, self.shown.written(), "limen: roll back to snapshot 12? [y/N] ")) return error.ReadFailed;
+        const answer = limit.sliceConst("y\n");
+        try w.writeAll(answer);
+        return answer.len;
+    }
+};
+
+test "ask shows the question before it waits" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var shown: Io.Writer.Allocating = .init(arena);
+    var err_buffer: [1024]u8 = undefined;
+    var err: DrainingWriter = .init(&shown.writer, &err_buffer);
+    var out: Io.Writer.Allocating = .init(arena);
+    var answer_buffer: [16]u8 = undefined;
+    var terminal: AnsweringTerminal = .init(&shown, &answer_buffer);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = undefined,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+        .confirm = .{ .ask = &terminal.reader },
+    };
+    var outcome: Outcome = .{};
+    try testing.expectEqual(@as(?Exit, null), askRollbackTo12(&ctx, &outcome));
+}
+
+test "ask refuses without a terminal with exit 2" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = undefined,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+        .confirm = .no_terminal,
+    };
+    var outcome: Outcome = .{};
+    try testing.expectEqual(@as(?Exit, .usage), askRollbackTo12(&ctx, &outcome));
+    try testing.expectEqualStrings("limen: stdin is not a terminal, add --yes to roll back without asking, nothing was changed\n", err.written());
+    try testing.expectEqualStrings("", out.written());
 }

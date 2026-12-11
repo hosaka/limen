@@ -246,6 +246,12 @@ fn isListed(list: []const []const u8, name: []const u8) bool {
     return false;
 }
 
+/// Whether an answer to a [y/N] question is yes: "y" or "yes" in any case, around ASCII whitespace.
+pub fn isYes(answer: []const u8) bool {
+    const word = std.mem.trim(u8, answer, &std.ascii.whitespace);
+    return std.ascii.eqlIgnoreCase(word, "y") or std.ascii.eqlIgnoreCase(word, "yes");
+}
+
 fn arenaFor(state: *std.heap.ArenaAllocator) Allocator {
     state.* = .init(testing.allocator);
     return state.allocator();
@@ -459,6 +465,11 @@ test "the deleted files count as freed and leave the largest" {
     try testing.expectEqual(40, space.largest.initramfs);
 }
 
+test "isYes: y or yes in any case, around ASCII whitespace" {
+    for ([_][]const u8{ "y", "Y", "yes", "YES", " y ", "y\r", "Yes\n" }) |answer| try testing.expect(isYes(answer));
+    for ([_][]const u8{ "", "n", "no", "ye", "yes please", "yy", "\x00y" }) |answer| try testing.expect(!isYes(answer));
+}
+
 const path_fragments = [_][]const u8{ "", "/", "@", "@.old", "@snapshots", "x", ".", ".." };
 
 fn drawPath(arena: Allocator, smith: *testing.Smith) Allocator.Error![]const u8 {
@@ -541,7 +552,7 @@ fn drawEspFiles(arena: Allocator, smith: *testing.Smith) Allocator.Error![]const
     return files;
 }
 
-test "fuzz: rollback paths stay on the top level, a passed check means what it checks, and finish frees what it deletes" {
+test "fuzz: rollback paths stay on the top level, a passed check means what it checks, finish frees what it deletes, and only a short answer is yes" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     try testing.fuzz({}, fuzzRollback, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
@@ -571,6 +582,10 @@ fn fuzzRollback(_: void, smith: *testing.Smith) anyerror!void {
     const snapshot = try drawPath(arena, smith);
     const kernels = try drawKernels(arena, smith);
     const esp_files = try drawEspFiles(arena, smith);
+    var answer_buf: [32]u8 = undefined;
+    const answer = fuzz_support.lines(smith, &answer_buf, &.{ "y", "Y", "yes", "YES", "n", "no", "ye", "yy" });
+
+    if (isYes(answer)) try testing.expect(std.mem.trim(u8, answer, &std.ascii.whitespace).len <= 3);
 
     if (replacedRoot(mounts, command_line)) |replaced| {
         try testing.expectEqualStrings(runningRoot(mounts).?, replaced);

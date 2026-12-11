@@ -19,7 +19,7 @@ subvolume /@.old 256
 --- cmdline
 root=UUID=abc rootflags=subvol=/@ rw quiet
 --- command
-rollback --finish
+rollback --finish --yes
 --- limine.conf
 timeout: 3
 ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet

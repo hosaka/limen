@@ -1167,6 +1167,16 @@ boot finishes the rollback. A power cut before step 3 leaves at most an unused c
 `rollback --finish` deletes, and staged files in the store, which the next run deletes
 ([invariant 10](#121-safety-invariants)).
 
+**Asking first.** After the checks and before the run, `rollback` prints the lines of its dry run, the warnings
+included, without the new limine.conf, and asks `limen: roll back to snapshot 4? [y/N] ` on stderr. `--finish` asks
+the same way, `finish the rollback?`, when it deletes something. `y` or `yes`, in any case, goes on with the run.
+Anything else, or the end of input, fails with `not confirmed, nothing was changed`. When stdin is not a terminal,
+limen does not read it and refuses with exit 2,
+`stdin is not a terminal, add --yes to roll back without asking, nothing was changed` (`to finish` for `--finish`),
+unless `-y` or `--yes` is given, which goes on without asking. `--yes` applies to every form of `rollback` and to no
+other command. The question waits under the lock, so a kernel hook that runs meanwhile waits for the answer, up to
+the lock timeout. `--undo` and `--dry-run` never ask.
+
 **The btrfs side** goes through the kernel's btrfs interface, and no program runs
 ([invariant 7](#121-safety-invariants)). limen mounts the top level (`subvolid=5`) of the file system as a detached
 mount (`fsopen`, `fsconfig`, `fsmount`), which no other process sees and which goes away when limen closes it or
@@ -1191,7 +1201,7 @@ exit 0, as in snapshot mode. `list` shows `booted   normal (kernel V), the root 
 `verify`, `restore-kernels` and `rollback --undo` work. The state needs no marker file and ends with the reboot. It also covers a
 rollback done by hand from a normal boot.
 
-**Output:**
+**Output**, once the question is answered with `y`:
 
 ```
 $ doas limen rollback 4
@@ -1231,8 +1241,9 @@ It plans:
 
 limine.conf is written first, and its kernels block names none of those files. Then the kernel files and whatever
 `sync` deletes go, and `<P>.old` goes last. Output is `deleted /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)`,
-then `deleted the old root /@.old`, then the lines of `sync`. With nothing to delete, it says
-`nothing to finish` before the lines of `sync`, and exits 0. If deleting `<P>.old` fails, limen prints what it
+then `deleted the old root /@.old`, then the lines of `sync`. Before it deletes anything, it asks
+`finish the rollback? [y/N]`, as described under **Asking first.** With nothing to delete, it neither asks nor needs
+`--yes`, says `nothing to finish` before the lines of `sync`, and exits 0. If deleting `<P>.old` fails, limen prints what it
 deleted and the lines of `sync`, then fails with
 `could not delete the old root /@.old: <reason>, run 'limen rollback --finish' again to delete it`. `--dry-run`
 behaves as for `rollback`. `list` run as root shows a rollback line while `<P>.old` exists
@@ -1460,6 +1471,7 @@ Commands:
                        <root>.old and restore N's kernels (without N: the booted snapshot).
                        --finish, after the reboot, deletes the old root and the kernel files
                        the rolled-back root has no modules for. --undo puts the old root back.
+                       --yes answers its question without asking.
   scan                 Print a Limine entry for each firmware boot entry of another system, to
                        paste into limine.conf. --protocol efi|efi_boot_entry writes every entry
                        in that form (default: efi_boot_entry for Windows, efi for the rest).
@@ -1490,7 +1502,8 @@ Exit codes: 0 success or nothing to do (`capture` of snapshots that all have an 
 message says what was and wasn't changed); 2 usage or configuration error. `kernel-hook` and `snapper-plugin`
 map "does not apply" cases to 0 as described in section 9. `verify` also exits 1 when it finds a problem, and
 `verify --repair` when a problem is left that it cannot fix ([section 8.10](#810-verifying-the-store)). `rollback`
-without a number exits 2 when no snapshot with a known number is booted ([section 8.11](#811-rolling-back)). `scan`
+without a number exits 2 when no snapshot with a known number is booted, and `rollback` and a `--finish` that deletes
+something exit 2 when stdin is not a terminal and `--yes` is not given ([section 8.11](#811-rolling-back)). `scan`
 exits 0 also when it has nothing to print, and 1 when it cannot read the EFI variables
 ([section 6.5](#65-entries-for-other-systems)).
 

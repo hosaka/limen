@@ -51,7 +51,7 @@ assert_eq "$before" "$after" "limine.conf, /boot and the subvolumes after limen 
 # A directory in place of limine.conf.old fails the run after the exchange, when it writes limine.conf.
 conf_before=$(vm_ok "sha256sum $conf")
 vm_ok "mv $conf.old $conf.old.aside && mkdir $conf.old"
-vm_run "limen rollback $N"
+vm_run "limen rollback --yes $N"
 assert_eq 1 "$VM_STATUS" "the status of limen rollback $N with limine.conf.old a directory"
 assert_eq "limen: could not write $conf.old: is a directory, restored /boot/vmlinuz-$V and /boot/initramfs-$V.img already, $conf is unchanged and /@ is the old root again" \
   "${VM_STDERR##*$'\n'}" "the last error of limen rollback $N with limine.conf.old a directory"
@@ -70,7 +70,16 @@ vm_run "limen sync"
 assert_eq 0 "$VM_STATUS" "the status of limen sync after the failed rollback: $VM_STDERR"
 [[ ${VM_STDOUT##*$'\n'} == *unchanged ]] || fail "limen sync after the failed rollback changed something:"$'\n'"$VM_STDOUT"
 
-rolled_back=$(vm_ok "limen rollback $N")
+# ssh gives limen no terminal on stdin, so it cannot ask.
+before=$(esp_and_subvolumes)
+vm_run "limen rollback $N"
+assert_eq 2 "$VM_STATUS" "the status of limen rollback $N without a terminal"
+assert_eq "limen: stdin is not a terminal, add --yes to roll back without asking, nothing was changed" \
+  "${VM_STDERR##*$'\n'}" "the last error of limen rollback $N without a terminal"
+after=$(esp_and_subvolumes)
+assert_eq "$before" "$after" "limine.conf, /boot and the subvolumes after limen rollback $N without a terminal"
+
+rolled_back=$(vm_ok "limen rollback --yes $N")
 assert_eq "limen: snapshot $N is the root now, the old root is /@.old
 limen: restored /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N
 limen: kernel $V is the default, no older kernels
@@ -145,7 +154,7 @@ for path in "/boot/vmlinuz-$O" "/boot/initramfs-$O.img"; do
 done
 vm_ok "btrfs subvolume set-default 5 /mnt && umount /mnt"
 
-finished=$(vm_ok "limen rollback --finish")
+finished=$(vm_ok "limen rollback --finish --yes")
 assert_eq "limen: deleted /boot/vmlinuz-$O and /boot/initramfs-$O.img (no modules for $O)
 limen: deleted the old root /@.old" "$(sed -n 1,2p <<<"$finished")" "the first lines of limen rollback --finish"
 for path in "/boot/vmlinuz-$O" "/boot/initramfs-$O.img"; do

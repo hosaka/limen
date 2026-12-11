@@ -102,6 +102,14 @@ pub fn main(init: std.process.Init) !void {
                 report.printNeedsRoot(stderr, command_name);
                 break :blk 1;
             }
+            var stdin_buffer: [256]u8 = undefined;
+            var stdin_reader: std.Io.File.Reader = .initStreaming(.stdin(), io, &stdin_buffer);
+            const confirm: context.Confirm = if (options.yes)
+                .yes
+            else if (command == .rollback and (std.Io.File.stdin().isTty(io) catch false))
+                .{ .ask = &stdin_reader.interface }
+            else
+                .no_terminal;
             const ctx: context.Context = .{
                 .io = io,
                 .arena = arena,
@@ -115,6 +123,7 @@ pub fn main(init: std.process.Init) !void {
                 .running_cmdline = if (root_display.len == 0) readRunningCmdline(io, arena) else null,
                 .live = if (root_display.len == 0) readLive(io, arena) else null,
                 .privileged = privileged,
+                .confirm = confirm,
             };
             break :blk @backingInt(switch (command) {
                 .list => list_command.list(&ctx),

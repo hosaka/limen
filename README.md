@@ -80,6 +80,7 @@ limen [options] <command>
 | `--repair`            | Restore damaged store files from matching ESP files and drop the entries it cannot repair, only for `verify`. |
 | `--finish`            | After a rollback and the reboot, delete the old root and the kernel files without modules, only for `rollback`. |
 | `--undo`              | Put the old root back after a rollback, only for `rollback`. |
+| `-y`, `--yes`         | Go on without the question of `rollback` and `--finish`, only for `rollback`. |
 | `--protocol efi\|efi_boot_entry` | The form of every entry `scan` prints, only for `scan`.         |
 | `-v`, `--verbose`     | Explain decisions.                                                      |
 | `-h`, `--help`        | Show the help.                                                          |
@@ -300,6 +301,8 @@ In the boot of snapshot 12's entry, leave the number out and limen rolls back to
 sudo limen rollback --dry-run
 sudo limen rollback
 ```
+
+Before it changes anything, limen shows the plan and asks, and scripts, which have no terminal to answer on, pass `--yes`.
 
 Then reboot into the entry limen names. Once you have checked the rolled-back system, run
 

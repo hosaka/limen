@@ -31,13 +31,15 @@ const expected_file_prefix = "expected ";
 // A case file is a list of sections, each started by a "--- name" line: tree (files, one per line, "path <<< content"
 // or a trailing "/" for a directory), "file <path>" (a file whose content is the whole section), config,
 // limine.conf (input), mountinfo and cmdline (the running system; without both the root is not the running
-// system), space ("<free> <total>" of the ESP in bytes), command (the command line after "limen", default sync),
-// expected (final limine.conf), error (stderr of a failing run, which changes nothing unless expected is given too),
-// "expected <path>" (a file's content after the first run), stdout and stderr of the first run, log (the first run's
-// log line without its timestamp; empty when the run logs nothing), remaining (every file under boot/limen after
-// the first run, sorted), absent (paths, one per line, that no longer exist after the first run) and "top level" (the
-// btrfs top level a rollback finds in top/, one fact per line: "subvolume <path> <id>", "directory <path>" or
-// "default <id>", of which each run sees those whose path exists under top/).
+// system), space ("<free> <total>" of the ESP in bytes), command (the command line after "limen", default sync), stdin
+// (makes stdin a terminal that holds the section's text, without it stdin is not a terminal), expected (final
+// limine.conf), error (stderr of a failing run, which changes nothing unless expected is given too), exit (the first
+// run's exit code, by default 1 with error and 0 without), "expected <path>" (a file's content after the first run),
+// stdout and stderr of the first run, log (the first run's log line without its timestamp; empty when the run logs
+// nothing), remaining (every file under boot/limen after the first run, sorted), absent (paths, one per line, that no
+// longer exist after the first run) and "top level" (the btrfs top level a rollback finds in top/, one fact per line:
+// "subvolume <path> <id>", "directory <path>" or "default <id>", of which each run sees those whose path exists under
+// top/).
 const File = struct { path: []const u8, content: []const u8 };
 
 const Case = struct {
@@ -50,8 +52,10 @@ const Case = struct {
     cmdline: ?[]const u8 = null,
     space: ?[]const u8 = null,
     command: []const u8 = "sync",
+    stdin: ?[]const u8 = null,
     expected: ?[]const u8 = null,
     @"error": ?[]const u8 = null,
+    exit: ?[]const u8 = null,
     stdout: ?[]const u8 = null,
     stderr: ?[]const u8 = null,
     log: ?[]const u8 = null,
@@ -104,10 +108,14 @@ fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const 
         result.space = content;
     } else if (std.mem.eql(u8, name, "command")) {
         result.command = content;
+    } else if (std.mem.eql(u8, name, "stdin")) {
+        result.stdin = content;
     } else if (std.mem.eql(u8, name, "expected")) {
         result.expected = content;
     } else if (std.mem.eql(u8, name, "error")) {
         result.@"error" = content;
+    } else if (std.mem.eql(u8, name, "exit")) {
+        result.exit = content;
     } else if (std.mem.eql(u8, name, "stdout")) {
         result.stdout = content;
     } else if (std.mem.eql(u8, name, "stderr")) {
@@ -133,6 +141,11 @@ fn parseCommand(arena: Allocator, text: []const u8) !cli.Invocation {
         .run => |invocation| invocation,
         else => error.InvalidCaseCommand,
     };
+}
+
+fn parseExit(text: []const u8) !context.Exit {
+    const code = try std.fmt.parseInt(u8, std.mem.trim(u8, text, " \t\n"), 10);
+    return std.enums.fromInt(context.Exit, code) orelse error.InvalidCaseExit;
 }
 
 fn parseSpace(text: []const u8) !esp_files.Space {
@@ -260,6 +273,7 @@ const Setup = struct {
     live: ?snapshots.Live,
     space: ?esp_files.Space,
     top_level: ?rollback.Top,
+    stdin: ?[]const u8,
 };
 
 const Run = struct { exit: context.Exit, out: []const u8, err: []const u8 };
@@ -275,6 +289,14 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .top = if (setup.top_level) |declared| try presentTopLevel(arena, top_dir, declared) else .{},
         .dir = top_dir,
     };
+    // Each run reads its answer from the start, as each real run gets its own.
+    var terminal: Io.Reader = .fixed(setup.stdin orelse "");
+    const confirm: context.Confirm = if (setup.invocation.options.yes)
+        .yes
+    else if (setup.stdin != null)
+        .{ .ask = &terminal }
+    else
+        .no_terminal;
     const ctx: context.Context = .{
         .io = testing.io,
         .arena = arena,
@@ -288,6 +310,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .live = setup.live,
         .space_override = setup.space,
         .top_level_override = top_level_override,
+        .confirm = confirm,
         .osrelease = "6.18.67_1",
         .syslog_socket = unreachable_syslog_socket,
     };
@@ -349,7 +372,9 @@ fn runCase(arena: Allocator, case: Case) !void {
         .live = if (case.mountinfo) |mountinfo| .{ .mountinfo = mountinfo, .cmdline = case.cmdline.? } else null,
         .space = if (case.space) |text| try parseSpace(text) else null,
         .top_level = if (case.top_level) |text| try parseTopLevel(arena, text) else null,
+        .stdin = case.stdin,
     };
+    const expected_exit: ?context.Exit = if (case.exit) |text| try parseExit(text) else null;
     const dry_run = setup.invocation.options.dry_run;
 
     const initial_tree = try snapshotTree(arena, root);
@@ -358,7 +383,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     const final_conf = try readAll(arena, root, test_support.conf_path);
 
     if (case.@"error") |expected_error| {
-        try testing.expectEqual(context.Exit.failure, first.exit);
+        try testing.expectEqual(expected_exit orelse .failure, first.exit);
         try testing.expectEqualStrings(expected_error, first.err);
         if (case.stdout) |stdout| try testing.expectEqualStrings(stdout, first.out);
         if (case.log) |expected_log| try expectLogLine(arena, root, expected_log);
@@ -372,7 +397,7 @@ fn runCase(arena: Allocator, case: Case) !void {
 
     const command = setup.invocation.command;
     if (command == .list or (command == .verify and !setup.invocation.options.repair)) {
-        try testing.expectEqual(context.Exit.ok, first.exit);
+        try testing.expectEqual(expected_exit orelse .ok, first.exit);
         try testing.expectEqualStrings(case.stdout orelse return error.MissingStdout, first.out);
         try testing.expectEqualStrings(case.stderr orelse "", first.err);
         try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
@@ -382,7 +407,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     const expected = case.expected orelse return error.MissingExpected;
     const failed = case.@"error" != null;
     if (!failed) {
-        try testing.expectEqual(context.Exit.ok, first.exit);
+        try testing.expectEqual(expected_exit orelse .ok, first.exit);
         try testing.expectEqualStrings(case.stderr orelse "", first.err);
     }
     try testing.expectEqualStrings(expected, final_conf);

@@ -321,6 +321,23 @@ pub fn printPlanned(
     plan: plan_mod.Plan,
     preface: Preface,
 ) void {
+    printPlannedActions(ctx, target, conf, input, plan, preface);
+    if (plan.new_conf) |new_conf| {
+        ctx.out.print("limen: {s} would change to:\n{s}", .{ conf.display, new_conf }) catch {};
+    } else {
+        ctx.out.print("limen: {s} unchanged\n", .{conf.display}) catch {};
+    }
+}
+
+/// The lines of a dry run without the new limine.conf.
+pub fn printPlannedActions(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    input: plan_mod.SyncInput,
+    plan: plan_mod.Plan,
+    preface: Preface,
+) void {
     ctx.out.writeAll(preface.planned) catch {};
     printInputWarnings(ctx, target, input);
     const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
@@ -329,11 +346,6 @@ pub fn printPlanned(
     }
     printDefaultKernel(ctx, plan);
     printPlannedRemovals(ctx.arena, ctx.out, target, plan) catch {};
-    if (plan.new_conf) |new_conf| {
-        ctx.out.print("limen: {s} would change to:\n{s}", .{ conf.display, new_conf }) catch {};
-    } else {
-        ctx.out.print("limen: {s} unchanged\n", .{conf.display}) catch {};
-    }
 }
 
 pub fn failExecution(

@@ -139,10 +139,11 @@ The scenarios are in `test/vm/void/scenarios/`:
   `limen restore-kernels` puts its kernel back. The VM then boots that kernel on the new `@` with the snapshot's
   files, `limen sync` changes nothing, and after the initramfs is regenerated it boots again.
 - `rollback-from-normal-boot`: `limen rollback N` refuses the nested layout before the same kernel change, and after
-  it shows its plan with `--dry-run`, puts `@` back when writing `limine.conf` fails, then replaces `@`. Until the
-  reboot `sync`, the kernel hook and `--finish` refuse. After it the VM runs the snapshot's kernel and files, a
-  second rollback refuses while `@.old` exists, `--finish` refuses while `@.old` holds a subvolume or is the
-  default subvolume, then deletes it and the kernel files without modules.
+  it shows its plan with `--dry-run`, puts `@` back when writing `limine.conf` fails, refuses without a terminal to
+  ask on and without `--yes`, then replaces `@`. Until the reboot `sync`, the kernel hook and `--finish` refuse.
+  After it the VM runs the snapshot's kernel and files, a second rollback refuses while `@.old` exists, `--finish`
+  refuses while `@.old` holds a subvolume or is the default subvolume, then deletes it and the kernel files without
+  modules.
 - `rollback-from-snapshot-boot`: after the same kernel change, `limen rollback --undo` takes a rollback back before
   the reboot. In a boot of the snapshot's entry, `limen rollback` without a number replaces `@` and the VM boots the
   snapshot's kernel and files. In a second boot of that entry, `--undo` puts the old root back, which boots its own

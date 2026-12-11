@@ -9,7 +9,7 @@ conf=/boot/EFI/limine/limine.conf
 # assert_finished <what> <deleted version>: limen rollback --finish deletes the version's kernel files and /@.old.
 assert_finished() {
   local finished path
-  finished=$(vm_ok "limen rollback --finish") || return
+  finished=$(vm_ok "limen rollback --finish --yes") || return
   assert_eq "limen: deleted /boot/vmlinuz-$2 and /boot/initramfs-$2.img (no modules for $2)
 limen: deleted the old root /@.old" "$(sed -n 1,2p <<<"$finished")" "the first lines of limen rollback --finish $1" || return
   for path in "/boot/vmlinuz-$2" "/boot/initramfs-$2.img"; do
@@ -47,7 +47,7 @@ device=$(vm_ok "findmnt -n -v -o SOURCE /.snapshots")
 
 void_replace_kernel "$V" "$O"
 
-vm_ok "limen rollback $N"
+vm_ok "limen rollback --yes $N"
 undone=$(vm_ok "limen rollback --undo")
 assert_eq "limen: /@ is the root that was /@.old, and /@.old is the root it replaced
 limen: kernel $O is the default, no older kernels
@@ -60,7 +60,7 @@ assert_sync_unchanged "after limen rollback --undo before the reboot"
 assert_finished "after limen rollback --undo before the reboot" "$V"
 
 boot_snapshot_entry
-rolled_back=$(vm_ok "limen rollback")
+rolled_back=$(vm_ok "limen rollback --yes")
 assert_eq "limen: snapshot $N is the root now, the old root is /@.old
 limen: restored /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N
 limen: kernel $V is the default, no older kernels

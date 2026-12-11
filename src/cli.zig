@@ -15,6 +15,7 @@ pub const Options = struct {
     repair: bool = false,
     finish: bool = false,
     undo: bool = false,
+    yes: bool = false,
     protocol: ?scan.Protocol = null,
     numbers: []const u32 = &.{},
     plugin_args: []const []const u8 = &.{},
@@ -60,7 +61,8 @@ pub const help_text =
     \\                       kernels (without N: the booted snapshot). --finish,
     \\                       after the reboot, deletes the old root and the kernel
     \\                       files the rolled-back root has no modules for. --undo
-    \\                       puts the old root back.
+    \\                       puts the old root back. --yes answers its question
+    \\                       without asking.
     \\  scan                 Print a Limine entry for each firmware boot entry of
     \\                       another system, to paste into limine.conf.
     \\                       --protocol efi|efi_boot_entry writes every entry in
@@ -139,6 +141,10 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
             options.undo = true;
             continue;
         }
+        if (std.mem.eql(u8, arg, "-y") or std.mem.eql(u8, arg, "--yes")) {
+            options.yes = true;
+            continue;
+        }
 
         for (value_options) |spec| {
             var value: []const u8 = undefined;
@@ -215,6 +221,7 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
     if (options.repair and chosen != .verify) return .{ .usage_error = "'--repair' only applies to verify" };
     if (options.finish and chosen != .rollback) return .{ .usage_error = "'--finish' only applies to rollback" };
     if (options.undo and chosen != .rollback) return .{ .usage_error = "'--undo' only applies to rollback" };
+    if (options.yes and chosen != .rollback) return .{ .usage_error = "'--yes' only applies to rollback" };
     if (options.finish and options.undo) return .{ .usage_error = "'--finish' and '--undo' cannot be combined" };
     if (chosen == .restore_kernels) {
         if (numbers.items.len == 0) return .{ .usage_error = "'restore-kernels' needs a snapshot number" };
@@ -404,6 +411,19 @@ test "rollback takes at most one number and --finish or --undo" {
     for (cases) |c| try testing.expectEqualStrings(c.message, (try parse(arena, c.args)).usage_error);
 }
 
+test "rollback takes -y and --yes in every form" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const named = try parse(arena, &.{ "rollback", "--yes", "12" });
+    try testing.expect(named.run.options.yes);
+    try testing.expectEqualSlices(u32, &.{12}, named.run.options.numbers);
+    try testing.expect((try parse(arena, &.{ "rollback", "-y" })).run.options.yes);
+    try testing.expect((try parse(arena, &.{ "rollback", "--undo", "--yes" })).run.options.yes);
+    try testing.expect(!(try parse(arena, &.{"rollback"})).run.options.yes);
+    try testing.expectEqualStrings("'--yes' only applies to rollback", (try parse(arena, &.{ "sync", "--yes" })).usage_error);
+}
+
 test "snapper-plugin passes everything after it through" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -436,7 +456,7 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
         "eliminate",      "restore-kernels", "kernel-hook",  "snapper-plugin",   "verify",
         "4",              "007",             "4294967296",   "-x",               "",
         "--repair",       "rollback",        "--finish",     "--undo",           "scan",
-        "--protocol",     "--protocol=efi",  "--protocol=x",
+        "--protocol",     "--protocol=efi",  "--protocol=x", "-y",               "--yes",
     };
     var random_bufs: [8][32]u8 = undefined;
     var args: [8][]const u8 = undefined;
@@ -458,7 +478,7 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
                 try testing.expectEqual(command == .capture or command == .eliminate or command == .restore_kernels, options.numbers.len > 0);
             }
             if (command == .restore_kernels) try testing.expectEqual(1, options.numbers.len);
-            if (options.finish or options.undo) try testing.expectEqual(Command.rollback, command);
+            if (options.finish or options.undo or options.yes) try testing.expectEqual(Command.rollback, command);
             try testing.expect(!(options.finish and options.undo));
             if (command == .rollback) {
                 try testing.expect(options.numbers.len <= 1);

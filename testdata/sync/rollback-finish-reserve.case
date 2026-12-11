@@ -29,7 +29,7 @@ root=UUID=abc rootflags=subvol=/@ rw quiet
 --- space
 80 4294967296
 --- command
-rollback --finish
+rollback --finish --yes
 --- limine.conf
 timeout: 3
 ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet

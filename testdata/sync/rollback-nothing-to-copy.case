@@ -27,7 +27,7 @@ subvolume /@snapshots/12/snapshot 260
 --- cmdline
 root=UUID=abc rootflags=subvol=/@snapshots/12/snapshot rw quiet rd.overlay=1
 --- command
-rollback
+rollback --yes
 --- limine.conf
 timeout: 3
 ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet

@@ -73,9 +73,8 @@ pub fn decodeVariable(arena: Allocator, number: u16, bytes: []const u8) Allocato
         switch (subtype) {
             hard_drive_subtype => {
                 if (length != hard_drive_node_bytes) return null;
-                if (node[hard_drive_signature_type_offset] == guid_signature_type) {
-                    entry.partition = node[hard_drive_signature_offset..][0..16].*;
-                }
+                const is_gpt = node[hard_drive_signature_type_offset] == guid_signature_type;
+                entry.partition = if (is_gpt) node[hard_drive_signature_offset..][0..16].* else null;
             },
             file_path_subtype => {
                 const payload = node[node_header_bytes..];
@@ -438,6 +437,19 @@ test "an MBR partition has no partition GUID" {
     const entry = (try decodeTest(arena, &.{'x'}, &.{ &hd, try fileNode(arena, "\\EFI\\BOOT\\BOOTX64.EFI") })).?;
     try testing.expectEqual(@as(?[16]u8, null), entry.partition);
     try testing.expectEqualStrings("/EFI/BOOT/BOOTX64.EFI", entry.file.?);
+}
+
+test "the last Hard Drive node gives the partition" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const gpt = hdNode(2, guid_a);
+    const mbr = hdNode(1, guid_a);
+    const file = try fileNode(arena, "\\EFI\\x.efi");
+    const mbr_last = (try decodeTest(arena, &.{'x'}, &.{ &gpt, &mbr, file })).?;
+    try testing.expectEqual(@as(?[16]u8, null), mbr_last.partition);
+    const gpt_last = (try decodeTest(arena, &.{'x'}, &.{ &mbr, &gpt, file })).?;
+    try testing.expectEqual(@as(?[16]u8, guid_a), gpt_last.partition);
 }
 
 test "a description that is not UTF-16 is replaced and marked" {

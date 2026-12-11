@@ -5,6 +5,7 @@ const fuzz_support = @import("fuzz_support.zig");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
+pub const LogTarget = enum { file, syslog };
 pub const SnapshotsMode = enum { auto, off };
 pub const SkipTypes = struct { single: bool = false, pre: bool = false, post: bool = false };
 pub const Reserve = union(enum) { auto, mib: u32 };
@@ -18,6 +19,7 @@ pub const Config = struct {
     cmdline_macro: []const u8 = "CMDLINE",
     update_efi: bool = true,
     efi_dir: ?[]const u8 = null,
+    log: LogTarget = .file,
     snapshots: SnapshotsMode = .auto,
     snapshots_dir: []const u8 = "/.snapshots",
     snapper_subvolume: []const u8 = "/",
@@ -95,6 +97,10 @@ fn applyLine(arena: Allocator, config: *Config, seen: *std.EnumSet(Key), line: [
                 false
             else
                 break :blk "yes or no";
+            break :blk null;
+        },
+        .log => blk: {
+            config.log = std.meta.stringToEnum(LogTarget, value) orelse break :blk "file or syslog";
             break :blk null;
         },
         .snapshots => blk: {
@@ -198,6 +204,14 @@ test "efi_dir is absent by default and loses trailing slashes" {
     try testing.expectEqualStrings("/", (try parse(arena, "efi_dir = /")).ok.efi_dir.?);
 }
 
+test "log is file by default and syslog on request" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqual(LogTarget.file, (try parse(arena, "")).ok.log);
+    try testing.expectEqual(LogTarget.syslog, (try parse(arena, "log = syslog")).ok.log);
+}
+
 test "empty optional values mean unset" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -217,6 +231,7 @@ test "invalid lines name the line and the problem" {
         .{ .text = "update_efi = maybe", .line = 1, .message = "invalid value 'maybe' for 'update_efi', expected yes or no" },
         .{ .text = "esp = boot", .line = 1, .message = "invalid value 'boot' for 'esp', expected an absolute path" },
         .{ .text = "efi_dir = opt", .line = 1, .message = "invalid value 'opt' for 'efi_dir', expected an absolute path" },
+        .{ .text = "log = both", .line = 1, .message = "invalid value 'both' for 'log', expected file or syslog" },
         .{ .text = "skip_types = snapshot", .line = 1, .message = "invalid value 'snapshot' for 'skip_types', expected single, pre or post" },
         .{ .text = "max_entries = -1", .line = 1, .message = "invalid value '-1' for 'max_entries', expected a number" },
         .{ .text = "reserve = lots", .line = 1, .message = "invalid value 'lots' for 'reserve', expected auto or a number of MiB" },
@@ -295,6 +310,7 @@ fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
         "cmdline_macro = CMDLINE",
         "update_efi = no",
         "efi_dir = /opt/limine/bin",
+        "log = syslog",
         "snapshots = off",
         "snapshots_dir = /.snapshots",
         "snapper_subvolume = /",
@@ -310,6 +326,7 @@ fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
         "cmdline_macro =",
         "update_efi = maybe",
         "efi_dir = opt",
+        "log = both",
         "max_entries = 4294967296",
         "reserve = -1",
         "skip_types = pre,,x",

@@ -85,7 +85,7 @@ limen [options] <command>
 | `-h`, `--help`        | Show the help.                                                          |
 | `-V`, `--version`     | Show the version (with limen's icon when run in a terminal).            |
 
-Every mutating run is appended to `/var/log/limen.log`.
+Every mutating run is appended to `/var/log/limen.log`. With `log = syslog` in `/etc/limen.conf` the line goes to the system logger through `/dev/log` instead, and to the file when nothing receives it there.
 
 Whenever limine.conf changes, limen first writes the previous version next to it as `limine.conf.old`. To undo a change, copy it back, for example `sudo cp /boot/EFI/limine/limine.conf.old /boot/EFI/limine/limine.conf` (use the directory your limine.conf lives in).
 
@@ -261,7 +261,7 @@ Don't install, update or reconfigure kernels while booted into a snapshot. limen
 
 Without root, `list` may not be able to read the snapshots. It then still shows the kernels, and the snapshots section reads `could not read /.snapshots: permission denied, re-run as root to see the snapshot entries`, `sudo limen list` shows them.
 
-When the plugin fails, for example because the ESP has no room for a snapshot's kernel and initramfs above the reserve, snapper prints `Server-side plugin '/usr/lib/snapper/plugins/50-limen' failed.` and exits 1, but it still creates or deletes the snapshot. snapper does not show the plugin's output: the reason is in `/var/log/limen.log`, or in `/var/log/snapper.log` when limen could not start at all, for example because `/etc/limen.conf` is invalid. After fixing the cause, `sudo limen capture <N>` adds a missing entry, and `sudo limen sync` drops the entry of a snapshot that is gone.
+When the plugin fails, for example because the ESP has no room for a snapshot's kernel and initramfs above the reserve, snapper prints `Server-side plugin '/usr/lib/snapper/plugins/50-limen' failed.` and exits 1, but it still creates or deletes the snapshot. snapper does not show the plugin's output: the reason is in limen's log (`/var/log/limen.log`, or the system log with `log = syslog`), or in `/var/log/snapper.log` when limen could not start at all, for example because `/etc/limen.conf` is invalid. After fixing the cause, `sudo limen capture <N>` adds a missing entry, and `sudo limen sync` drops the entry of a snapshot that is gone.
 
 To stop using snapshot entries, remove the two marker lines of the snapshots block along with the entries between them, or set `snapshots = off` in `/etc/limen.conf`, which keeps the marker lines and empties the block. The plugin then only logs that it has nothing to do. Either way, the records and the store in `<esp>/limen/` stay until you remove them: run `sudo limen eliminate <N>` for each snapshot with an entry first, while the block is still in use, or delete `<esp>/limen` afterwards.
 

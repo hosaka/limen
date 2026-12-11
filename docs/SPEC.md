@@ -391,6 +391,7 @@ src/list.zig          list output (pure)
 src/time.zig          UTC parsing, local time via std.tz
 src/lock.zig          the lock file (I/O)
 src/log.zig           /var/log/limen.log lines (I/O)
+src/syslog.zig        log lines to /dev/log (I/O)
 src/reason.zig        error names as words for messages (pure)
 src/join.zig          joining names into one list, as in "A, B and C" (pure)
 src/sync_cases_test.zig   the golden case runner (section 13)
@@ -1354,7 +1355,7 @@ Exit codes:
   without the snapshots pair (checked before anything else in limine.conf, so installing the plugin before
   `limen init` never fails snapper); snapshot support off or inactive; snapshot mode or the replaced-root state
   ([section 8.11](#811-rolling-back)); a type in `skip_types`.
-  Where the call got as far as the lock, the reason is in `/var/log/limen.log`.
+  Where the call got as far as the lock, the reason is in limen's log ([section 9.3](#93-logging)).
 - **1** on a real failure: a capture refused by the reserve or `max_entries`, no kernel on the ESP with modules
   in the snapshot, an invalid `info.xml`, a malformed record, a broken limine.conf that has the snapshots pair,
   an I/O error. snapper then prints `Server-side plugin '/usr/lib/snapper/plugins/50-limen' failed.` and exits
@@ -1362,7 +1363,7 @@ Exit codes:
   `limen capture N`; a record left behind by a failed delete is dropped by the next `sync` or plugin call.
 
 snapper never shows a plugin's output; it only writes it to `/var/log/snapper.log`. So the reason for a failure
-is in `/var/log/limen.log`, except for failures before the lock, which write no log line: a broken
+is in limen's log ([section 9.3](#93-logging)), except for failures before the lock, which write no log line: a broken
 `/etc/limen.conf` (exit 2), an ESP that cannot be opened, the lock timeout. Their message is only in
 `/var/log/snapper.log`.
 
@@ -1379,6 +1380,13 @@ it to `/var/log/snapper.log`. Every mutating run that takes the lock appends one
 "limine.conf unchanged"), also a plugin call that does not apply once it has the lock, with the reason (e.g.
 "snapshot 6 is a post snapshot, which skip_types leaves out, nothing was changed"). Warnings and errors also go
 to stderr. `/var/log` is its own subvolume here, so the log also survives a snapshot boot.
+
+With `log = syslog` the line goes to `/dev/log` instead, as `<PRI>limen[PID]: <command>: <outcome>`. The facility
+is user, and the severity is info for a run that exits 0 and err for any other. There is no timestamp, because the
+receiver stamps each line itself and an RFC 3164 timestamp would have to be in local time. The socket is the
+running system's `/dev/log`, also under `--root`, because the logger that matters runs on this system. When
+nothing receives the line, because the socket is missing, stale or full, limen warns
+and writes the line to the file instead. It never waits on the receiver.
 
 ### 9.4 Installation
 
@@ -1552,6 +1560,7 @@ line, surrounding whitespace is trimmed, an unknown key is an error (exit 2), so
 # cmdline_macro = CMDLINE
 # update_efi = yes                    # copy BOOT*.EFI from efi_dir next to limine.conf
 # efi_dir = /usr/share/limine        # for example a custom Limine build's bin directory
+# log = file                          # file (/var/log/limen.log) | syslog (/dev/log)
 # snapshots = auto                    # auto | off
 # snapshots_dir = /.snapshots
 # snapper_subvolume = /               # the snapper plugin acts only on this config's subvolume
@@ -1812,7 +1821,6 @@ Ideas that fit the design; none is part of the MVP.
 - mkinitcpio as a second initramfs generator variant (the natural next one), and other kernel layouts
   (Debian, Arch) with their `dist/` hook directories. Each brings the config key or detection that chooses
   between variants (see [section 5.5](#55-distribution-specific-parts)).
-- Logging through syslog instead of a file.
 - Excluding snapshots by description (types are covered by `skip_types`), for timeline snapshots, which are
   `single` like hand-made ones.
 - Caching digests by path, size and mtime, so that an hourly capture with an unchanged kernel doesn't re-hash

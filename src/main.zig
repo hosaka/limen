@@ -195,6 +195,7 @@ test {
     _ = @import("store.zig");
     _ = @import("snapshots.zig");
     _ = @import("log.zig");
+    _ = @import("syslog.zig");
     _ = @import("context.zig");
     _ = @import("report.zig");
     _ = @import("commands.zig");

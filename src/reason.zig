@@ -25,6 +25,8 @@ pub fn reason(err: anyerror) []const u8 {
         error.NoDevice => "no such device",
         error.NameTooLong => "name too long",
         error.BadPathName => "invalid name",
+        error.ConnectionRefused => "connection refused",
+        error.WouldBlock => "the receiver is not keeping up",
         else => @errorName(err),
     };
 }
@@ -43,6 +45,11 @@ test "known errors read as sentences" {
 test "file system errors" {
     try std.testing.expectEqualStrings("file system error", reason(error.FileSystem));
     try std.testing.expectEqualStrings("too many levels of symbolic links", reason(error.SymLinkLoop));
+}
+
+test "syslog errors" {
+    try std.testing.expectEqualStrings("connection refused", reason(error.ConnectionRefused));
+    try std.testing.expectEqualStrings("the receiver is not keeping up", reason(error.WouldBlock));
 }
 
 test "directory errors" {

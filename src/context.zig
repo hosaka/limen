@@ -6,6 +6,7 @@ const Config = @import("config.zig").Config;
 const snapshots = @import("snapshots.zig");
 const esp_files = @import("esp.zig");
 const rollback = @import("rollback.zig");
+const syslog = @import("syslog.zig");
 
 pub const Exit = enum(u8) { ok = 0, failure = 1, usage = 2 };
 pub const Mode = enum { interactive, hook, plugin };
@@ -29,6 +30,7 @@ pub const Context = struct {
     space_override: ?esp_files.Space = null,
     top_level_override: ?TopLevelOverride = null,
     privileged: bool = true,
+    syslog_socket: []const u8 = syslog.socket_path,
 };
 
 pub const Outcome = struct {

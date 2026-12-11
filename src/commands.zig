@@ -13,6 +13,7 @@ const plan_mod = @import("plan.zig");
 const limine_conf = @import("limine_conf.zig");
 const lock = @import("lock.zig");
 const log = @import("log.zig");
+const syslog = @import("syslog.zig");
 const esp_files = @import("esp.zig");
 const layout = @import("layout.zig");
 const reserve = @import("reserve.zig");
@@ -89,7 +90,7 @@ pub fn runLocked(ctx: *const Context, mode: Mode, command: []const u8, boots: Bo
 
     var outcome: Outcome = .{};
     const exit = job.run(ctx, target, conf, env, &outcome);
-    if (!ctx.dry_run) appendLog(ctx, command, outcome.text);
+    if (!ctx.dry_run) appendLog(ctx, command, outcome.text, exit);
     return exit;
 }
 
@@ -102,7 +103,7 @@ fn refuseInBoot(ctx: *const Context, mode: Mode, command: []const u8, booted: sn
     if (ctx.dry_run or !ctx.privileged) return exit;
     const lock_file = lock.acquire(ctx.io, ctx.root, ctx.lock_timeout) catch return exit;
     defer lock_file.close(ctx.io);
-    appendLog(ctx, command, outcome.text);
+    appendLog(ctx, command, outcome.text, exit);
     return exit;
 }
 
@@ -119,13 +120,26 @@ fn acquireLock(ctx: *const Context) error{LockFailed}!?Io.File {
     };
 }
 
-fn appendLog(ctx: *const Context, command: []const u8, outcome: []const u8) void {
+fn appendLog(ctx: *const Context, command: []const u8, outcome: []const u8, exit: Exit) void {
+    if (ctx.config.log == .syslog and sentToSyslog(ctx, command, outcome, exit)) return;
     var line: Io.Writer.Allocating = .init(ctx.arena);
     const now = Io.Clock.real.now(ctx.io).toSeconds();
     log.formatLine(&line.writer, now, command, outcome) catch return;
     log.append(ctx.io, ctx.root, line.written()) catch |err| {
         ctx.err.print("limen: warning: could not write {s}/{s}: {s}\n", .{ ctx.root_display, log.path, reason(err) }) catch {};
     };
+}
+
+// A failed send is a warning and the line goes to the file, so that a hook never loses the record or waits on the logger.
+fn sentToSyslog(ctx: *const Context, command: []const u8, outcome: []const u8, exit: Exit) bool {
+    var message: Io.Writer.Allocating = .init(ctx.arena);
+    const severity: syslog.Severity = if (exit == .ok) .info else .err;
+    syslog.formatMessage(&message.writer, std.os.linux.getpid(), severity, command, outcome) catch return false;
+    syslog.send(ctx.syslog_socket, message.written()) catch |err| {
+        ctx.err.print("limen: warning: could not send the log line to {s}: {s}, wrote it to {s}/{s}\n", .{ ctx.syslog_socket, reason(err), ctx.root_display, log.path }) catch {};
+        return false;
+    };
+    return true;
 }
 
 pub const SnapshotRead = struct {
@@ -492,6 +506,43 @@ test "a missing log directory is only a warning" {
     const result = try runSync(arena, tmp.dir, .interactive, false, .fromSeconds(1), null);
     try testing.expectEqual(Exit.ok, result.exit);
     try testing.expectEqualStrings("limen: warning: could not write /var/log/limen.log: no such file or directory\n", result.err);
+}
+
+test "log = syslog sends the line to the socket and leaves the file alone" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "var/log");
+    var path_buf: [Dir.max_path_bytes]u8 = undefined;
+    const socket = try test_support.tmpSocketPath(&tmp, &path_buf);
+    const server = try test_support.bindSocket(socket, std.os.linux.SOCK.DGRAM);
+    defer _ = std.os.linux.close(server);
+
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{ .log = .syslog },
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+        .syslog_socket = socket,
+    };
+    appendLog(&ctx, "sync", "limine.conf unchanged", .ok);
+
+    var expected: Io.Writer.Allocating = .init(arena);
+    try syslog.formatMessage(&expected.writer, std.os.linux.getpid(), .info, "sync", "limine.conf unchanged");
+    var received: [128]u8 = undefined;
+    const len = std.os.linux.recvfrom(server, &received, received.len, std.os.linux.MSG.DONTWAIT, null, null);
+    try testing.expectEqualStrings(expected.written(), received[0..len]);
+    try testing.expectEqualStrings("", err.written());
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, log.path, .{}));
 }
 
 test "a held lock fails the run" {

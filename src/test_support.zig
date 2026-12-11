@@ -1,5 +1,7 @@
 const std = @import("std");
-const Dir = std.Io.Dir;
+const Io = std.Io;
+const Dir = Io.Dir;
+const linux = std.os.linux;
 const testing = std.testing;
 const record = @import("record.zig");
 const snapshots = @import("snapshots.zig");
@@ -14,6 +16,23 @@ pub const synced_conf =
     "/Linux\n    comment: kernel 6.18.67_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.67_1\n" ++
     "    module_path: boot():/initramfs-6.18.67_1.img\n    cmdline: ${CMDLINE}\n# END limen kernels\n\n/Windows\n    protocol: efi\n";
 pub const conf_path = "boot/EFI/limine/limine.conf";
+
+pub fn bindSocket(path: []const u8, sock_type: u32) !i32 {
+    const rc = linux.socket(linux.AF.UNIX, sock_type | linux.SOCK.CLOEXEC, 0);
+    try testing.expectEqual(.SUCCESS, linux.errno(rc));
+    const fd: i32 = @intCast(rc);
+    var addr: linux.sockaddr.un = .{ .path = @splat(0) };
+    @memcpy(addr.path[0..path.len], path);
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.bind(fd, @ptrCast(&addr), @intCast(@sizeOf(linux.sa_family_t) + path.len + 1))));
+    return fd;
+}
+
+/// The absolute path of a socket named `log` in `tmp`, which a socket address needs.
+pub fn tmpSocketPath(tmp: *testing.TmpDir, buf: []u8) ![]const u8 {
+    var dir_buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = dir_buf[0..try tmp.dir.realPath(testing.io, &dir_buf)];
+    return std.fmt.bufPrint(buf, "{s}/log", .{dir_path});
+}
 
 pub fn writeFile(dir: Dir, path: []const u8, data: []const u8) !void {
     if (std.fs.path.dirname(path)) |parent| try dir.createDirPath(testing.io, parent);

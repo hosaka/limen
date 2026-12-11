@@ -23,6 +23,7 @@ const test_support = @import("test_support.zig");
 const cases_dir = build_options.testdata_dir ++ "/sync";
 const limen_path = "boot/limen";
 const store_path = "boot/limen/store";
+const unreachable_syslog_socket = "/nonexistent/limen-test/log";
 const section_prefix = "--- ";
 const file_section_prefix = "file ";
 const expected_file_prefix = "expected ";
@@ -287,6 +288,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .space_override = setup.space,
         .top_level_override = top_level_override,
         .osrelease = "6.18.67_1",
+        .syslog_socket = unreachable_syslog_socket,
     };
     const options = setup.invocation.options;
     const exit = switch (setup.invocation.command) {

@@ -121,25 +121,34 @@ fn acquireLock(ctx: *const Context) error{LockFailed}!?Io.File {
 }
 
 fn appendLog(ctx: *const Context, command: []const u8, outcome: []const u8, exit: Exit) void {
-    if (ctx.config.log == .syslog and sentToSyslog(ctx, command, outcome, exit)) return;
+    var send_failure: ?[]const u8 = null;
+    if (ctx.config.log == .syslog) {
+        send_failure = sendToSyslog(ctx, command, outcome, exit) orelse return;
+    }
     var line: Io.Writer.Allocating = .init(ctx.arena);
     const now = Io.Clock.real.now(ctx.io).toSeconds();
     log.formatLine(&line.writer, now, command, outcome) catch return;
     log.append(ctx.io, ctx.root, line.written()) catch |err| {
-        ctx.err.print("limen: warning: could not write {s}/{s}: {s}\n", .{ ctx.root_display, log.path, reason(err) }) catch {};
+        if (send_failure) |sent| {
+            ctx.err.print("limen: warning: could not send the log line to {s}: {s}, and could not write {s}/{s}: {s}\n", .{ ctx.syslog_socket, sent, ctx.root_display, log.path, reason(err) }) catch {};
+        } else {
+            ctx.err.print("limen: warning: could not write {s}/{s}: {s}\n", .{ ctx.root_display, log.path, reason(err) }) catch {};
+        }
+        return;
     };
+    if (send_failure) |sent| {
+        ctx.err.print("limen: warning: could not send the log line to {s}: {s}, wrote it to {s}/{s}\n", .{ ctx.syslog_socket, sent, ctx.root_display, log.path }) catch {};
+    }
 }
 
-// A failed send is a warning and the line goes to the file, so that a hook never loses the record or waits on the logger.
-fn sentToSyslog(ctx: *const Context, command: []const u8, outcome: []const u8, exit: Exit) bool {
+// Null when the line was sent, otherwise the reason it was not, and the line goes to the file so that a hook never
+// loses the record or waits on the logger. The warning comes after the file write, so that it can say whether it worked.
+fn sendToSyslog(ctx: *const Context, command: []const u8, outcome: []const u8, exit: Exit) ?[]const u8 {
     var message: Io.Writer.Allocating = .init(ctx.arena);
     const severity: syslog.Severity = if (exit == .ok) .info else .err;
-    syslog.formatMessage(&message.writer, std.os.linux.getpid(), severity, command, outcome) catch return false;
-    syslog.send(ctx.syslog_socket, message.written()) catch |err| {
-        ctx.err.print("limen: warning: could not send the log line to {s}: {s}, wrote it to {s}/{s}\n", .{ ctx.syslog_socket, reason(err), ctx.root_display, log.path }) catch {};
-        return false;
-    };
-    return true;
+    syslog.formatMessage(&message.writer, std.os.linux.getpid(), severity, command, outcome) catch return "out of memory";
+    syslog.send(ctx.syslog_socket, message.written()) catch |err| return reason(err);
+    return null;
 }
 
 pub const SnapshotRead = struct {
@@ -540,6 +549,7 @@ test "log = syslog sends the line to the socket and leaves the file alone" {
     try syslog.formatMessage(&expected.writer, std.os.linux.getpid(), .info, "sync", "limine.conf unchanged");
     var received: [128]u8 = undefined;
     const len = std.os.linux.recvfrom(server, &received, received.len, std.os.linux.MSG.DONTWAIT, null, null);
+    try testing.expectEqual(.SUCCESS, std.os.linux.errno(len));
     try testing.expectEqualStrings(expected.written(), received[0..len]);
     try testing.expectEqualStrings("", err.written());
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, log.path, .{}));

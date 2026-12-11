@@ -1143,6 +1143,10 @@ failure, such as the sync after the rename, keeps the swap and is reported as
 everything is:
 `could not restore /boot/vmlinuz-6.18.60_1: <reason>, and could not put the old root back: <reason>, /@ is a copy of snapshot 4 and /@.broken is the old root, boot snapshot 4's entry and run 'limen restore-kernels --force 4'`.
 
+When the sync right after the exchange fails twice, limen cannot tell whether the file system kept the exchange, so
+if putting the old root back fails too, the message says that `/@` may be either root after the reboot and points to
+`limen rollback --undo` in snapshot N's entry, which renders the kernels for whichever root ends up as P.
+
 A power cut between steps 3 and 4 leaves `<P>` as the copy of N while the normal entry still boots the newest
 kernel, which N may have no modules for. N's snapshot entry still boots, and `limen restore-kernels --force N` in that
 boot finishes the rollback. A power cut before step 3 leaves at most an unused copy as `<P>.broken`, which

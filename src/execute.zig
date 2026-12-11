@@ -8,6 +8,7 @@ const esp = @import("esp.zig");
 const store = @import("store.zig");
 const record = @import("record.zig");
 const restore = @import("restore.zig");
+const test_support = @import("test_support.zig");
 
 pub const Failure = struct {
     path: []const u8,
@@ -578,27 +579,14 @@ test "a failed restore leaves limine.conf without the repaired entries" {
     try testing.expect(!try exists(tmp.dir, path));
 }
 
-fn writeStoreFile(tmp: *testing.TmpDir, bytes: []const u8) !record.Digest {
-    try tmp.dir.createDirPath(testing.io, store.store_dir);
-    var dir = try tmp.dir.openDir(testing.io, store.store_dir, .{});
-    defer dir.close(testing.io);
-    var hasher: store.Blake2b512 = .init(.{});
-    hasher.update(bytes);
-    var raw: [store.Blake2b512.digest_length]u8 = undefined;
-    hasher.final(&raw);
-    const digest = std.fmt.bytesToHex(raw, .lower);
-    try dir.writeFile(testing.io, .{ .sub_path = digest[0..store.name_len], .data = bytes });
-    return digest;
-}
-
 test "restoreFiles copies store files into the ESP root" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const io = testing.io;
-    const kernel = try writeStoreFile(&tmp, "kernel");
-    const initrd = try writeStoreFile(&tmp, "initrd");
+    const kernel = try test_support.writeStoreFile(tmp.dir, "kernel");
+    const initrd = try test_support.writeStoreFile(tmp.dir, "initrd");
     const copies = [_]restore.Copy{
         .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaces = false },
         .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6, .replaces = false },
@@ -616,8 +604,8 @@ test "restoreFiles names a damaged store file" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const io = testing.io;
-    const kernel = try writeStoreFile(&tmp, "kernel");
-    const initrd = try writeStoreFile(&tmp, "initrd");
+    const kernel = try test_support.writeStoreFile(tmp.dir, "kernel");
+    const initrd = try test_support.writeStoreFile(tmp.dir, "initrd");
     var dir = try tmp.dir.openDir(io, store.store_dir, .{});
     defer dir.close(io);
     try dir.writeFile(io, .{ .sub_path = initrd[0..store.name_len], .data = "damaged" });
@@ -639,8 +627,8 @@ test "restores are staged together and published together" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const io = testing.io;
-    const kernel = try writeStoreFile(&tmp, "kernel");
-    const initrd = try writeStoreFile(&tmp, "initrd");
+    const kernel = try test_support.writeStoreFile(tmp.dir, "kernel");
+    const initrd = try test_support.writeStoreFile(tmp.dir, "initrd");
     var store_dir = try tmp.dir.openDir(io, store.store_dir, .{ .iterate = true });
     defer store_dir.close(io);
     const copies = [_]restore.Copy{

@@ -117,7 +117,8 @@ const RollbackJob = struct {
     }
 };
 
-fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_level: TopLevel, checked: Checked, outcome: *Outcome) Exit {
+/// `top_level` is a `TopLevel`, or a test's stand-in whose steps fail as it scripts them.
+fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_level: anytype, checked: Checked, outcome: *Outcome) Exit {
     const io = ctx.io;
     const names = checked.names;
     const planned = checked.planned;
@@ -137,8 +138,8 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
         return outcome.fail(ctx, "could not copy {s} to {s}: {s}, nothing was changed", .{ checked.snapshot_path, names.broken, reason(err) });
     top_level.exchange(io, names) catch |err| return failExchange(ctx, top_level, names, err, outcome);
 
-    const swapped: Swapped = .{ .ctx = ctx, .target = target, .conf = conf, .top_level = top_level, .checked = checked, .outcome = outcome };
-    top_level.syncFileSystem() catch |err| return swapped.fail(&.{}, "could not sync the btrfs file system: {s}", .{reason(err)});
+    const swapped: Swapped(@TypeOf(top_level)) = .{ .ctx = ctx, .target = target, .conf = conf, .top_level = top_level, .checked = checked, .outcome = outcome };
+    syncConfirmed(top_level) catch |err| return swapped.failUnsynced(err);
     execute.publishRestores(io, ctx.arena, target, planned.copies, staged, &failure) catch
         return swapped.fail(planned.copies[0..failure.restored], "could not restore {s}: {s}", .{ failure.path, reason(failure.err) });
     execute.execute(io, ctx.arena, target, conf, planned.plan, &failure) catch {
@@ -165,7 +166,7 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
 
 const copy_kept_fmt = "could not delete the copy {s}: {s}, run 'limen rollback --finish' to delete it";
 
-fn failExchange(ctx: *const Context, top_level: TopLevel, names: rollback_mod.Names, err: anyerror, outcome: *Outcome) Exit {
+fn failExchange(ctx: *const Context, top_level: anytype, names: rollback_mod.Names, err: anyerror, outcome: *Outcome) Exit {
     top_level.destroy(ctx.io, names.broken) catch |destroy_err| return outcome.fail(
         ctx,
         "could not exchange {s} and {s}: {s}, and " ++ copy_kept_fmt,
@@ -187,37 +188,62 @@ fn putBack(io: Io, top_level: anytype, names: rollback_mod.Names) PutBack {
 /// Exchanges the names back and syncs the file system.
 fn exchangeBack(io: Io, top_level: anytype, names: rollback_mod.Names) !void {
     try top_level.exchange(io, names);
-    // syncfs also reports a writeback error of any file on the file system, once per open file, while an aborted
-    // transaction refuses every commit. So a second sync that succeeds means the exchange back holds.
+    try syncConfirmed(top_level);
+}
+
+/// Syncs the file system, and once more after a failure. syncfs also reports a writeback error of any file on the file
+/// system, once per open file, while an aborted transaction refuses every commit. So a second sync that succeeds means
+/// the file system holds what came before it.
+fn syncConfirmed(top_level: anytype) !void {
     top_level.syncFileSystem() catch {
         try top_level.syncFileSystem();
     };
 }
 
-/// A run between the exchange and the rename of the new limine.conf.
-const Swapped = struct {
-    ctx: *const Context,
-    target: state.Target,
-    conf: state.Conf,
-    top_level: TopLevel,
-    checked: Checked,
-    outcome: *Outcome,
+/// Whether a sync confirmed the exchange before the run failed.
+const Exchange = enum { synced, unsynced };
 
-    /// Puts the old root back and fails the run with the cause and where everything is. `restored` are the copies
-    /// already in the ESP root.
-    fn fail(self: Swapped, restored: []const restore.Copy, comptime cause_fmt: []const u8, cause_args: anytype) Exit {
-        const names = self.checked.names;
-        const put_back = putBack(self.ctx.io, self.top_level, names);
-        const arena = self.ctx.arena;
-        const message = message: {
-            const cause = std.fmt.allocPrint(arena, cause_fmt, cause_args) catch break :message "out of memory";
-            const files = restore_command.joinCopies(arena, self.target, restored) catch break :message "out of memory";
-            break :message afterExchangeFailure(arena, cause, files, self.conf.display, names, self.checked.num, put_back) catch
-                "out of memory";
-        };
-        return self.outcome.fail(self.ctx, "{s}", .{message});
-    }
-};
+/// A run between the exchange and the rename of the new limine.conf.
+fn Swapped(comptime TopLevelType: type) type {
+    return struct {
+        ctx: *const Context,
+        target: state.Target,
+        conf: state.Conf,
+        top_level: TopLevelType,
+        checked: Checked,
+        outcome: *Outcome,
+
+        /// Puts the old root back and fails the run with the cause and where everything is. `restored` are the copies
+        /// already in the ESP root.
+        fn fail(self: @This(), restored: []const restore.Copy, comptime cause_fmt: []const u8, cause_args: anytype) Exit {
+            return self.failAfter(.synced, restored, cause_fmt, cause_args);
+        }
+
+        /// Puts the old root back after the sync of the exchange failed, and fails the run.
+        fn failUnsynced(self: @This(), err: anyerror) Exit {
+            return self.failAfter(.unsynced, &.{}, "could not sync the btrfs file system: {s}", .{reason(err)});
+        }
+
+        fn failAfter(
+            self: @This(),
+            exchange: Exchange,
+            restored: []const restore.Copy,
+            comptime cause_fmt: []const u8,
+            cause_args: anytype,
+        ) Exit {
+            const names = self.checked.names;
+            const put_back = putBack(self.ctx.io, self.top_level, names);
+            const arena = self.ctx.arena;
+            const message = message: {
+                const cause = std.fmt.allocPrint(arena, cause_fmt, cause_args) catch break :message "out of memory";
+                const files = restore_command.joinCopies(arena, self.target, restored) catch break :message "out of memory";
+                break :message afterExchangeFailure(arena, cause, files, self.conf.display, names, self.checked.num, exchange, put_back) catch
+                    "out of memory";
+            };
+            return self.outcome.fail(self.ctx, "{s}", .{message});
+        }
+    };
+}
 
 fn afterExchangeFailure(
     arena: Allocator,
@@ -226,11 +252,12 @@ fn afterExchangeFailure(
     conf_display: []const u8,
     names: rollback_mod.Names,
     num: u32,
+    exchange: Exchange,
     put_back: PutBack,
 ) Allocator.Error![]const u8 {
     const already = try restore_command.restoredAlready(arena, restored);
     var text: Io.Writer.Allocating = .init(arena);
-    writeAfterExchangeFailure(&text.writer, cause, already, conf_display, names, num, put_back) catch return error.OutOfMemory;
+    writeAfterExchangeFailure(&text.writer, cause, already, conf_display, names, num, exchange, put_back) catch return error.OutOfMemory;
     return text.written();
 }
 
@@ -241,6 +268,7 @@ fn writeAfterExchangeFailure(
     conf_display: []const u8,
     names: rollback_mod.Names,
     num: u32,
+    exchange: Exchange,
     put_back: PutBack,
 ) Io.Writer.Error!void {
     try w.writeAll(cause);
@@ -248,11 +276,21 @@ fn writeAfterExchangeFailure(
     const kept_copy: ?anyerror = switch (put_back) {
         .done => null,
         .copy_kept => |err| err,
-        .failed => |err| return w.print(
-            ", and could not put the old root back: {s}, {s} is a copy of snapshot {d} and {s} is the old root, " ++
-                "boot snapshot {d}'s entry and run 'limen restore-kernels --force {d}'",
-            .{ reason(err), names.root, num, names.broken, num, num },
-        ),
+        .failed => |err| return switch (exchange) {
+            .synced => w.print(
+                ", and could not put the old root back: {s}, {s} is a copy of snapshot {d} and {s} is the old root, " ++
+                    "boot snapshot {d}'s entry and run 'limen restore-kernels --force {d}'",
+                .{ reason(err), names.root, num, names.broken, num, num },
+            ),
+            // An undo exchanges the names and renders the kernels for the root that ends up as P, or refuses when the
+            // ESP root has no kernel for it, so it is right whichever way the file system went.
+            .unsynced => w.print(
+                ", and could not put the old root back: {s}, the file system may not have kept the exchange, so {s} is " ++
+                    "the old root or the copy of snapshot {d} after the reboot, boot snapshot {d}'s entry and run " ++
+                    "'limen rollback --undo', which renders the kernels for whichever root is {s} then",
+                .{ reason(err), names.root, num, num, names.root },
+            ),
+        },
     };
     try w.print(", {s} is unchanged and {s} is the old root again", .{ conf_display, names.root });
     if (kept_copy) |err| try w.print(", but " ++ copy_kept_fmt, .{ names.broken, reason(err) });
@@ -839,12 +877,12 @@ test "a failure after the exchange says where the roots are" {
     try testing.expectEqualStrings(
         "could not write /boot/EFI/limine/limine.conf.old: is a directory, restored /boot/vmlinuz-6.18.60_1 and " ++
             "/boot/initramfs-6.18.60_1.img already, /boot/EFI/limine/limine.conf is unchanged and /@ is the old root again",
-        try afterExchangeFailure(arena, cause, restored, conf, names, 4, .done),
+        try afterExchangeFailure(arena, cause, restored, conf, names, 4, .synced, .done),
     );
     try testing.expectEqualStrings(
         "could not sync the btrfs file system: file system error, /boot/EFI/limine/limine.conf is unchanged and /@ is " ++
             "the old root again, but could not delete the copy /@.broken: in use, run 'limen rollback --finish' to delete it",
-        try afterExchangeFailure(arena, "could not sync the btrfs file system: file system error", "", conf, names, 4, .{
+        try afterExchangeFailure(arena, "could not sync the btrfs file system: file system error", "", conf, names, 4, .unsynced, .{
             .copy_kept = error.DeviceBusy,
         }),
     );
@@ -853,7 +891,7 @@ test "a failure after the exchange says where the roots are" {
         "/@ is a copy of snapshot 4 and /@.broken is the old root, boot snapshot 4's entry and run 'limen restore-kernels --force 4'";
     try testing.expectEqualStrings(
         try std.mem.replaceOwned(u8, arena, spec_message, "<reason>", "read-only file system"),
-        try afterExchangeFailure(arena, "could not restore /boot/vmlinuz-6.18.60_1: read-only file system", "", conf, names, 4, .{
+        try afterExchangeFailure(arena, "could not restore /boot/vmlinuz-6.18.60_1: read-only file system", "", conf, names, 4, .synced, .{
             .failed = error.ReadOnlyFileSystem,
         }),
     );
@@ -862,12 +900,14 @@ test "a failure after the exchange says where the roots are" {
 /// A top level whose steps fail as a test scripts them.
 const ScriptedTopLevel = struct {
     exchange_error: ?anyerror = null,
-    /// The errors of the first syncs, in order. Later syncs succeed.
-    sync_errors: []const anyerror = &.{},
+    /// The outcomes of the first syncs, in order, null for one that succeeds. Later syncs succeed.
+    sync_errors: []const ?anyerror = &.{},
     destroy_error: ?anyerror = null,
     exchanges: usize = 0,
     syncs: usize = 0,
     destroyed: bool = false,
+
+    fn snapshot(_: *ScriptedTopLevel, _: Io, _: []const u8, _: []const u8) !void {}
 
     fn exchange(self: *ScriptedTopLevel, _: Io, _: rollback_mod.Names) !void {
         if (self.exchange_error) |err| return err;
@@ -876,7 +916,7 @@ const ScriptedTopLevel = struct {
 
     fn syncFileSystem(self: *ScriptedTopLevel) !void {
         defer self.syncs += 1;
-        if (self.syncs < self.sync_errors.len) return self.sync_errors[self.syncs];
+        if (self.syncs < self.sync_errors.len) if (self.sync_errors[self.syncs]) |err| return err;
     }
 
     fn destroy(self: *ScriptedTopLevel, _: Io, _: []const u8) !void {
@@ -905,6 +945,178 @@ test "putting the old root back syncs once more after a failed sync" {
     try testing.expectEqual(PutBack{ .failed = error.DeviceBusy }, putBack(testing.io, &not_exchanged, names));
     try testing.expectEqual(0, not_exchanged.syncs);
     try testing.expect(!not_exchanged.destroyed);
+}
+
+/// What a scripted rollback printed and logged.
+const ScriptedRun = struct { exit: Exit, out: []const u8, err: []const u8, log: []const u8 };
+
+/// An ESP root with the store and a limine.conf that reads "old".
+fn makeScriptedEsp(dir: Io.Dir) !void {
+    try dir.createDirPath(testing.io, store.store_dir);
+    try dir.writeFile(testing.io, .{ .sub_path = "limine.conf", .data = "old\n" });
+}
+
+/// Carries out a rollback to snapshot 4 from a normal boot of /@ against `top_level`, on the ESP root `esp` that
+/// `makeScriptedEsp` made. `copies` are in the store.
+fn carryOutScripted(arena: Allocator, esp: Io.Dir, top_level: *ScriptedTopLevel, copies: []const restore.Copy) !ScriptedRun {
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = esp,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    const conf: state.Conf = .{ .dir = esp, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const target: state.Target = .{ .root = esp, .root_display = "", .esp = esp, .esp_display = "/boot", .conf = conf };
+    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const kernels = [_]layout.Kernel{.{
+        .version = "6.18.60_1",
+        .vmlinuz = .{ .name = "vmlinuz-6.18.60_1", .size = 6 },
+        .initramfs = .{ .name = "initramfs-6.18.60_1.img", .size = 9 },
+    }};
+    const planned: restore.Restore = .{
+        .copies = copies,
+        .matching = &.{},
+        .sync_input = .{ .conf_text = "old\n", .macro_name = "CMDLINE", .title = "Linux", .discovery = .{ .kernels = &kernels, .skipped = &.{} }, .efi = &.{} },
+        .plan = .{ .efi_updates = &.{}, .current_conf = "old\n", .new_conf = "new\n", .kernels = &kernels, .skipped = &.{} },
+        .macro_value = "root=UUID=abc rootflags=subvol=/@ rw",
+    };
+    const snapshot_path = "/@snapshots/4/snapshot";
+    const checked: Checked = .{
+        .num = 4,
+        .boot = .{ .normal = .{ .running = "/@", .booted = "/@" } },
+        .names = names,
+        .snapshot_path = snapshot_path,
+        .planned = planned,
+        .preface = try rollbackPreface(arena, target, 4, names, snapshot_path, planned),
+    };
+    var outcome: Outcome = .{};
+    const exit = carryOut(&ctx, target, conf, top_level, checked, &outcome);
+    return .{ .exit = exit, .out = out.written(), .err = err.written(), .log = outcome.text };
+}
+
+test "a rollback whose exchange fails deletes the copy or says it is kept" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try makeScriptedEsp(tmp.dir);
+
+    var top_level: ScriptedTopLevel = .{ .exchange_error = error.NoSpaceLeft, .destroy_error = error.DeviceBusy };
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{});
+    try testing.expectEqual(Exit.failure, run.exit);
+    try testing.expectEqualStrings(
+        "limen: could not exchange /@ and /@.broken: no space left on the device, and could not delete the copy /@.broken: " ++
+            "in use, run 'limen rollback --finish' to delete it\n",
+        run.err,
+    );
+    try testing.expectEqualStrings("", run.out);
+    try testing.expectEqual(0, top_level.syncs);
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("old\n", try tmp.dir.readFile(testing.io, "limine.conf", &buf));
+}
+
+test "a rollback that cannot put the old root back after a failed restore says where the roots are" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try makeScriptedEsp(tmp.dir);
+    const kernel = try test_support.writeStoreFile(tmp.dir, "kernel");
+    try tmp.dir.createDirPath(io, "vmlinuz-6.18.60_1/in-the-way");
+    const copies = [_]restore.Copy{.{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaces = false }};
+
+    var top_level: ScriptedTopLevel = .{ .sync_errors = &.{ null, error.ReadOnlyFileSystem, error.ReadOnlyFileSystem } };
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &copies);
+    try testing.expectEqual(Exit.failure, run.exit);
+    try testing.expectEqualStrings(
+        "limen: could not restore /boot/vmlinuz-6.18.60_1: is a directory, and could not put the old root back: " ++
+            "read-only file system, /@ is a copy of snapshot 4 and /@.broken is the old root, boot snapshot 4's entry " ++
+            "and run 'limen restore-kernels --force 4'\n",
+        run.err,
+    );
+    try testing.expectEqualStrings("", run.out);
+    try testing.expectEqual(2, top_level.exchanges);
+    try testing.expectEqual(3, top_level.syncs);
+    try testing.expect(!top_level.destroyed);
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("old\n", try tmp.dir.readFile(io, "limine.conf", &buf));
+    try testing.expectEqual(0, (try store.listStore(io, arena, tmp.dir)).temporary.len);
+}
+
+test "a rollback syncs once more after a failed sync of the exchange" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try makeScriptedEsp(tmp.dir);
+
+    var top_level: ScriptedTopLevel = .{ .sync_errors = &.{error.FileSystem} };
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{});
+    try testing.expectEqual(Exit.ok, run.exit);
+    try testing.expectEqualStrings("", run.err);
+    try testing.expectEqualStrings(
+        "limen: snapshot 4 is the root now, the old root is /@.broken\n" ++
+            "limen: kernel 6.18.60_1 is the default, no older kernels\n" ++
+            "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n" ++
+            "limen: reboot into the first entry now, changes made before the reboot stay in /@.broken\n" ++
+            "limen: once the system works, regenerate the initramfs of kernel 6.18.60_1 and run 'limen rollback --finish'\n",
+        run.out,
+    );
+    try testing.expectEqual(1, top_level.exchanges);
+    try testing.expectEqual(2, top_level.syncs);
+    try testing.expect(!top_level.destroyed);
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("new\n", try tmp.dir.readFile(testing.io, "limine.conf", &buf));
+}
+
+test "a rollback whose exchange two syncs refuse puts the old root back or says either root may be /@" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cases = [_]struct { sync_errors: []const ?anyerror, message: []const u8, syncs: usize, destroyed: bool }{
+        .{
+            .sync_errors = &.{ error.FileSystem, error.FileSystem },
+            .message = "limen: could not sync the btrfs file system: file system error, /boot/EFI/limine/limine.conf is " ++
+                "unchanged and /@ is the old root again\n",
+            .syncs = 3,
+            .destroyed = true,
+        },
+        .{
+            .sync_errors = &.{ error.FileSystem, error.FileSystem, error.ReadOnlyFileSystem, error.ReadOnlyFileSystem },
+            .message = "limen: could not sync the btrfs file system: file system error, and could not put the old root back: " ++
+                "read-only file system, the file system may not have kept the exchange, so /@ is the old root or the copy " ++
+                "of snapshot 4 after the reboot, boot snapshot 4's entry and run 'limen rollback --undo', which renders " ++
+                "the kernels for whichever root is /@ then\n",
+            .syncs = 4,
+            .destroyed = false,
+        },
+    };
+    for (cases) |c| {
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        try makeScriptedEsp(tmp.dir);
+        var top_level: ScriptedTopLevel = .{ .sync_errors = c.sync_errors };
+        const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{});
+        try testing.expectEqual(Exit.failure, run.exit);
+        try testing.expectEqualStrings(c.message, run.err);
+        try testing.expectEqualStrings("", run.out);
+        try testing.expectEqual(2, top_level.exchanges);
+        try testing.expectEqual(c.syncs, top_level.syncs);
+        try testing.expectEqual(c.destroyed, top_level.destroyed);
+        var buf: [16]u8 = undefined;
+        try testing.expectEqualStrings("old\n", try tmp.dir.readFile(testing.io, "limine.conf", &buf));
+    }
 }
 
 test "a failed undo says whether the roots are back" {
@@ -944,7 +1156,7 @@ test "an undo whose sync fails exchanges back and syncs once more after a failed
         },
         .preface = try undoPreface(arena, names),
     };
-    const cases = [_]struct { sync_errors: []const anyerror, message: []const u8 }{
+    const cases = [_]struct { sync_errors: []const ?anyerror, message: []const u8 }{
         .{
             .sync_errors = &.{ error.FileSystem, error.FileSystem },
             .message = "limen: could not sync the btrfs file system: file system error, /boot/EFI/limine/limine.conf is unchanged " ++

@@ -59,7 +59,6 @@ fn bootedSnapshot(ctx: *const Context) BootedSnapshot {
 
 /// What the checks settled, for the dry run to print and the run to carry out.
 const Checked = struct {
-    num: u32,
     boot: rollback_mod.Boot,
     names: rollback_mod.Names,
     snapshot_path: []const u8,
@@ -73,7 +72,7 @@ const RollbackJob = struct {
     pub fn run(self: RollbackJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
         const subvol_prefix = supportPrefix(ctx, env, outcome) orelse return .failure;
 
-        // Rolling back is the deliberate act, so a kernel file that differs from the snapshot's is replaced: force.
+        // Rolling back is the deliberate act, so it replaces a kernel file that differs from the snapshot's, as --force does.
         const planned = restore_command.readAndPlanRestore(ctx, target, conf, env, self.num, true, outcome) orelse return .failure;
 
         const root_names = rootNames(ctx, conf, planned.macro_value, outcome) orelse return .failure;
@@ -97,7 +96,6 @@ const RollbackJob = struct {
         }
 
         const checked: Checked = .{
-            .num = self.num,
             .boot = boot,
             .names = root_names,
             .snapshot_path = snapshot_path,

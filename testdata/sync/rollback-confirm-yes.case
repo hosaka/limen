@@ -64,7 +64,6 @@ limen: would restore /boot/vmlinuz-6.18.60_1 and /boot/initramfs-6.18.60_1.img f
 limen: kernel 6.18.60_1 is the default, no older kernels
 limen: snapshot 12 is the root now, the old root is /@.old
 limen: restored /boot/vmlinuz-6.18.60_1 and /boot/initramfs-6.18.60_1.img from snapshot 12
-limen: kernel 6.18.60_1 is the default, no older kernels
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 limen: reboot into the Linux entry now, changes made before the reboot stay in /@.old
 limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back

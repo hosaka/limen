@@ -277,6 +277,11 @@ pub const Preface = struct {
     planned: []const u8 = "",
     /// Printed before the lines of a run that carried out the plan.
     done: []const u8 = "",
+    /// Printed after `done`, for lines that read the same in the plan and after the run.
+    repeated: []const u8 = "",
+    /// The plan was shown before a question, so the lines after the run leave out what would only repeat it:
+    /// `repeated`, the input warnings and the default kernel.
+    shown: bool = false,
     /// Put before the sync's outcome in the log line.
     log: []const u8 = "",
     /// Put after the sync's outcome in the log line.
@@ -358,7 +363,7 @@ pub fn failExecution(
     preface: Preface,
     outcome: *Outcome,
 ) Exit {
-    printInputWarnings(ctx, target, input);
+    if (!preface.shown) printInputWarnings(ctx, target, input);
     printUpdatedEfi(ctx, std.fs.path.dirname(conf.display) orelse "", plan.efi_updates[0..failure.efi_written]);
     if (failure.deleting or failure.interim) printDrops(ctx.out, plan.drops) catch {};
     return failWrite(ctx, outcome, conf, failure, preface);
@@ -374,9 +379,12 @@ pub fn printDone(
     outcome: *Outcome,
 ) Exit {
     ctx.out.writeAll(preface.done) catch {};
-    printInputWarnings(ctx, target, input);
+    if (!preface.shown) {
+        ctx.out.writeAll(preface.repeated) catch {};
+        printInputWarnings(ctx, target, input);
+    }
     printUpdatedEfi(ctx, std.fs.path.dirname(conf.display) orelse "", plan.efi_updates);
-    printDefaultKernel(ctx, plan);
+    if (!preface.shown) printDefaultKernel(ctx, plan);
     printDrops(ctx.out, plan.drops) catch {};
     printSnapshotSummary(ctx.out, plan) catch {};
     const conf_state: []const u8 = if (plan.new_conf != null) "updated" else "unchanged";
@@ -440,14 +448,6 @@ pub fn refuseBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, booted: sn
         return .ok;
     }
     return outcome.refuse(ctx, mode, "{s}", .{message});
-}
-
-/// `input` without the facts `printInputWarnings` warns about, for the lines of a run that showed them already.
-pub fn withoutInputWarnings(input: plan_mod.SyncInput) plan_mod.SyncInput {
-    var quiet = input;
-    quiet.discovery = .{ .kernels = &.{}, .skipped = &.{} };
-    quiet.efi_dir_missing = null;
-    return quiet;
 }
 
 fn printInputWarnings(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput) void {

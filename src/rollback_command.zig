@@ -120,7 +120,7 @@ const RollbackJob = struct {
             .text = std.fmt.allocPrint(ctx.arena, "roll back to snapshot {d}?", .{self.num}) catch return report.failOutOfMemory(ctx, outcome),
             .action = "roll back",
         };
-        if (ask(ctx, target, conf, &checked.planned.sync_input, planned.plan, checked.preface, question, outcome)) |exit| return exit;
+        if (ask(ctx, target, conf, planned.sync_input, planned.plan, &checked.preface, question, outcome)) |exit| return exit;
         return carryOut(ctx, target, conf, top_level, checked, outcome);
     }
 };
@@ -128,14 +128,14 @@ const RollbackJob = struct {
 const Question = struct { text: []const u8, action: []const u8 };
 
 /// Asks before a run changes anything. Null means go on, otherwise the exit to end the run with. Once the question
-/// has shown the input warnings, `input` leaves them out, so that the rest of the run does not print them again.
+/// has shown the plan, `preface` says so, so that the lines after the run do not repeat it.
 fn ask(
     ctx: *const Context,
     target: state.Target,
     conf: state.Conf,
-    input: *plan_mod.SyncInput,
+    input: plan_mod.SyncInput,
     plan: plan_mod.Plan,
-    preface: report.Preface,
+    preface: *report.Preface,
     question: Question,
     outcome: *Outcome,
 ) ?Exit {
@@ -147,8 +147,8 @@ fn ask(
         },
         .ask => |reader| reader,
     };
-    report.printPlannedActions(ctx, target, conf, input.*, plan, preface);
-    input.* = report.withoutInputWarnings(input.*);
+    report.printPlannedActions(ctx, target, conf, input, plan, preface.*);
+    preface.shown = true;
     ctx.err.print("limen: {s} [y/N] ", .{question.text}) catch {};
     // stdout and stderr are buffered, and the question must be on the screen while limen waits for the answer.
     ctx.out.flush() catch {};
@@ -386,7 +386,8 @@ fn rollbackPreface(
     const copies = planned.copies;
     if (copies.len == 0) return .{
         .planned = try std.mem.concat(arena, u8, &.{ copy, already }),
-        .done = try std.mem.concat(arena, u8, &.{ swapped, already }),
+        .done = swapped,
+        .repeated = already,
         .log = log,
     };
 
@@ -406,12 +407,12 @@ fn rollbackPreface(
     for (copies, copied_names) |file, *name| name.* = file.name;
     return .{
         .planned = try std.mem.concat(arena, u8, &.{ copy, restore_line, replace_line, already }),
-        .done = try std.fmt.allocPrint(arena, "{s}limen: restored {s} from snapshot {d}\n{s}", .{
+        .done = try std.fmt.allocPrint(arena, "{s}limen: restored {s} from snapshot {d}\n", .{
             swapped,
             try restore_command.joinCopies(arena, target, copies),
             num,
-            already,
         }),
+        .repeated = already,
         .log = try std.fmt.allocPrint(arena, "{s}, restored {s}", .{ log, try std.mem.join(arena, " and ", copied_names) }),
     };
 }
@@ -456,7 +457,8 @@ const FinishJob = struct {
         }
         if (delete_old or planned.deleted_kernels.len > 0) {
             const question: Question = .{ .text = "finish the rollback?", .action = "finish" };
-            if (ask(ctx, target, conf, &checked.planned.input, planned.plan, checked.prefaces.preface, question, outcome)) |exit| return exit;
+            if (ask(ctx, target, conf, planned.input, planned.plan, &checked.prefaces.preface, question, outcome)) |exit| return exit;
+            checked.prefaces.old_root_kept.shown = checked.prefaces.preface.shown;
         }
         return carryOutFinish(ctx, target, conf, top_level, checked, outcome);
     }
@@ -1652,9 +1654,10 @@ fn askRollbackTo12(ctx: *const Context, outcome: *Outcome) ?Exit {
         .vmlinuz = .{ .name = "vmlinuz-6.18.60_1", .size = 6 },
         .initramfs = .{ .name = "initramfs-6.18.60_1.img", .size = 9 },
     }};
-    var input: plan_mod.SyncInput = .{ .conf_text = "old\n", .macro_name = "CMDLINE", .title = "Linux", .discovery = .{ .kernels = &kernels, .skipped = &.{} }, .efi = &.{} };
+    const input: plan_mod.SyncInput = .{ .conf_text = "old\n", .macro_name = "CMDLINE", .title = "Linux", .discovery = .{ .kernels = &kernels, .skipped = &.{} }, .efi = &.{} };
     const plan: plan_mod.Plan = .{ .efi_updates = &.{}, .current_conf = "old\n", .new_conf = "new\n", .kernels = &kernels, .skipped = &.{} };
-    return ask(ctx, target, conf, &input, plan, .{}, .{ .text = "roll back to snapshot 12?", .action = "roll back" }, outcome);
+    var preface: report.Preface = .{};
+    return ask(ctx, target, conf, input, plan, &preface, .{ .text = "roll back to snapshot 12?", .action = "roll back" }, outcome);
 }
 
 /// A buffered writer, as stderr is, that passes on to `sink` only what it drains.

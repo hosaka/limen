@@ -1170,8 +1170,8 @@ boot finishes the rollback. A power cut before step 3 leaves at most an unused c
 **Asking first.** After the checks and before the run, `rollback` prints the lines of its dry run, the warnings
 included, without the new limine.conf, and asks `limen: roll back to snapshot 4? [y/N] ` on stderr. `--finish` asks
 the same way, `finish the rollback?`, when it deletes something. `y` or `yes`, in any case, goes on with the run.
-Anything else, or the end of input, fails with `not confirmed, nothing was changed`. The warnings show before the
-question only, the lines after a yes leave them out. When stdin is not a terminal, limen does not read it and
+Anything else, or the end of input, fails with `not confirmed, nothing was changed`. The lines after a yes leave out
+what the plan already showed: the warnings, the files that already match and the default kernel. When stdin is not a terminal, limen does not read it and
 refuses with exit 2, `stdin is not a terminal, add --yes to roll back without asking, nothing was changed`
 (`to finish` for `--finish`), unless `-y` or `--yes` is given, which goes on without asking. `--yes` applies to every
 form of `rollback` and to no other command. The question waits under the lock, so a kernel hook that runs meanwhile
@@ -1212,7 +1212,6 @@ limen: warning: skipped /boot/vmlinuz-6.18.67_1: no modules for 6.18.67_1
 limen: roll back to snapshot 4? [y/N] y
 limen: snapshot 4 is the root now, the old root is /@.old
 limen: restored /boot/vmlinuz-6.18.60_1 and /boot/initramfs-6.18.60_1.img from snapshot 4
-limen: kernel 6.18.60_1 is the default, no older kernels
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 limen: reboot into the Linux entry now, changes made before the reboot stay in /@.old
 limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back

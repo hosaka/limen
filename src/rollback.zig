@@ -506,7 +506,42 @@ fn drawMountinfo(arena: Allocator, smith: *testing.Smith) ![]const mountinfo.Mou
     return mountinfo.parse(arena, text.items);
 }
 
-test "fuzz: rollback paths stay on the top level and a passed check means what it checks" {
+const kernel_versions = [_][]const u8{ "6.18.60_1", "6.18.67_1", "6.12.1_1" };
+
+fn drawKernels(arena: Allocator, smith: *testing.Smith) Allocator.Error![]const layout.Kernel {
+    const kernels = try arena.alloc(layout.Kernel, smith.valueRangeAtMost(u8, 0, 3));
+    for (kernels) |*kernel| {
+        const version = kernel_versions[smith.index(kernel_versions.len)];
+        kernel.* = .{
+            .version = version,
+            .vmlinuz = .{ .name = try std.fmt.allocPrint(arena, "vmlinuz-{s}", .{version}), .size = smith.value(u32) },
+            .initramfs = if (smith.value(bool))
+                .{ .name = try std.fmt.allocPrint(arena, "initramfs-{s}.img", .{version}), .size = smith.value(u32) }
+            else
+                null,
+        };
+    }
+    return kernels;
+}
+
+const esp_names = [_][]const u8{
+    "vmlinuz-6.18.60_1",
+    "initramfs-6.18.60_1.img",
+    "vmlinuz-6.18.67_1",
+    "initramfs-6.18.67_1.img",
+    "vmlinuz-6.12.1_1",
+    "initramfs-6.12.1_1.img",
+    "initramfs-6.18.60_1.img.old",
+    "limine.conf",
+};
+
+fn drawEspFiles(arena: Allocator, smith: *testing.Smith) Allocator.Error![]const layout.EspFile {
+    const files = try arena.alloc(layout.EspFile, smith.valueRangeAtMost(u8, 0, 8));
+    for (files) |*file| file.* = .{ .name = esp_names[smith.index(esp_names.len)], .size = smith.value(u32) };
+    return files;
+}
+
+test "fuzz: rollback paths stay on the top level, a passed check means what it checks, and finish frees what it deletes" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     try testing.fuzz({}, fuzzRollback, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
@@ -523,6 +558,8 @@ fn fuzzRollback(_: void, smith: *testing.Smith) anyerror!void {
         "root=UUID=x",
         "rootflags=subvol=@",
         "rootflags=subvol=/@.broken",
+        "rootflags=subvol=/./@",
+        "rootflags=subvol=/x/../@",
         "rootflags=subvol=",
         "rootflags=subvolid=256",
         "rw",
@@ -532,13 +569,47 @@ fn fuzzRollback(_: void, smith: *testing.Smith) anyerror!void {
     const boot = try drawBoot(arena, smith);
     const prefix = try drawPath(arena, smith);
     const snapshot = try drawPath(arena, smith);
+    const kernels = try drawKernels(arena, smith);
+    const esp_files = try drawEspFiles(arena, smith);
 
     if (replacedRoot(mounts, command_line)) |replaced| {
         try testing.expectEqualStrings(runningRoot(mounts).?, replaced);
         const booted = cmdline.rootflagsSubvol(command_line).?;
         try testing.expect(std.mem.trim(u8, booted, "/").len > 0);
+        try testing.expect(!hasDotComponent(booted));
         try testing.expect(!samePath(replaced, booted));
     }
+
+    const deleted = try skippedFiles(arena, kernels);
+    var listed: usize = 0;
+    for (kernels) |kernel| {
+        try testing.expect(listed < deleted.len);
+        try testing.expectEqualStrings(kernel.vmlinuz.name, deleted[listed]);
+        listed += 1;
+        const initramfs = kernel.initramfs orelse continue;
+        try testing.expect(listed < deleted.len);
+        try testing.expectEqualStrings(initramfs.name, deleted[listed]);
+        listed += 1;
+    }
+    try testing.expectEqual(listed, deleted.len);
+
+    const space = try finishSpace(arena, esp_files, deleted);
+    var freed: u64 = 0;
+    var largest_kept: layout.Sizes = .{ .vmlinuz = 0, .initramfs = 0 };
+    for (esp_files) |file| {
+        const is_deleted = for (deleted) |name| {
+            if (std.mem.eql(u8, name, file.name)) break true;
+        } else false;
+        if (is_deleted) {
+            freed += file.size;
+            continue;
+        }
+        const own = layout.largestFiles(.{ .esp_files = &.{file}, .versions_with_modules = &.{} });
+        largest_kept.vmlinuz = @max(largest_kept.vmlinuz, own.vmlinuz);
+        largest_kept.initramfs = @max(largest_kept.initramfs, own.initramfs);
+    }
+    try testing.expectEqual(freed, space.freed);
+    try testing.expectEqual(largest_kept, space.largest);
 
     for (top.subvolumes) |candidate| {
         for (try nestedIn(arena, top, candidate.path)) |inner| {
@@ -568,6 +639,21 @@ fn fuzzRollback(_: void, smith: *testing.Smith) anyerror!void {
                 try testing.expect(samePath(normal.booted.?, root));
             },
             .replaced => return error.ReplacedPassed,
+        }
+    }
+
+    const running = runningRoot(mounts);
+    if (finishRootProblem(found, running) == null) try testing.expect(running != null and samePath(running.?, root));
+
+    if (undoBootProblem(found, prefix, boot) == null) {
+        try testing.expect(!isInside(prefix, root));
+        switch (boot) {
+            .snapshot => {},
+            .normal => |normal| {
+                try testing.expect(samePath(normal.running.?, root));
+                try testing.expect(samePath(normal.booted.?, root));
+            },
+            .replaced => |replaced| try testing.expect(samePath(replaced, found.broken)),
         }
     }
 

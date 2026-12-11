@@ -1,8 +1,9 @@
 const std = @import("std");
 const testing = std.testing;
 const fuzz_support = @import("fuzz_support.zig");
+const scan = @import("scan.zig");
 
-pub const Command = enum { sync, list, init, capture, eliminate, restore_kernels, verify, rollback, kernel_hook, snapper_plugin };
+pub const Command = enum { sync, list, init, capture, eliminate, restore_kernels, verify, rollback, scan, kernel_hook, snapper_plugin };
 
 pub const Options = struct {
     dry_run: bool = false,
@@ -14,6 +15,7 @@ pub const Options = struct {
     repair: bool = false,
     finish: bool = false,
     undo: bool = false,
+    protocol: ?scan.Protocol = null,
     numbers: []const u32 = &.{},
     plugin_args: []const []const u8 = &.{},
 };
@@ -59,6 +61,11 @@ pub const help_text =
     \\                       after the reboot, deletes the old root and the kernel
     \\                       files the rolled-back root has no modules for. --undo
     \\                       puts the old root back.
+    \\  scan                 Print a Limine entry for each firmware boot entry of
+    \\                       another system, to paste into limine.conf.
+    \\                       --protocol efi|efi_boot_entry writes every entry in
+    \\                       that form (default: efi_boot_entry for Windows, efi
+    \\                       for the rest).
     \\
     \\Integration entry points (run by hooks and plugins, not meant to be typed):
     \\  kernel-hook [<argument>...]
@@ -76,12 +83,13 @@ pub const help_text =
     \\
 ;
 
-const ValueOption = enum { config, root, cmdline };
+const ValueOption = enum { config, root, cmdline, protocol };
 
 const value_options = [_]struct { short: ?[]const u8, long: []const u8, option: ValueOption }{
     .{ .short = "-c", .long = "--config", .option = .config },
     .{ .short = "-r", .long = "--root", .option = .root },
     .{ .short = null, .long = "--cmdline", .option = .cmdline },
+    .{ .short = null, .long = "--protocol", .option = .protocol },
 };
 
 fn takesNumbers(command: Command) bool {
@@ -98,6 +106,7 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
     var options: Options = .{};
     var command: ?Command = null;
     var numbers: std.ArrayList(u32) = .empty;
+    var root_given = false;
 
     var i: usize = 0;
     next_arg: while (i < args.len) : (i += 1) {
@@ -147,8 +156,13 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
             }
             switch (spec.option) {
                 .config => options.config_path = value,
-                .root => options.root = value,
+                .root => {
+                    options.root = value;
+                    root_given = true;
+                },
                 .cmdline => options.cmdline = value,
+                .protocol => options.protocol = std.meta.stringToEnum(scan.Protocol, value) orelse
+                    return usageError(arena, "option '--protocol' takes efi or efi_boot_entry", .{}),
             }
             continue :next_arg;
         }
@@ -176,6 +190,8 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
             .verify
         else if (std.mem.eql(u8, arg, "rollback"))
             .rollback
+        else if (std.mem.eql(u8, arg, "scan"))
+            .scan
         else if (std.mem.eql(u8, arg, "kernel-hook"))
             .kernel_hook
         else if (std.mem.eql(u8, arg, "snapper-plugin"))
@@ -194,6 +210,8 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
     if (options.force and chosen != .capture and chosen != .restore_kernels) {
         return .{ .usage_error = "'--force' only applies to capture and restore-kernels" };
     }
+    if (options.protocol != null and chosen != .scan) return .{ .usage_error = "'--protocol' only applies to scan" };
+    if (root_given and chosen == .scan) return .{ .usage_error = "'--root' does not apply to scan" };
     if (options.repair and chosen != .verify) return .{ .usage_error = "'--repair' only applies to verify" };
     if (options.finish and chosen != .rollback) return .{ .usage_error = "'--finish' only applies to rollback" };
     if (options.undo and chosen != .rollback) return .{ .usage_error = "'--undo' only applies to rollback" };
@@ -285,6 +303,11 @@ test "usage errors" {
         .{ .args = &.{ "sync", "--force" }, .message = "'--force' only applies to capture and restore-kernels" },
         .{ .args = &.{ "sync", "--repair" }, .message = "'--repair' only applies to verify" },
         .{ .args = &.{ "eliminate", "4", "--force" }, .message = "'--force' only applies to capture and restore-kernels" },
+        .{ .args = &.{ "sync", "--protocol", "efi" }, .message = "'--protocol' only applies to scan" },
+        .{ .args = &.{ "scan", "--protocol", "uefi" }, .message = "option '--protocol' takes efi or efi_boot_entry" },
+        .{ .args = &.{ "scan", "--root", "/mnt" }, .message = "'--root' does not apply to scan" },
+        .{ .args = &.{ "--root=/", "scan" }, .message = "'--root' does not apply to scan" },
+        .{ .args = &.{ "scan", "extra" }, .message = "'scan' takes no arguments" },
     };
     for (cases) |c| try testing.expectEqualStrings(c.message, (try parse(arena, c.args)).usage_error);
 }
@@ -324,6 +347,20 @@ test "verify takes --repair" {
     try testing.expectEqual(Command.verify, repaired.run.command);
     try testing.expect(repaired.run.options.repair);
     try testing.expect(!(try parse(arena, &.{"verify"})).run.options.repair);
+}
+
+test "scan takes --protocol" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const plain = try parse(arena, &.{"scan"});
+    try testing.expectEqual(Command.scan, plain.run.command);
+    try testing.expectEqual(@as(?scan.Protocol, null), plain.run.options.protocol);
+    const efi = try parse(arena, &.{ "--protocol", "efi", "scan" });
+    try testing.expectEqual(@as(?scan.Protocol, .efi), efi.run.options.protocol);
+    const entry = try parse(arena, &.{ "scan", "--protocol=efi_boot_entry", "-n", "-v" });
+    try testing.expectEqual(@as(?scan.Protocol, .efi_boot_entry), entry.run.options.protocol);
+    try testing.expect(entry.run.options.dry_run and entry.run.options.verbose);
 }
 
 test "restore-kernels takes one snapshot number and --force" {
@@ -392,13 +429,14 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
     const arena = arena_state.allocator();
 
     const fixed = [_][]const u8{
-        "-h",             "--help",          "-V",          "--version",        "-n",
-        "-v",             "--force",         "-c",          "--config",         "--config=/x",
-        "-r",             "--root=/mnt",     "--cmdline",   "--cmdline=root=x", "--cmdline= ",
-        "--cmdline=a\nb", "sync",            "list",        "init",             "capture",
-        "eliminate",      "restore-kernels", "kernel-hook", "snapper-plugin",   "verify",
-        "4",              "007",             "4294967296",  "-x",               "",
-        "--repair",       "rollback",        "--finish",    "--undo",
+        "-h",             "--help",          "-V",           "--version",        "-n",
+        "-v",             "--force",         "-c",           "--config",         "--config=/x",
+        "-r",             "--root=/mnt",     "--cmdline",    "--cmdline=root=x", "--cmdline= ",
+        "--cmdline=a\nb", "sync",            "list",         "init",             "capture",
+        "eliminate",      "restore-kernels", "kernel-hook",  "snapper-plugin",   "verify",
+        "4",              "007",             "4294967296",   "-x",               "",
+        "--repair",       "rollback",        "--finish",     "--undo",           "scan",
+        "--protocol",     "--protocol=efi",  "--protocol=x",
     };
     var random_bufs: [8][32]u8 = undefined;
     var args: [8][]const u8 = undefined;
@@ -433,6 +471,8 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
             }
             if (options.force) try testing.expect(command == .capture or command == .restore_kernels);
             if (options.repair) try testing.expectEqual(Command.verify, command);
+            if (options.protocol != null) try testing.expectEqual(Command.scan, command);
+            if (command == .scan) try testing.expectEqualStrings("/", options.root);
             if (options.plugin_args.len > 0) try testing.expectEqual(Command.snapper_plugin, command);
         },
     }

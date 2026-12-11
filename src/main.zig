@@ -3,6 +3,7 @@ const build_options = @import("build_options");
 const cli = @import("cli.zig");
 const commands = @import("commands.zig");
 const list_command = @import("list_command.zig");
+const scan_command = @import("scan_command.zig");
 const verify_command = @import("verify_command.zig");
 const init_command = @import("init_command.zig");
 const report = @import("report.zig");
@@ -85,13 +86,14 @@ pub fn main(init: std.process.Init) !void {
                 .restore_kernels => "restore-kernels",
                 .verify => "verify",
                 .rollback => if (options.finish) "rollback --finish" else if (options.undo) "rollback --undo" else "rollback",
+                .scan => "scan",
                 .kernel_hook => "kernel-hook",
                 .snapper_plugin => "snapper-plugin",
             };
             const privileged = std.os.linux.geteuid() == 0;
             // The integration entry points first find out whether they apply, then check for root themselves.
             const entry_point = command == .kernel_hook or command == .snapper_plugin;
-            const reads_only = command == .list or (command == .verify and !options.repair);
+            const reads_only = command == .list or command == .scan or (command == .verify and !options.repair);
             if (command == .rollback and !privileged) {
                 report.printRollbackNeedsRoot(stderr, command_name);
                 break :blk 1;
@@ -123,6 +125,7 @@ pub fn main(init: std.process.Init) !void {
                 .restore_kernels => restore_command.restoreKernels(&ctx, options.numbers[0], options.force),
                 .verify => verify_command.verify(&ctx, options.repair),
                 .rollback => rollback_command.dispatch(&ctx, options),
+                .scan => scan_command.scan(&ctx, options.protocol),
                 .kernel_hook => commands.sync(&ctx, .hook),
                 .snapper_plugin => snapshot_commands.snapperPlugin(&ctx, options.plugin_args),
             });
@@ -209,4 +212,5 @@ test {
     _ = @import("btrfs.zig");
     _ = @import("join.zig");
     _ = @import("scan.zig");
+    _ = @import("scan_command.zig");
 }

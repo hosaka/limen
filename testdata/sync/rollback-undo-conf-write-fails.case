@@ -10,12 +10,12 @@ var/log/
 .snapshots/
 top/@/etc/marker <<< copy of 12
 top/@/usr/lib/modules/6.18.60_1/modules.builtin
-top/@.broken/etc/marker <<< old root
-top/@.broken/usr/lib/modules/6.18.67_1/modules.builtin
-top/@.broken/usr/lib/modules/6.18.60_1/modules.builtin
+top/@.old/etc/marker <<< old root
+top/@.old/usr/lib/modules/6.18.67_1/modules.builtin
+top/@.old/usr/lib/modules/6.18.60_1/modules.builtin
 --- top level
 subvolume /@ 262
-subvolume /@.broken 256
+subvolume /@.old 256
 --- mountinfo
 28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=262,subvol=/@
 33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
@@ -40,7 +40,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- error
-limen: could not write /boot/EFI/limine/limine.conf.old: is a directory, /boot/EFI/limine/limine.conf is unchanged and /@ and /@.broken are as they were
+limen: could not write /boot/EFI/limine/limine.conf.old: is a directory, /boot/EFI/limine/limine.conf is unchanged and /@ and /@.old are as they were
 --- stdout
 --- log
-rollback --undo: error: could not write /boot/EFI/limine/limine.conf.old: is a directory, /boot/EFI/limine/limine.conf is unchanged and /@ and /@.broken are as they were
+rollback --undo: error: could not write /boot/EFI/limine/limine.conf.old: is a directory, /boot/EFI/limine/limine.conf is unchanged and /@ and /@.old are as they were

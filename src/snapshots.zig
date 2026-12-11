@@ -1181,12 +1181,12 @@ test "a normal boot whose root subvolume was exchanged is the replaced-root stat
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const mounts =
-        \\28 1 0:26 /@.broken / rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=256,subvol=/@.broken
+        \\28 1 0:26 /@.old / rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=256,subvol=/@.old
         \\35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/nvme1n1p3 rw,subvolid=259,subvol=/@snapshots
         \\
     ;
     const env = try environment(arena_state.allocator(), .{}, .{ .mountinfo = mounts, .cmdline = "root=UUID=x rootflags=subvol=/@ rw\n" }, true);
-    try testing.expectEqualStrings("/@.broken", env.booted.replaced_root);
+    try testing.expectEqualStrings("/@.old", env.booted.replaced_root);
     try expectPrefix("/@snapshots", env);
 }
 

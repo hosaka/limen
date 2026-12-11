@@ -295,7 +295,7 @@ test "child paths join the lookup's path and name" {
 test "a name is one component that fits the kernel's buffer" {
     var buf: [subvol_name_max + 1]u8 = undefined;
     const long: [subvol_name_max + 1]u8 = @splat('x');
-    try testing.expectEqualStrings("@.broken", try nameZ(&buf, "@.broken"));
+    try testing.expectEqualStrings("@.old", try nameZ(&buf, "@.old"));
     try testing.expectEqual(subvol_name_max, (try nameZ(&buf, long[0..subvol_name_max])).len);
     for ([_][]const u8{ "", ".", "..", "a/b", "a\x00b" }) |name| {
         try testing.expectError(error.BadPathName, nameZ(&buf, name));

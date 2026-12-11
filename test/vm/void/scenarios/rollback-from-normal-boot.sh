@@ -37,13 +37,13 @@ before=$(esp_and_subvolumes)
 vm_run "limen rollback --dry-run $N"
 assert_eq 0 "$VM_STATUS" "the status of limen rollback --dry-run $N: $VM_STDERR"
 assert_contains $'\n'"$VM_STDOUT"$'\n' \
-  $'\n'"limen: would copy /@snapshots/$N/snapshot to /@.broken and exchange it with /@"$'\n' \
+  $'\n'"limen: would copy /@snapshots/$N/snapshot to /@.old and exchange it with /@"$'\n' \
   "the output of limen rollback --dry-run $N"
 assert_contains $'\n'"$VM_STDOUT"$'\n' \
   $'\n'"limen: would restore /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N"$'\n' \
   "the output of limen rollback --dry-run $N"
 assert_contains $'\n'"$VM_STDERR"$'\n' \
-  $'\n'"limen: warning: /@/var/lib/machines is a subvolume, which snapshot $N does not contain, it stays in /@.broken"$'\n' \
+  $'\n'"limen: warning: /@/var/lib/machines is a subvolume, which snapshot $N does not contain, it stays in /@.old"$'\n' \
   "the errors of limen rollback --dry-run $N"
 after=$(esp_and_subvolumes)
 assert_eq "$before" "$after" "limine.conf, /boot and the subvolumes after limen rollback --dry-run $N"
@@ -60,8 +60,8 @@ assert_eq "$conf_before" "$conf_after" "limine.conf after the failed rollback"
 mounts=$(vm_ok "cat /proc/self/mountinfo")
 assert_eq /@ "$(mount_field "$mounts" / 4)" "the btrfs subvolume of / after the failed rollback"
 vm_ok "mount -o subvolid=5 $device /mnt"
-vm_run "test -e /mnt/@.broken"
-assert_eq 1 "$VM_STATUS" "the status of 'test -e /mnt/@.broken' after the failed rollback"
+vm_run "test -e /mnt/@.old"
+assert_eq 1 "$VM_STATUS" "the status of 'test -e /mnt/@.old' after the failed rollback"
 top_root_id=$(vm_ok "btrfs inspect-internal rootid /mnt/@")
 assert_eq "$old_root_id" "$top_root_id" "the subvolume id of /@ after the failed rollback"
 vm_ok "umount /mnt"
@@ -71,21 +71,21 @@ assert_eq 0 "$VM_STATUS" "the status of limen sync after the failed rollback: $V
 [[ ${VM_STDOUT##*$'\n'} == *unchanged ]] || fail "limen sync after the failed rollback changed something:"$'\n'"$VM_STDOUT"
 
 rolled_back=$(vm_ok "limen rollback $N")
-assert_eq "limen: snapshot $N is the root now, the old root is /@.broken
+assert_eq "limen: snapshot $N is the root now, the old root is /@.old
 limen: restored /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N
 limen: kernel $V is the default, no older kernels
 limen: $conf updated, previous version in limine.conf.old
-limen: reboot into the first entry now, changes made before the reboot stay in /@.broken
+limen: reboot into the first entry now, changes made before the reboot stay in /@.old
 limen: once the system works, regenerate the initramfs of kernel $V and run 'limen rollback --finish'" \
   "$rolled_back" "the output of limen rollback $N"
 mounts=$(vm_ok "cat /proc/self/mountinfo")
-assert_eq /@.broken "$(mount_field "$mounts" / 4)" "the btrfs subvolume of / after limen rollback $N"
+assert_eq /@.old "$(mount_field "$mounts" / 4)" "the btrfs subvolume of / after limen rollback $N"
 log=$(void_last_log_line)
-[[ $log == "rollback: rolled back to $N, the old root is /@.broken"* ]] ||
+[[ $log == "rollback: rolled back to $N, the old root is /@.old"* ]] ||
   fail "the log line of limen rollback $N: '$log'"
 conf_rolled_back=$(vm_ok "sha256sum $conf")
 
-replaced="the running root is /@.broken now, reboot first, the ESP was not changed"
+replaced="the running root is /@.old now, reboot first, the ESP was not changed"
 vm_run "limen sync"
 assert_eq 1 "$VM_STATUS" "the status of limen sync before the reboot"
 assert_eq "limen: $replaced" "$VM_STDERR" "the errors of limen sync before the reboot"
@@ -120,25 +120,25 @@ assert_eq 0 "$VM_STATUS" "the status of limen sync after the rollback: $VM_STDER
 
 before=$(esp_and_subvolumes)
 vm_run "limen rollback $N"
-assert_eq 1 "$VM_STATUS" "the status of limen rollback $N with /@.broken present"
-assert_eq "limen: /@.broken exists from an earlier rollback, run 'limen rollback --finish' to delete it, nothing was changed" \
-  "$VM_STDERR" "the errors of limen rollback $N with /@.broken present"
+assert_eq 1 "$VM_STATUS" "the status of limen rollback $N with /@.old present"
+assert_eq "limen: /@.old exists from an earlier rollback, run 'limen rollback --finish' to delete it, nothing was changed" \
+  "$VM_STDERR" "the errors of limen rollback $N with /@.old present"
 after=$(esp_and_subvolumes)
-assert_eq "$before" "$after" "limine.conf, /boot and the subvolumes after limen rollback $N with /@.broken present"
+assert_eq "$before" "$after" "limine.conf, /boot and the subvolumes after limen rollback $N with /@.old present"
 
 vm_run "limen rollback --finish"
-assert_eq 1 "$VM_STATUS" "the status of limen rollback --finish with a subvolume in /@.broken"
-assert_eq "limen: /@.broken/var/lib/machines is a subvolume, move it into /@ or delete it, nothing was changed" \
-  "$VM_STDERR" "the errors of limen rollback --finish with a subvolume in /@.broken"
+assert_eq 1 "$VM_STATUS" "the status of limen rollback --finish with a subvolume in /@.old"
+assert_eq "limen: /@.old/var/lib/machines is a subvolume, move it into /@ or delete it, nothing was changed" \
+  "$VM_STDERR" "the errors of limen rollback --finish with a subvolume in /@.old"
 # Inside one mount, btrfs renames a subvolume from one parent subvolume into another.
 vm_ok "mount -o subvolid=5 $device /mnt && rmdir /mnt/@/var/lib/machines &&
-  mv /mnt/@.broken/var/lib/machines /mnt/@/var/lib/machines"
-broken_id=$(vm_ok "btrfs inspect-internal rootid /mnt/@.broken")
-vm_ok "btrfs subvolume set-default $broken_id /mnt"
+  mv /mnt/@.old/var/lib/machines /mnt/@/var/lib/machines"
+old_id=$(vm_ok "btrfs inspect-internal rootid /mnt/@.old")
+vm_ok "btrfs subvolume set-default $old_id /mnt"
 vm_run "limen rollback --finish"
-assert_eq 1 "$VM_STATUS" "the status of limen rollback --finish with /@.broken the default subvolume"
-assert_eq "limen: /@.broken is the default subvolume of the file system, make /@ the default first with 'btrfs subvolume set-default /', nothing was changed" \
-  "$VM_STDERR" "the errors of limen rollback --finish with /@.broken the default subvolume"
+assert_eq 1 "$VM_STATUS" "the status of limen rollback --finish with /@.old the default subvolume"
+assert_eq "limen: /@.old is the default subvolume of the file system, make /@ the default first with 'btrfs subvolume set-default /', nothing was changed" \
+  "$VM_STDERR" "the errors of limen rollback --finish with /@.old the default subvolume"
 for path in "/boot/vmlinuz-$O" "/boot/initramfs-$O.img"; do
   vm_run "test -e $path"
   assert_eq 0 "$VM_STATUS" "the status of 'test -e $path' after limen rollback --finish refused"
@@ -147,14 +147,14 @@ vm_ok "btrfs subvolume set-default 5 /mnt && umount /mnt"
 
 finished=$(vm_ok "limen rollback --finish")
 assert_eq "limen: deleted /boot/vmlinuz-$O and /boot/initramfs-$O.img (no modules for $O)
-limen: deleted the old root /@.broken" "$(sed -n 1,2p <<<"$finished")" "the first lines of limen rollback --finish"
+limen: deleted the old root /@.old" "$(sed -n 1,2p <<<"$finished")" "the first lines of limen rollback --finish"
 for path in "/boot/vmlinuz-$O" "/boot/initramfs-$O.img"; do
   vm_run "test -e $path"
   assert_eq 1 "$VM_STATUS" "the status of 'test -e $path' after limen rollback --finish"
 done
 vm_ok "mount -o subvolid=5 $device /mnt"
-vm_run "test -e /mnt/@.broken"
-assert_eq 1 "$VM_STATUS" "the status of 'test -e /mnt/@.broken' after limen rollback --finish"
+vm_run "test -e /mnt/@.old"
+assert_eq 1 "$VM_STATUS" "the status of 'test -e /mnt/@.old' after limen rollback --finish"
 vm_ok "umount /mnt"
 vm_run "limen sync"
 assert_eq 0 "$VM_STATUS" "the status of limen sync after limen rollback --finish: $VM_STDERR"

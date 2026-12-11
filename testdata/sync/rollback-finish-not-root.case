@@ -8,16 +8,16 @@ run/
 var/log/
 .snapshots/
 top/@/etc/marker <<< rolled back root
-top/@.broken/etc/marker <<< old root
+top/@.old/etc/marker <<< old root
 --- top level
 subvolume /@ 262
-subvolume /@.broken 256
+subvolume /@.old 256
 --- mountinfo
-28 1 0:26 /@.broken / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@.broken
+28 1 0:26 /@.old / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@.old
 33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
 35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=259,subvol=/@snapshots
 --- cmdline
-root=UUID=abc rootflags=subvol=/@.broken rw quiet
+root=UUID=abc rootflags=subvol=/@.old rw quiet
 --- command
 rollback --finish
 --- limine.conf
@@ -36,7 +36,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- error
-limen: the running root is /@.broken, but ${CMDLINE} boots /@, nothing was changed
+limen: the running root is /@.old, but ${CMDLINE} boots /@, nothing was changed
 --- stdout
 --- log
-rollback --finish: error: the running root is /@.broken, but ${CMDLINE} boots /@, nothing was changed
+rollback --finish: error: the running root is /@.old, but ${CMDLINE} boots /@, nothing was changed

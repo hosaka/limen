@@ -33,7 +33,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- error
-limen: no rollback to undo, /@.broken does not exist, nothing was changed
+limen: no rollback to undo, /@.old does not exist, nothing was changed
 --- stdout
 --- log
-rollback --undo: error: no rollback to undo, /@.broken does not exist, nothing was changed
+rollback --undo: error: no rollback to undo, /@.old does not exist, nothing was changed

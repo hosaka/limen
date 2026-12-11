@@ -28,10 +28,10 @@ assert_contains $'\n'"$planned"$'\n' \
   $'\n'"limen: would restore /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N"$'\n' \
   "the output of limen --dry-run restore-kernels $N"
 
-# The procedure of appendix 17.5: the snapshot becomes the new @, and the old root stays aside as @.broken.
+# The procedure of appendix 17.5: the snapshot becomes the new @, and the old root stays aside as @.old.
 device=$(vm_ok "findmnt -n -v -o SOURCE /.snapshots")
 vm_ok "mount -o subvolid=5 $device /mnt"
-vm_ok "mv /mnt/@ /mnt/@.broken && btrfs subvolume snapshot /mnt/@snapshots/$N/snapshot /mnt/@"
+vm_ok "mv /mnt/@ /mnt/@.old && btrfs subvolume snapshot /mnt/@snapshots/$N/snapshot /mnt/@"
 restored=$(vm_ok "limen restore-kernels $N")
 assert_contains $'\n'"$restored"$'\n' \
   $'\n'"limen: restored /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N"$'\n' \

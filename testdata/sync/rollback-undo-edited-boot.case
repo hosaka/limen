@@ -11,11 +11,11 @@ var/log/
 top/@/etc/marker <<< old root
 top/@/usr/lib/modules/6.18.67_1/modules.builtin
 top/@/usr/lib/modules/6.18.60_1/modules.builtin
-top/@.broken/etc/marker <<< copy of 12
-top/@.broken/usr/lib/modules/6.18.60_1/modules.builtin
+top/@.old/etc/marker <<< copy of 12
+top/@.old/usr/lib/modules/6.18.60_1/modules.builtin
 --- top level
 subvolume /@ 256
-subvolume /@.broken 262
+subvolume /@.old 262
 --- mountinfo
 28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@
 33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022

@@ -19,7 +19,7 @@ initramfs 7b240eedc600957ebeb0e2b9b1c8b57a77267143a90e44e43842991414f0b2e4287808
 subvolume /@ 256
 subvolume /@snapshots/12/snapshot 260
 --- mountinfo
-28 1 0:26 /@.broken / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@.broken
+28 1 0:26 /@.old / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@.old
 33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
 35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=259,subvol=/@snapshots
 --- cmdline
@@ -42,7 +42,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- error
-limen: the running root is /@.broken now, reboot first, the ESP was not changed
+limen: the running root is /@.old now, reboot first, the ESP was not changed
 --- stdout
 --- log
-rollback: error: the running root is /@.broken now, reboot first, the ESP was not changed
+rollback: error: the running root is /@.old now, reboot first, the ESP was not changed

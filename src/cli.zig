@@ -56,7 +56,7 @@ pub const help_text =
     \\                       damaged store files from matching ESP files, drops the
     \\                       entries it cannot repair and does what sync does.
     \\  rollback [<N>]       Make a writable copy of snapshot N the root subvolume,
-    \\                       keep the old root as <root>.broken and restore N's
+    \\                       keep the old root as <root>.old and restore N's
     \\                       kernels (without N: the booted snapshot). --finish,
     \\                       after the reboot, deletes the old root and the kernel
     \\                       files the rolled-back root has no modules for. --undo

@@ -869,14 +869,14 @@ test "the kernels input takes the modules from the system given" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try populate(tmp.dir, "BOOTX64.EFI");
-    try test_support.writeFile(tmp.dir, "top/@.broken/usr/lib/modules/6.18.60_1/modules.builtin", "");
+    try test_support.writeFile(tmp.dir, "top/@.old/usr/lib/modules/6.18.60_1/modules.builtin", "");
     const target = try openFixture(arena, tmp.dir, .{});
     defer target.esp.close(testing.io);
     defer target.conf.?.dir.close(testing.io);
-    const system = try tmp.dir.openDir(testing.io, "top/@.broken", .{});
+    const system = try tmp.dir.openDir(testing.io, "top/@.old", .{});
     defer system.close(testing.io);
     var failure: ReadFailure = undefined;
-    const input = try readKernelsInput(testing.io, arena, target, "conf\n", .{}, system, "/@.broken", &failure);
+    const input = try readKernelsInput(testing.io, arena, target, "conf\n", .{}, system, "/@.old", &failure);
     try testing.expectEqualStrings("conf\n", input.conf_text);
     try testing.expectEqualStrings("CMDLINE", input.macro_name);
     try testing.expectEqualStrings("Test Linux", input.title);

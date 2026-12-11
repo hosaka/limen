@@ -6,19 +6,19 @@ O=$(void_repo_version linux6.12)
 marker=/root/rollback-marker
 conf=/boot/EFI/limine/limine.conf
 
-# assert_finished <what> <deleted version>: limen rollback --finish deletes the version's kernel files and /@.broken.
+# assert_finished <what> <deleted version>: limen rollback --finish deletes the version's kernel files and /@.old.
 assert_finished() {
   local finished path
   finished=$(vm_ok "limen rollback --finish") || return
   assert_eq "limen: deleted /boot/vmlinuz-$2 and /boot/initramfs-$2.img (no modules for $2)
-limen: deleted the old root /@.broken" "$(sed -n 1,2p <<<"$finished")" "the first lines of limen rollback --finish $1" || return
+limen: deleted the old root /@.old" "$(sed -n 1,2p <<<"$finished")" "the first lines of limen rollback --finish $1" || return
   for path in "/boot/vmlinuz-$2" "/boot/initramfs-$2.img"; do
     vm_run "test -e $path" || return
     assert_eq 1 "$VM_STATUS" "the status of 'test -e $path' after limen rollback --finish $1" || return
   done
   vm_ok "mount -o subvolid=5 $device /mnt" || return
-  vm_run "test -e /mnt/@.broken" || return
-  assert_eq 1 "$VM_STATUS" "the status of 'test -e /mnt/@.broken' after limen rollback --finish $1" || return
+  vm_run "test -e /mnt/@.old" || return
+  assert_eq 1 "$VM_STATUS" "the status of 'test -e /mnt/@.old' after limen rollback --finish $1" || return
   vm_ok "umount /mnt"
 }
 
@@ -49,10 +49,10 @@ void_replace_kernel "$V" "$O"
 
 vm_ok "limen rollback $N"
 undone=$(vm_ok "limen rollback --undo")
-assert_eq "limen: exchanged /@ and /@.broken, /@ is the root from before the rollback
+assert_eq "limen: exchanged /@ and /@.old, /@ is the root from before the rollback
 limen: kernel $O is the default, no older kernels
 limen: $conf updated, previous version in limine.conf.old
-limen: regenerate the initramfs of kernel $O, then run 'limen rollback --finish' to delete /@.broken" \
+limen: regenerate the initramfs of kernel $O, then run 'limen rollback --finish' to delete /@.old" \
   "$undone" "the output of limen rollback --undo before the reboot"
 mounts=$(vm_ok "cat /proc/self/mountinfo")
 assert_eq /@ "$(mount_field "$mounts" / 4)" "the btrfs subvolume of / after limen rollback --undo before the reboot"
@@ -61,7 +61,7 @@ assert_finished "after limen rollback --undo before the reboot" "$V"
 
 boot_snapshot_entry
 rolled_back=$(vm_ok "limen rollback")
-assert_eq "limen: snapshot $N is the root now, the old root is /@.broken
+assert_eq "limen: snapshot $N is the root now, the old root is /@.old
 limen: restored /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N
 limen: kernel $V is the default, no older kernels
 limen: $conf updated, previous version in limine.conf.old
@@ -82,10 +82,10 @@ assert_sync_unchanged "after the rollback"
 
 boot_snapshot_entry
 undone=$(vm_ok "limen rollback --undo")
-assert_eq "limen: exchanged /@ and /@.broken, /@ is the root from before the rollback
+assert_eq "limen: exchanged /@ and /@.old, /@ is the root from before the rollback
 limen: kernel $O is the default, no older kernels
 limen: $conf updated, previous version in limine.conf.old
-limen: reboot into the first entry, regenerate the initramfs of kernel $O, then run 'limen rollback --finish' to delete /@.broken" \
+limen: reboot into the first entry, regenerate the initramfs of kernel $O, then run 'limen rollback --finish' to delete /@.old" \
   "$undone" "the output of limen rollback --undo in a boot of snapshot $N"
 void_clear_default_entry
 vm_reboot || fail "the old root did not boot after limen rollback --undo, the console ends with:"$'\n'"$(console_tail)"

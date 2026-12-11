@@ -8,10 +8,10 @@ run/
 var/log/
 .snapshots/
 top/@/etc/marker <<< rolled back root
-top/@.broken/etc/marker <<< old root
+top/@.old/etc/marker <<< old root
 --- top level
 subvolume /@ 262
-subvolume /@.broken 256
+subvolume /@.old 256
 --- mountinfo
 28 1 0:50 / / rw,relatime - overlay overlay rw,lowerdir=/run/rootfsbase,upperdir=/run/overlayfs,workdir=/run/ovlwork
 33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022

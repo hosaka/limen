@@ -6,7 +6,7 @@ const fuzz_support = @import("fuzz_support.zig");
 const layout = @import("layout.zig");
 const mountinfo = @import("mountinfo.zig");
 
-const broken_suffix = ".broken";
+const old_suffix = ".old";
 
 /// Compares by component: the kernel shows `/a/b` in mountinfo whatever slashes the command line wrote.
 pub fn samePath(a: []const u8, b: []const u8) bool {
@@ -30,7 +30,7 @@ pub fn isInside(path: []const u8, dir: []const u8) bool {
     return true;
 }
 
-pub const Names = struct { root: []const u8, broken: []const u8 };
+pub const Names = struct { root: []const u8, old: []const u8 };
 
 /// Whether a component of `path` is `.` or `..`, which the kernel resolves when it mounts the path.
 fn hasDotComponent(path: []const u8) bool {
@@ -53,7 +53,7 @@ pub fn names(arena: Allocator, macro_value: []const u8) Allocator.Error!?Names {
     if (root.items.len == 0) return null;
     return .{
         .root = root.items,
-        .broken = try std.mem.concat(arena, u8, &.{ root.items, broken_suffix }),
+        .old = try std.mem.concat(arena, u8, &.{ root.items, old_suffix }),
     };
 }
 
@@ -130,10 +130,10 @@ pub const Problem = union(enum) {
     running_root: struct { running: []const u8, root: []const u8 },
     boot_not_root: []const u8,
     not_subvolume: []const u8,
-    broken_exists: []const u8,
-    no_broken: []const u8,
-    nested_in_broken: struct { nested: []const []const u8, root: []const u8 },
-    broken_is_default: Names,
+    old_exists: []const u8,
+    no_old: []const u8,
+    nested_in_old: struct { nested: []const []const u8, root: []const u8 },
+    old_is_default: Names,
 };
 
 fn runsFrom(running: ?[]const u8, path: []const u8) bool {
@@ -162,7 +162,7 @@ pub fn rollbackBootProblem(root_names: Names, subvol_prefix: []const u8, boot: B
 pub fn rollbackTopProblem(root_names: Names, snapshot: []const u8, top: Top) ?Problem {
     if (entryAt(top, root_names.root) != .subvolume) return .{ .not_subvolume = root_names.root };
     if (entryAt(top, snapshot) != .subvolume) return .{ .not_subvolume = snapshot };
-    if (entryAt(top, root_names.broken) != .absent) return .{ .broken_exists = root_names.broken };
+    if (entryAt(top, root_names.old) != .absent) return .{ .old_exists = root_names.old };
     return null;
 }
 
@@ -171,20 +171,20 @@ pub fn finishRootProblem(root_names: Names, running: ?[]const u8) ?Problem {
     return .{ .running_root = .{ .running = running orelse "", .root = root_names.root } };
 }
 
-pub const FinishTop = union(enum) { delete_broken: bool, problem: Problem };
+pub const FinishTop = union(enum) { delete_old: bool, problem: Problem };
 
 pub fn finishTop(arena: Allocator, root_names: Names, top: Top) Allocator.Error!FinishTop {
-    const id = switch (entryAt(top, root_names.broken)) {
-        .absent => return .{ .delete_broken = false },
-        .other => return .{ .problem = .{ .not_subvolume = root_names.broken } },
+    const id = switch (entryAt(top, root_names.old)) {
+        .absent => return .{ .delete_old = false },
+        .other => return .{ .problem = .{ .not_subvolume = root_names.old } },
         .subvolume => |id| id,
     };
-    const nested = try nestedIn(arena, top, root_names.broken);
+    const nested = try nestedIn(arena, top, root_names.old);
     if (nested.len > 0) {
-        return .{ .problem = .{ .nested_in_broken = .{ .nested = nested, .root = root_names.root } } };
+        return .{ .problem = .{ .nested_in_old = .{ .nested = nested, .root = root_names.root } } };
     }
-    if (id == top.default_id) return .{ .problem = .{ .broken_is_default = root_names } };
-    return .{ .delete_broken = true };
+    if (id == top.default_id) return .{ .problem = .{ .old_is_default = root_names } };
+    return .{ .delete_old = true };
 }
 
 pub fn undoBootProblem(root_names: Names, subvol_prefix: []const u8, boot: Boot) ?Problem {
@@ -192,7 +192,7 @@ pub fn undoBootProblem(root_names: Names, subvol_prefix: []const u8, boot: Boot)
     return switch (boot) {
         .snapshot => null,
         .normal => |normal| normalBootProblem(root_names, normal),
-        .replaced => |replaced| if (samePath(replaced, root_names.broken))
+        .replaced => |replaced| if (samePath(replaced, root_names.old))
             null
         else
             .{ .running_root = .{ .running = replaced, .root = root_names.root } },
@@ -201,9 +201,9 @@ pub fn undoBootProblem(root_names: Names, subvol_prefix: []const u8, boot: Boot)
 
 pub fn undoTopProblem(root_names: Names, top: Top) ?Problem {
     if (entryAt(top, root_names.root) != .subvolume) return .{ .not_subvolume = root_names.root };
-    return switch (entryAt(top, root_names.broken)) {
-        .absent => .{ .no_broken = root_names.broken },
-        .other => .{ .not_subvolume = root_names.broken },
+    return switch (entryAt(top, root_names.old)) {
+        .absent => .{ .no_old = root_names.old },
+        .other => .{ .not_subvolume = root_names.old },
         .subvolume => null,
     };
 }
@@ -255,7 +255,7 @@ fn namesOf(arena: Allocator, macro_value: []const u8) !Names {
     return (try names(arena, macro_value)).?;
 }
 
-const fixture: Names = .{ .root = "/@", .broken = "/@.broken" };
+const fixture: Names = .{ .root = "/@", .old = "/@.old" };
 
 fn btrfsRoot(subvol: []const u8) mountinfo.Mount {
     return .{ .dev = "0:30", .root = "/", .mount_point = "/", .fstype = "btrfs", .source = "/dev/sda2", .subvol = subvol };
@@ -268,10 +268,10 @@ test "the root names come from the last rootflags of the macro" {
 
     const plain = (try names(arena, "root=UUID=x rootflags=subvol=@,compress=zstd rw")).?;
     try testing.expectEqualStrings("/@", plain.root);
-    try testing.expectEqualStrings("/@.broken", plain.broken);
+    try testing.expectEqualStrings("/@.old", plain.old);
     const slashes = (try names(arena, "rootflags=subvol=/a//b/")).?;
     try testing.expectEqualStrings("/a/b", slashes.root);
-    try testing.expectEqualStrings("/a/b.broken", slashes.broken);
+    try testing.expectEqualStrings("/a/b.old", slashes.old);
     try testing.expectEqual(null, try names(arena, "rootflags=subvol=/"));
     try testing.expectEqual(null, try names(arena, "rootflags=subvol=/@/../x"));
     try testing.expectEqual(null, try names(arena, "rootflags=subvol=/./x"));
@@ -289,16 +289,16 @@ test "the snapshot path joins the prefix, the number and the leaf" {
 
 test "the replaced root needs a boot subvolume that differs from the running one" {
     const command_line = "root=UUID=x rootflags=subvol=/@ rw";
-    try testing.expectEqualStrings("/@.broken", replacedRoot(&.{btrfsRoot("/@.broken")}, command_line).?);
+    try testing.expectEqualStrings("/@.old", replacedRoot(&.{btrfsRoot("/@.old")}, command_line).?);
     try testing.expectEqual(null, replacedRoot(&.{btrfsRoot("@")}, command_line));
-    try testing.expectEqual(null, replacedRoot(&.{btrfsRoot("/@.broken")}, "root=UUID=x rw"));
-    try testing.expectEqual(null, replacedRoot(&.{btrfsRoot("/@.broken")}, "rootflags=subvolid=256"));
+    try testing.expectEqual(null, replacedRoot(&.{btrfsRoot("/@.old")}, "root=UUID=x rw"));
+    try testing.expectEqual(null, replacedRoot(&.{btrfsRoot("/@.old")}, "rootflags=subvolid=256"));
     try testing.expectEqual(null, replacedRoot(&.{btrfsRoot("/@")}, "rootflags=subvol=/./@"));
     try testing.expectEqual(null, replacedRoot(&.{btrfsRoot("/@")}, "rootflags=subvol=/x/../@"));
-    var overlay = btrfsRoot("/@.broken");
+    var overlay = btrfsRoot("/@.old");
     overlay.fstype = "overlay";
     try testing.expectEqual(null, replacedRoot(&.{overlay}, command_line));
-    var ext4 = btrfsRoot("/@.broken");
+    var ext4 = btrfsRoot("/@.old");
     ext4.fstype = "ext4";
     ext4.subvol = null;
     try testing.expectEqual(null, replacedRoot(&.{ext4}, command_line));
@@ -343,12 +343,12 @@ test "rollback needs the root and the snapshot as subvolumes and no old root" {
     try testing.expectEqualStrings(snapshot, no_snapshot.not_subvolume);
 
     const both: []const Subvolume = &.{ .{ .path = "/@", .id = 256 }, .{ .path = snapshot, .id = 300 } };
-    const other_broken = rollbackTopProblem(fixture, snapshot, .{ .subvolumes = both, .others = &.{"/@.broken"} }).?;
-    try testing.expectEqualStrings("/@.broken", other_broken.broken_exists);
+    const other_old = rollbackTopProblem(fixture, snapshot, .{ .subvolumes = both, .others = &.{"/@.old"} }).?;
+    try testing.expectEqualStrings("/@.old", other_old.old_exists);
 
-    const with_broken: []const Subvolume = &.{ .{ .path = "/@", .id = 256 }, .{ .path = snapshot, .id = 300 }, .{ .path = "/@.broken", .id = 301 } };
-    const subvolume_broken = rollbackTopProblem(fixture, snapshot, .{ .subvolumes = with_broken }).?;
-    try testing.expectEqualStrings("/@.broken", subvolume_broken.broken_exists);
+    const with_old: []const Subvolume = &.{ .{ .path = "/@", .id = 256 }, .{ .path = snapshot, .id = 300 }, .{ .path = "/@.old", .id = 301 } };
+    const subvolume_old = rollbackTopProblem(fixture, snapshot, .{ .subvolumes = with_old }).?;
+    try testing.expectEqualStrings("/@.old", subvolume_old.old_exists);
 
     try testing.expectEqual(null, rollbackTopProblem(fixture, snapshot, .{ .subvolumes = both }));
 }
@@ -362,14 +362,14 @@ test "nested subvolumes are the direct ones inside a path" {
         .{ .path = "/@/a", .id = 300 },
         .{ .path = "/@/a/b", .id = 301 },
         .{ .path = "/@b", .id = 302 },
-        .{ .path = "/@.broken/x", .id = 303 },
+        .{ .path = "/@.old/x", .id = 303 },
     } };
     const in_root = try nestedIn(arena, top, "/@");
     try testing.expectEqual(1, in_root.len);
     try testing.expectEqualStrings("/@/a", in_root[0]);
-    const in_broken = try nestedIn(arena, top, "/@.broken");
-    try testing.expectEqual(1, in_broken.len);
-    try testing.expectEqualStrings("/@.broken/x", in_broken[0]);
+    const in_old = try nestedIn(arena, top, "/@.old");
+    try testing.expectEqual(1, in_old.len);
+    try testing.expectEqualStrings("/@.old/x", in_old[0]);
 }
 
 test "finish deletes a plain old root subvolume only" {
@@ -377,30 +377,30 @@ test "finish deletes a plain old root subvolume only" {
     const arena = arenaFor(&state);
     defer state.deinit();
 
-    try testing.expectEqual(FinishTop{ .delete_broken = false }, try finishTop(arena, fixture, .{}));
+    try testing.expectEqual(FinishTop{ .delete_old = false }, try finishTop(arena, fixture, .{}));
 
-    const other = try finishTop(arena, fixture, .{ .others = &.{"/@.broken"} });
-    try testing.expectEqualStrings("/@.broken", other.problem.not_subvolume);
+    const other = try finishTop(arena, fixture, .{ .others = &.{"/@.old"} });
+    try testing.expectEqualStrings("/@.old", other.problem.not_subvolume);
 
-    const plain: Top = .{ .subvolumes = &.{.{ .path = "/@.broken", .id = 301 }} };
-    try testing.expectEqual(FinishTop{ .delete_broken = true }, try finishTop(arena, fixture, plain));
+    const plain: Top = .{ .subvolumes = &.{.{ .path = "/@.old", .id = 301 }} };
+    try testing.expectEqual(FinishTop{ .delete_old = true }, try finishTop(arena, fixture, plain));
 
     const with_nested: Top = .{ .subvolumes = &.{
-        .{ .path = "/@.broken", .id = 301 },
-        .{ .path = "/@.broken/var/lib/machines", .id = 302 },
+        .{ .path = "/@.old", .id = 301 },
+        .{ .path = "/@.old/var/lib/machines", .id = 302 },
     } };
-    const nested = (try finishTop(arena, fixture, with_nested)).problem.nested_in_broken;
+    const nested = (try finishTop(arena, fixture, with_nested)).problem.nested_in_old;
     try testing.expectEqual(1, nested.nested.len);
-    try testing.expectEqualStrings("/@.broken/var/lib/machines", nested.nested[0]);
+    try testing.expectEqualStrings("/@.old/var/lib/machines", nested.nested[0]);
     try testing.expectEqualStrings("/@", nested.root);
 
-    const is_default: Top = .{ .subvolumes = &.{.{ .path = "/@.broken", .id = 301 }}, .default_id = 301 };
-    const default = (try finishTop(arena, fixture, is_default)).problem.broken_is_default;
-    try testing.expectEqualStrings("/@.broken", default.broken);
+    const is_default: Top = .{ .subvolumes = &.{.{ .path = "/@.old", .id = 301 }}, .default_id = 301 };
+    const default = (try finishTop(arena, fixture, is_default)).problem.old_is_default;
+    try testing.expectEqualStrings("/@.old", default.old);
 
     try testing.expectEqual(null, finishRootProblem(fixture, "/@"));
     try testing.expectEqualStrings("", finishRootProblem(fixture, null).?.running_root.running);
-    try testing.expectEqualStrings("/@.broken", finishRootProblem(fixture, "/@.broken").?.running_root.running);
+    try testing.expectEqualStrings("/@.old", finishRootProblem(fixture, "/@.old").?.running_root.running);
 }
 
 test "undo needs both roots and runs from one of them" {
@@ -408,9 +408,9 @@ test "undo needs both roots and runs from one of them" {
     try testing.expectEqual(null, undoBootProblem(fixture, prefix, .{ .normal = .{ .running = "/@", .booted = "@" } }));
     const edited = undoBootProblem(fixture, prefix, .{ .normal = .{ .running = "/@", .booted = null } }).?;
     try testing.expectEqualStrings("/@", edited.boot_not_root);
-    const wrong_root = undoBootProblem(fixture, prefix, .{ .normal = .{ .running = "/@.broken", .booted = "/@" } }).?;
-    try testing.expectEqualStrings("/@.broken", wrong_root.running_root.running);
-    try testing.expectEqual(null, undoBootProblem(fixture, prefix, .{ .replaced = "/@.broken" }));
+    const wrong_root = undoBootProblem(fixture, prefix, .{ .normal = .{ .running = "/@.old", .booted = "/@" } }).?;
+    try testing.expectEqualStrings("/@.old", wrong_root.running_root.running);
+    try testing.expectEqual(null, undoBootProblem(fixture, prefix, .{ .replaced = "/@.old" }));
     try testing.expectEqual(null, undoBootProblem(fixture, prefix, .snapshot));
 
     const stray = undoBootProblem(fixture, prefix, .{ .replaced = "/@old" }).?;
@@ -419,8 +419,8 @@ test "undo needs both roots and runs from one of them" {
     try testing.expectEqualStrings("/@", undoBootProblem(fixture, "/@/.snapshots", .snapshot).?.snapshots_inside);
 
     const only_root: Top = .{ .subvolumes = &.{.{ .path = "/@", .id = 256 }} };
-    try testing.expectEqualStrings("/@.broken", undoTopProblem(fixture, only_root).?.no_broken);
-    const both: Top = .{ .subvolumes = &.{ .{ .path = "/@", .id = 256 }, .{ .path = "/@.broken", .id = 301 } } };
+    try testing.expectEqualStrings("/@.old", undoTopProblem(fixture, only_root).?.no_old);
+    const both: Top = .{ .subvolumes = &.{ .{ .path = "/@", .id = 256 }, .{ .path = "/@.old", .id = 301 } } };
     try testing.expectEqual(null, undoTopProblem(fixture, both));
 }
 
@@ -459,7 +459,7 @@ test "the deleted files count as freed and leave the largest" {
     try testing.expectEqual(40, space.largest.initramfs);
 }
 
-const path_fragments = [_][]const u8{ "", "/", "@", "@.broken", "@snapshots", "x", ".", ".." };
+const path_fragments = [_][]const u8{ "", "/", "@", "@.old", "@snapshots", "x", ".", ".." };
 
 fn drawPath(arena: Allocator, smith: *testing.Smith) Allocator.Error![]const u8 {
     var path: std.ArrayList(u8) = .empty;
@@ -557,7 +557,7 @@ fn fuzzRollback(_: void, smith: *testing.Smith) anyerror!void {
     const command_line = fuzz_support.lines(smith, &line_buf, &.{
         "root=UUID=x",
         "rootflags=subvol=@",
-        "rootflags=subvol=/@.broken",
+        "rootflags=subvol=/@.old",
         "rootflags=subvol=/./@",
         "rootflags=subvol=/x/../@",
         "rootflags=subvol=",
@@ -628,7 +628,7 @@ fn fuzzRollback(_: void, smith: *testing.Smith) anyerror!void {
         try testing.expect(!std.mem.eql(u8, component, ".."));
     }
     try testing.expect(samePath(root, cmdline.rootflagsSubvol(macro_value).?));
-    try testing.expectEqualStrings(try std.mem.concat(arena, u8, &.{ root, ".broken" }), found.broken);
+    try testing.expectEqualStrings(try std.mem.concat(arena, u8, &.{ root, ".old" }), found.old);
 
     if (rollbackBootProblem(found, prefix, boot) == null) {
         try testing.expect(!isInside(prefix, root));
@@ -653,23 +653,23 @@ fn fuzzRollback(_: void, smith: *testing.Smith) anyerror!void {
                 try testing.expect(samePath(normal.running.?, root));
                 try testing.expect(samePath(normal.booted.?, root));
             },
-            .replaced => |replaced| try testing.expect(samePath(replaced, found.broken)),
+            .replaced => |replaced| try testing.expect(samePath(replaced, found.old)),
         }
     }
 
     if (rollbackTopProblem(found, snapshot, top) == null) {
         try testing.expect(entryAt(top, root) == .subvolume);
         try testing.expect(entryAt(top, snapshot) == .subvolume);
-        try testing.expect(entryAt(top, found.broken) == .absent);
+        try testing.expect(entryAt(top, found.old) == .absent);
     }
 
     switch (try finishTop(arena, found, top)) {
-        .delete_broken => |delete| switch (entryAt(top, found.broken)) {
+        .delete_old => |delete| switch (entryAt(top, found.old)) {
             .absent => try testing.expect(!delete),
             .subvolume => |id| {
                 try testing.expect(delete);
                 try testing.expect(id != top.default_id);
-                try testing.expectEqual(0, (try nestedIn(arena, top, found.broken)).len);
+                try testing.expectEqual(0, (try nestedIn(arena, top, found.old)).len);
             },
             .other => return error.OtherDeleted,
         },
@@ -678,6 +678,6 @@ fn fuzzRollback(_: void, smith: *testing.Smith) anyerror!void {
 
     if (undoTopProblem(found, top) == null) {
         try testing.expect(entryAt(top, root) == .subvolume);
-        try testing.expect(entryAt(top, found.broken) == .subvolume);
+        try testing.expect(entryAt(top, found.old) == .subvolume);
     }
 }

@@ -86,7 +86,7 @@ const RollbackJob = struct {
             return outcome.fail(ctx, "{s}, nothing was changed", .{describe(ctx, problem)});
 
         const snapshot_path = rollback_mod.snapshotPath(ctx.arena, subvol_prefix, self.num) catch return report.failOutOfMemory(ctx, outcome);
-        const top_level = TopLevel.open(ctx, &.{ root_names.root, root_names.broken, snapshot_path }, &.{root_names.root}, outcome) orelse
+        const top_level = TopLevel.open(ctx, &.{ root_names.root, root_names.old, snapshot_path }, &.{root_names.root}, outcome) orelse
             return .failure;
         defer top_level.close();
         if (rollback_mod.rollbackTopProblem(root_names, snapshot_path, top_level.top)) |problem|
@@ -96,7 +96,7 @@ const RollbackJob = struct {
             ctx.err.print("limen: warning: {s} is a subvolume, which snapshot {d} does not contain, it stays in {s}\n", .{
                 path,
                 self.num,
-                root_names.broken,
+                root_names.old,
             }) catch {};
         }
 
@@ -135,8 +135,8 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
     defer for (staged) |*file| file.discard(io);
 
     // The copy is made under the old root's new name and then exchanged, so the root's name always holds a subvolume.
-    top_level.snapshot(io, checked.snapshot_path, names.broken) catch |err|
-        return outcome.fail(ctx, "could not copy {s} to {s}: {s}, nothing was changed", .{ checked.snapshot_path, names.broken, reason(err) });
+    top_level.snapshot(io, checked.snapshot_path, names.old) catch |err|
+        return outcome.fail(ctx, "could not copy {s} to {s}: {s}, nothing was changed", .{ checked.snapshot_path, names.old, reason(err) });
     top_level.exchange(io, names) catch |err| return failExchange(ctx, top_level, names, err, outcome);
 
     const swapped: Swapped(@TypeOf(top_level)) = .{ .ctx = ctx, .target = target, .conf = conf, .top_level = top_level, .checked = checked, .outcome = outcome };
@@ -168,7 +168,7 @@ fn printRollbackSteps(ctx: *const Context, checked: Checked) void {
     switch (checked.boot) {
         .snapshot => ctx.out.writeAll("limen: reboot into the first entry now\n") catch {},
         .normal, .replaced => ctx.out.print("limen: reboot into the first entry now, changes made before the reboot stay in {s}\n", .{
-            checked.names.broken,
+            checked.names.old,
         }) catch {},
     }
     ctx.out.print("limen: once the system works, regenerate the initramfs of kernel {s} and run 'limen rollback --finish'\n", .{
@@ -188,12 +188,12 @@ fn failDone(ctx: *const Context, outcome: *Outcome, comptime fmt: []const u8, ar
 const copy_kept_fmt = "could not delete the copy {s}: {s}, run 'limen rollback --finish' to delete it";
 
 fn failExchange(ctx: *const Context, top_level: anytype, names: rollback_mod.Names, err: anyerror, outcome: *Outcome) Exit {
-    top_level.destroy(ctx.io, names.broken) catch |destroy_err| return outcome.fail(
+    top_level.destroy(ctx.io, names.old) catch |destroy_err| return outcome.fail(
         ctx,
         "could not exchange {s} and {s}: {s}, and " ++ copy_kept_fmt,
-        .{ names.root, names.broken, reason(err), names.broken, reason(destroy_err) },
+        .{ names.root, names.old, reason(err), names.old, reason(destroy_err) },
     );
-    return outcome.fail(ctx, "could not exchange {s} and {s}: {s}, nothing was changed", .{ names.root, names.broken, reason(err) });
+    return outcome.fail(ctx, "could not exchange {s} and {s}: {s}, nothing was changed", .{ names.root, names.old, reason(err) });
 }
 
 const PutBack = union(enum) { done, copy_kept: anyerror, failed: anyerror };
@@ -202,7 +202,7 @@ const PutBack = union(enum) { done, copy_kept: anyerror, failed: anyerror };
 /// `TopLevel`, or a test's stand-in whose steps fail as it scripts them.
 fn putBack(io: Io, top_level: anytype, names: rollback_mod.Names) PutBack {
     exchangeBack(io, top_level, names) catch |err| return .{ .failed = err };
-    top_level.destroy(io, names.broken) catch |err| return .{ .copy_kept = err };
+    top_level.destroy(io, names.old) catch |err| return .{ .copy_kept = err };
     return .done;
 }
 
@@ -301,7 +301,7 @@ fn writeAfterExchangeFailure(
             .synced => w.print(
                 ", and could not put the old root back: {s}, {s} is a copy of snapshot {d} and {s} is the old root, " ++
                     "boot snapshot {d}'s entry and run 'limen restore-kernels --force {d}'",
-                .{ reason(err), names.root, num, names.broken, num, num },
+                .{ reason(err), names.root, num, names.old, num, num },
             ),
             // An undo exchanges the names and renders the kernels for the root that ends up as P, or refuses when the
             // ESP root has no kernel for it, so it is right whichever way the file system went.
@@ -314,7 +314,7 @@ fn writeAfterExchangeFailure(
         },
     };
     try w.print(", {s} is unchanged and {s} is the old root again", .{ conf_display, names.root });
-    if (kept_copy) |err| try w.print(", but " ++ copy_kept_fmt, .{ names.broken, reason(err) });
+    if (kept_copy) |err| try w.print(", but " ++ copy_kept_fmt, .{ names.old, reason(err) });
 }
 
 fn rollbackPreface(
@@ -326,9 +326,9 @@ fn rollbackPreface(
     planned: restore.Restore,
 ) Allocator.Error!report.Preface {
     const already = try restore_command.alreadyMatching(arena, target, num, planned.matching);
-    const copy = try std.fmt.allocPrint(arena, "limen: would copy {s} to {s} and exchange it with {s}\n", .{ snapshot_path, root_names.broken, root_names.root });
-    const swapped = try std.fmt.allocPrint(arena, "limen: snapshot {d} is the root now, the old root is {s}\n", .{ num, root_names.broken });
-    const log = try std.fmt.allocPrint(arena, "rolled back to {d}, the old root is {s}", .{ num, root_names.broken });
+    const copy = try std.fmt.allocPrint(arena, "limen: would copy {s} to {s} and exchange it with {s}\n", .{ snapshot_path, root_names.old, root_names.root });
+    const swapped = try std.fmt.allocPrint(arena, "limen: snapshot {d} is the root now, the old root is {s}\n", .{ num, root_names.old });
+    const log = try std.fmt.allocPrint(arena, "rolled back to {d}, the old root is {s}", .{ num, root_names.old });
     const copies = planned.copies;
     if (copies.len == 0) return .{
         .planned = try std.mem.concat(arena, u8, &.{ copy, already }),
@@ -375,11 +375,11 @@ const FinishJob = struct {
         if (rollback_mod.finishRootProblem(root_names, running)) |problem|
             return outcome.fail(ctx, "{s}, nothing was changed", .{describe(ctx, problem)});
 
-        const top_level = TopLevel.open(ctx, &.{root_names.broken}, &.{root_names.broken}, outcome) orelse return .failure;
+        const top_level = TopLevel.open(ctx, &.{root_names.old}, &.{root_names.old}, outcome) orelse return .failure;
         defer top_level.close();
         const finish_top = rollback_mod.finishTop(ctx.arena, root_names, top_level.top) catch return report.failOutOfMemory(ctx, outcome);
-        const delete_broken = switch (finish_top) {
-            .delete_broken => |delete| delete,
+        const delete_old = switch (finish_top) {
+            .delete_old => |delete| delete,
             .problem => |problem| return outcome.fail(ctx, "{s}, nothing was changed", .{describe(ctx, problem)}),
         };
 
@@ -390,9 +390,9 @@ const FinishJob = struct {
         };
         const checked: FinishChecked = .{
             .names = root_names,
-            .delete_broken = delete_broken,
+            .delete_old = delete_old,
             .planned = planned,
-            .prefaces = finishPrefaces(ctx.arena, target, root_names, planned.deleted_kernels, delete_broken) catch
+            .prefaces = finishPrefaces(ctx.arena, target, root_names, planned.deleted_kernels, delete_old) catch
                 return report.failOutOfMemory(ctx, outcome),
         };
         report.explain(ctx, target, conf, planned.input, planned.largest, planned.plan);
@@ -407,7 +407,7 @@ const FinishJob = struct {
 /// What the checks and the plan of a finish settled, for the run to carry out.
 const FinishChecked = struct {
     names: rollback_mod.Names,
-    delete_broken: bool,
+    delete_old: bool,
     planned: commands.Planned,
     prefaces: FinishPrefaces,
 };
@@ -420,10 +420,10 @@ fn carryOutFinish(ctx: *const Context, target: state.Target, conf: state.Conf, t
     var failure: execute.Failure = undefined;
     execute.execute(ctx.io, ctx.arena, target, conf, planned.plan, &failure) catch
         return report.failExecution(ctx, target, conf, planned.input, planned.plan, failure, prefaces.preface, outcome);
-    if (checked.delete_broken) top_level.destroy(ctx.io, checked.names.broken) catch |err| {
+    if (checked.delete_old) top_level.destroy(ctx.io, checked.names.old) catch |err| {
         _ = report.printDone(ctx, target, conf, planned.input, planned.plan, prefaces.old_root_kept, outcome);
         return failDone(ctx, outcome, "could not delete the old root {s}: {s}, run 'limen rollback --finish' again to delete it", .{
-            checked.names.broken,
+            checked.names.old,
             reason(err),
         });
     };
@@ -438,7 +438,7 @@ fn finishPrefaces(
     target: state.Target,
     root_names: rollback_mod.Names,
     deleted_kernels: []const layout.Kernel,
-    delete_broken: bool,
+    delete_old: bool,
 ) Allocator.Error!FinishPrefaces {
     var planned: std.ArrayList(u8) = .empty;
     var done: std.ArrayList(u8) = .empty;
@@ -451,10 +451,10 @@ fn finishPrefaces(
         try deleted.appendSlice(arena, names);
     }
     const old_root_kept: report.Preface = .{ .done = try arena.dupe(u8, done.items), .log = try deletedLog(arena, deleted.items) };
-    if (delete_broken) {
-        try planned.print(arena, "limen: would delete the old root {s}\n", .{root_names.broken});
-        try done.print(arena, "limen: deleted the old root {s}\n", .{root_names.broken});
-        try deleted.append(arena, try std.fmt.allocPrint(arena, "the old root {s}", .{root_names.broken}));
+    if (delete_old) {
+        try planned.print(arena, "limen: would delete the old root {s}\n", .{root_names.old});
+        try done.print(arena, "limen: deleted the old root {s}\n", .{root_names.old});
+        try deleted.append(arena, try std.fmt.allocPrint(arena, "the old root {s}", .{root_names.old}));
     }
     if (deleted.items.len == 0) {
         const nothing = "limen: nothing to finish\n";
@@ -487,11 +487,11 @@ const UndoJob = struct {
         if (rollback_mod.undoBootProblem(root_names, subvol_prefix, boot)) |problem|
             return outcome.fail(ctx, "{s}, nothing was changed", .{describe(ctx, problem)});
 
-        const top_level = TopLevel.open(ctx, &.{ root_names.root, root_names.broken }, &.{}, outcome) orelse return .failure;
+        const top_level = TopLevel.open(ctx, &.{ root_names.root, root_names.old }, &.{}, outcome) orelse return .failure;
         defer top_level.close();
         if (rollback_mod.undoTopProblem(root_names, top_level.top)) |problem|
             return outcome.fail(ctx, "{s}, nothing was changed", .{describe(ctx, problem)});
-        const kernels = planKernelsOf(ctx, target, conf_root.text, top_level, root_names.broken, outcome) orelse return .failure;
+        const kernels = planKernelsOf(ctx, target, conf_root.text, top_level, root_names.old, outcome) orelse return .failure;
 
         const checked: UndoChecked = .{
             .boot = boot,
@@ -549,11 +549,11 @@ fn planKernelsOf(
 
 fn undoPreface(arena: Allocator, root_names: rollback_mod.Names) Allocator.Error!report.Preface {
     const root = root_names.root;
-    const broken = root_names.broken;
+    const old = root_names.old;
     return .{
-        .planned = try std.fmt.allocPrint(arena, "limen: would exchange {s} and {s}\n", .{ root, broken }),
-        .done = try std.fmt.allocPrint(arena, "limen: exchanged {s} and {s}, {s} is the root from before the rollback\n", .{ root, broken, root }),
-        .log = try std.fmt.allocPrint(arena, "exchanged {s} and {s}", .{ root, broken }),
+        .planned = try std.fmt.allocPrint(arena, "limen: would exchange {s} and {s}\n", .{ root, old }),
+        .done = try std.fmt.allocPrint(arena, "limen: exchanged {s} and {s}, {s} is the root from before the rollback\n", .{ root, old, root }),
+        .log = try std.fmt.allocPrint(arena, "exchanged {s} and {s}", .{ root, old }),
     };
 }
 
@@ -562,7 +562,7 @@ fn carryOutUndo(ctx: *const Context, target: state.Target, conf: state.Conf, top
     const names = checked.names;
     const kernels = checked.kernels;
     top_level.exchange(ctx.io, names) catch |err|
-        return outcome.fail(ctx, "could not exchange {s} and {s}: {s}, nothing was changed", .{ names.root, names.broken, reason(err) });
+        return outcome.fail(ctx, "could not exchange {s} and {s}: {s}, nothing was changed", .{ names.root, names.old, reason(err) });
     top_level.syncFileSystem() catch |err|
         return failUndo(ctx, conf, top_level, names, outcome, "could not sync the btrfs file system: {s}", .{reason(err)});
     var failure: execute.Failure = undefined;
@@ -574,7 +574,7 @@ fn carryOutUndo(ctx: *const Context, target: state.Target, conf: state.Conf, top
         printUndoStep(ctx, checked);
         return failDone(ctx, outcome, "{s} and {s} are exchanged, but could not sync {s} after replacing it: {s}", .{
             names.root,
-            names.broken,
+            names.old,
             conf.display,
             reason(failure.err),
         });
@@ -595,7 +595,7 @@ fn printUndoStep(ctx: *const Context, checked: UndoChecked) void {
     ctx.out.print("limen: {s}regenerate the initramfs of kernel {s}, then run 'limen rollback --finish' to delete {s}\n", .{
         reboot,
         checked.kernels.plan.kernels[0].version,
-        checked.names.broken,
+        checked.names.old,
     }) catch {};
 }
 
@@ -623,14 +623,14 @@ fn afterUndoFailure(arena: Allocator, cause: []const u8, conf_display: []const u
         cause,
         conf_display,
         names.root,
-        names.broken,
+        names.old,
     });
     // Each run exchanges the names and renders for the root that ends up as P: the first run gets back to the state
     // this one started from, and the second does what this one meant to.
     return std.fmt.allocPrint(
         arena,
         "{s}, and could not exchange them back: {s}, {s} and {s} stay exchanged while {s} is not updated, run 'limen rollback --undo' twice",
-        .{ cause, reason(err), names.root, names.broken, conf_display },
+        .{ cause, reason(err), names.root, names.old, conf_display },
     );
 }
 
@@ -718,9 +718,9 @@ fn writeProblem(w: *Io.Writer, macro_name: []const u8, problem: rollback_mod.Pro
             .{root},
         ),
         .not_subvolume => |path| try w.print("{s} is not a subvolume of the btrfs file system", .{path}),
-        .broken_exists => |broken| try w.print("{s} exists from an earlier rollback, run 'limen rollback --finish' to delete it", .{broken}),
-        .no_broken => |broken| try w.print("no rollback to undo, {s} does not exist", .{broken}),
-        .nested_in_broken => |nested| {
+        .old_exists => |old| try w.print("{s} exists from an earlier rollback, run 'limen rollback --finish' to delete it", .{old}),
+        .no_old => |old| try w.print("no rollback to undo, {s} does not exist", .{old}),
+        .nested_in_old => |nested| {
             try join.write(w, nested.nested, "{s}");
             if (nested.nested.len == 1) {
                 try w.print(" is a subvolume, move it into {s} or delete it", .{nested.root});
@@ -728,9 +728,9 @@ fn writeProblem(w: *Io.Writer, macro_name: []const u8, problem: rollback_mod.Pro
                 try w.print(" are subvolumes, move them into {s} or delete them", .{nested.root});
             }
         },
-        .broken_is_default => |default| try w.print(
+        .old_is_default => |default| try w.print(
             "{s} is the default subvolume of the file system, make {s} the default first with 'btrfs subvolume set-default /'",
-            .{ default.broken, default.root },
+            .{ default.old, default.root },
         ),
     }
 }
@@ -783,7 +783,7 @@ const TopLevel = struct {
         const root = relative(root_names.root);
         var parent = try self.dir.openDir(io, parentOf(root), .{});
         defer parent.close(io);
-        try btrfs.exchange(parent, std.fs.path.basename(root), std.fs.path.basename(root_names.broken));
+        try btrfs.exchange(parent, std.fs.path.basename(root), std.fs.path.basename(root_names.old));
     }
 
     fn syncFileSystem(self: TopLevel) !void {
@@ -891,7 +891,7 @@ test "a failure after the exchange says where the roots are" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const conf = "/boot/EFI/limine/limine.conf";
     const cause = "could not write /boot/EFI/limine/limine.conf.old: is a directory";
     const restored = "/boot/vmlinuz-6.18.60_1 and /boot/initramfs-6.18.60_1.img";
@@ -903,14 +903,14 @@ test "a failure after the exchange says where the roots are" {
     );
     try testing.expectEqualStrings(
         "could not sync the btrfs file system: file system error, /boot/EFI/limine/limine.conf is unchanged and /@ is " ++
-            "the old root again, but could not delete the copy /@.broken: in use, run 'limen rollback --finish' to delete it",
+            "the old root again, but could not delete the copy /@.old: in use, run 'limen rollback --finish' to delete it",
         try afterExchangeFailure(arena, "could not sync the btrfs file system: file system error", "", conf, names, 4, .unsynced, .{
             .copy_kept = error.DeviceBusy,
         }),
     );
 
     const spec_message = "could not restore /boot/vmlinuz-6.18.60_1: <reason>, and could not put the old root back: <reason>, " ++
-        "/@ is a copy of snapshot 4 and /@.broken is the old root, boot snapshot 4's entry and run 'limen restore-kernels --force 4'";
+        "/@ is a copy of snapshot 4 and /@.old is the old root, boot snapshot 4's entry and run 'limen restore-kernels --force 4'";
     try testing.expectEqualStrings(
         try std.mem.replaceOwned(u8, arena, spec_message, "<reason>", "read-only file system"),
         try afterExchangeFailure(arena, "could not restore /boot/vmlinuz-6.18.60_1: read-only file system", "", conf, names, 4, .synced, .{
@@ -948,7 +948,7 @@ const ScriptedTopLevel = struct {
 };
 
 test "putting the old root back syncs once more after a failed sync" {
-    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
 
     var lost_write: ScriptedTopLevel = .{ .sync_errors = &.{error.FileSystem} };
     try testing.expectEqual(PutBack.done, putBack(testing.io, &lost_write, names));
@@ -1002,7 +1002,7 @@ fn carryOutScripted(
     };
     const conf: state.Conf = .{ .dir = esp, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
     const target: state.Target = .{ .root = esp, .root_display = "", .esp = esp, .esp_display = "/boot", .conf = conf };
-    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const kernels = [_]layout.Kernel{.{
         .version = "6.18.60_1",
         .vmlinuz = .{ .name = "vmlinuz-6.18.60_1", .size = 6 },
@@ -1041,7 +1041,7 @@ test "a rollback whose exchange fails deletes the copy or says it is kept" {
     const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{});
     try testing.expectEqual(Exit.failure, run.exit);
     try testing.expectEqualStrings(
-        "limen: could not exchange /@ and /@.broken: no space left on the device, and could not delete the copy /@.broken: " ++
+        "limen: could not exchange /@ and /@.old: no space left on the device, and could not delete the copy /@.old: " ++
             "in use, run 'limen rollback --finish' to delete it\n",
         run.err,
     );
@@ -1068,7 +1068,7 @@ test "a rollback that cannot put the old root back after a failed restore says w
     try testing.expectEqual(Exit.failure, run.exit);
     try testing.expectEqualStrings(
         "limen: could not restore /boot/vmlinuz-6.18.60_1: is a directory, and could not put the old root back: " ++
-            "read-only file system, /@ is a copy of snapshot 4 and /@.broken is the old root, boot snapshot 4's entry " ++
+            "read-only file system, /@ is a copy of snapshot 4 and /@.old is the old root, boot snapshot 4's entry " ++
             "and run 'limen restore-kernels --force 4'\n",
         run.err,
     );
@@ -1094,10 +1094,10 @@ test "a rollback syncs once more after a failed sync of the exchange" {
     try testing.expectEqual(Exit.ok, run.exit);
     try testing.expectEqualStrings("", run.err);
     try testing.expectEqualStrings(
-        "limen: snapshot 4 is the root now, the old root is /@.broken\n" ++
+        "limen: snapshot 4 is the root now, the old root is /@.old\n" ++
             "limen: kernel 6.18.60_1 is the default, no older kernels\n" ++
             "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n" ++
-            "limen: reboot into the first entry now, changes made before the reboot stay in /@.broken\n" ++
+            "limen: reboot into the first entry now, changes made before the reboot stay in /@.old\n" ++
             "limen: once the system works, regenerate the initramfs of kernel 6.18.60_1 and run 'limen rollback --finish'\n",
         run.out,
     );
@@ -1162,10 +1162,10 @@ test "a rollback that fails after limine.conf is in place reports the swap and t
     const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{"in-the-way"});
     try testing.expectEqual(Exit.failure, run.exit);
     try testing.expectEqualStrings(
-        "limen: snapshot 4 is the root now, the old root is /@.broken\n" ++
+        "limen: snapshot 4 is the root now, the old root is /@.old\n" ++
             "limen: kernel 6.18.60_1 is the default, no older kernels\n" ++
             "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n" ++
-            "limen: reboot into the first entry now, changes made before the reboot stay in /@.broken\n" ++
+            "limen: reboot into the first entry now, changes made before the reboot stay in /@.old\n" ++
             "limen: once the system works, regenerate the initramfs of kernel 6.18.60_1 and run 'limen rollback --finish'\n",
         run.out,
     );
@@ -1175,7 +1175,7 @@ test "a rollback that fails after limine.conf is in place reports the swap and t
     );
     try testing.expectEqualStrings(
         "error: snapshot 4 is the root now, but could not sync /boot/EFI/limine/limine.conf after replacing it: is a directory " ++
-            "(rolled back to 4, the old root is /@.broken, default 6.18.60_1, 0 older, 0 EFI updated, limine.conf updated)",
+            "(rolled back to 4, the old root is /@.old, default 6.18.60_1, 0 older, 0 EFI updated, limine.conf updated)",
         run.log,
     );
     try testing.expectEqual(1, top_level.exchanges);
@@ -1209,7 +1209,7 @@ test "an undo that fails after limine.conf is in place reports the exchange and 
     };
     const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
     const target: state.Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = conf };
-    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const kernels = [_]layout.Kernel{.{
         .version = "6.18.67_1",
         .vmlinuz = .{ .name = "vmlinuz-6.18.67_1", .size = 6 },
@@ -1236,20 +1236,20 @@ test "an undo that fails after limine.conf is in place reports the exchange and 
 
     try testing.expectEqual(Exit.failure, carryOutUndo(&ctx, target, conf, &top_level, checked, &outcome));
     try testing.expectEqualStrings(
-        "limen: exchanged /@ and /@.broken, /@ is the root from before the rollback\n" ++
+        "limen: exchanged /@ and /@.old, /@ is the root from before the rollback\n" ++
             "limen: kernel 6.18.67_1 is the default, no older kernels\n" ++
             "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n" ++
             "limen: reboot into the first entry, regenerate the initramfs of kernel 6.18.67_1, then run 'limen rollback --finish' " ++
-            "to delete /@.broken\n",
+            "to delete /@.old\n",
         out.written(),
     );
     try testing.expectEqualStrings(
-        "limen: /@ and /@.broken are exchanged, but could not sync /boot/EFI/limine/limine.conf after replacing it: is a directory\n",
+        "limen: /@ and /@.old are exchanged, but could not sync /boot/EFI/limine/limine.conf after replacing it: is a directory\n",
         err.written(),
     );
     try testing.expectEqualStrings(
-        "error: /@ and /@.broken are exchanged, but could not sync /boot/EFI/limine/limine.conf after replacing it: is a directory " ++
-            "(exchanged /@ and /@.broken, default 6.18.67_1, 0 older, 0 EFI updated, limine.conf updated)",
+        "error: /@ and /@.old are exchanged, but could not sync /boot/EFI/limine/limine.conf after replacing it: is a directory " ++
+            "(exchanged /@ and /@.old, default 6.18.67_1, 0 older, 0 EFI updated, limine.conf updated)",
         outcome.text,
     );
     try testing.expectEqual(1, top_level.exchanges);
@@ -1261,18 +1261,18 @@ test "a failed undo says whether the roots are back" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const conf = "/boot/EFI/limine/limine.conf";
     const cause = "could not write /boot/EFI/limine/limine.conf.old: is a directory";
 
     try testing.expectEqualStrings(
         "could not write /boot/EFI/limine/limine.conf.old: is a directory, /boot/EFI/limine/limine.conf is unchanged and " ++
-            "/@ and /@.broken are as they were",
+            "/@ and /@.old are as they were",
         try afterUndoFailure(arena, cause, conf, names, null),
     );
     try testing.expectEqualStrings(
         "could not write /boot/EFI/limine/limine.conf.old: is a directory, and could not exchange them back: " ++
-            "read-only file system, /@ and /@.broken stay exchanged while /boot/EFI/limine/limine.conf is not updated, " ++
+            "read-only file system, /@ and /@.old stay exchanged while /boot/EFI/limine/limine.conf is not updated, " ++
             "run 'limen rollback --undo' twice",
         try afterUndoFailure(arena, cause, conf, names, error.ReadOnlyFileSystem),
     );
@@ -1284,7 +1284,7 @@ test "an undo whose sync fails exchanges back and syncs once more after a failed
     const arena = arena_state.allocator();
     const conf: state.Conf = .{ .dir = undefined, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
     const target: state.Target = .{ .root = undefined, .root_display = "", .esp = undefined, .esp_display = "/boot", .conf = conf };
-    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const checked: UndoChecked = .{
         .boot = .snapshot,
         .names = names,
@@ -1298,12 +1298,12 @@ test "an undo whose sync fails exchanges back and syncs once more after a failed
         .{
             .sync_errors = &.{ error.FileSystem, error.FileSystem },
             .message = "limen: could not sync the btrfs file system: file system error, /boot/EFI/limine/limine.conf is unchanged " ++
-                "and /@ and /@.broken are as they were\n",
+                "and /@ and /@.old are as they were\n",
         },
         .{
             .sync_errors = &.{ error.FileSystem, error.FileSystem, error.ReadOnlyFileSystem },
             .message = "limen: could not sync the btrfs file system: file system error, and could not exchange them back: " ++
-                "read-only file system, /@ and /@.broken stay exchanged while /boot/EFI/limine/limine.conf is not updated, " ++
+                "read-only file system, /@ and /@.old stay exchanged while /boot/EFI/limine/limine.conf is not updated, " ++
                 "run 'limen rollback --undo' twice\n",
         },
     };
@@ -1337,7 +1337,7 @@ test "finishing names every deleted file and the old root" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const target: state.Target = .{ .root = undefined, .root_display = "", .esp = undefined, .esp_display = "/boot", .conf = null };
-    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const kernels = [_]layout.Kernel{
         .{
             .version = "6.18.67_1",
@@ -1353,17 +1353,17 @@ test "finishing names every deleted file and the old root" {
     try testing.expectEqualStrings(
         "limen: would delete /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)\n" ++
             "limen: would delete /boot/vmlinuz-6.18.66_1 (no modules for 6.18.66_1)\n" ++
-            "limen: would delete the old root /@.broken\n",
+            "limen: would delete the old root /@.old\n",
         all.preface.planned,
     );
-    try testing.expectEqualStrings(kernel_lines ++ "limen: deleted the old root /@.broken\n", all.preface.done);
-    try testing.expectEqualStrings("deleted vmlinuz-6.18.67_1, initramfs-6.18.67_1.img, vmlinuz-6.18.66_1 and the old root /@.broken", all.preface.log);
+    try testing.expectEqualStrings(kernel_lines ++ "limen: deleted the old root /@.old\n", all.preface.done);
+    try testing.expectEqualStrings("deleted vmlinuz-6.18.67_1, initramfs-6.18.67_1.img, vmlinuz-6.18.66_1 and the old root /@.old", all.preface.log);
     try testing.expectEqualStrings(kernel_lines, all.old_root_kept.done);
     try testing.expectEqualStrings("deleted vmlinuz-6.18.67_1, initramfs-6.18.67_1.img and vmlinuz-6.18.66_1", all.old_root_kept.log);
     try testing.expectEqualStrings("deleted vmlinuz-6.18.66_1", (try finishPrefaces(arena, target, names, kernels[1..], false)).preface.log);
 
     const root_only = try finishPrefaces(arena, target, names, &.{}, true);
-    try testing.expectEqualStrings("deleted the old root /@.broken", root_only.preface.log);
+    try testing.expectEqualStrings("deleted the old root /@.old", root_only.preface.log);
     try testing.expectEqualStrings("", root_only.old_root_kept.done);
     try testing.expectEqualStrings("", root_only.old_root_kept.log);
 
@@ -1398,7 +1398,7 @@ test "an old root that cannot be deleted leaves the changes on the ESP reported"
     };
     const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
     const target: state.Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = conf };
-    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const kernels = [_]layout.Kernel{.{
         .version = "6.18.60_1",
         .vmlinuz = .{ .name = "vmlinuz-6.18.60_1", .size = 1 },
@@ -1412,7 +1412,7 @@ test "an old root that cannot be deleted leaves the changes on the ESP reported"
     const drops = [_]snapshots.Drop{.{ .num = 3, .reason = .reserve }};
     const checked: FinishChecked = .{
         .names = names,
-        .delete_broken = true,
+        .delete_old = true,
         .planned = .{
             .input = .{ .conf_text = "old\n", .macro_name = "CMDLINE", .title = "", .discovery = .{ .kernels = &kernels, .skipped = &.{} }, .efi = &.{} },
             .plan = .{
@@ -1445,11 +1445,11 @@ test "an old root that cannot be deleted leaves the changes on the ESP reported"
         out.written(),
     );
     try testing.expectEqualStrings(
-        "limen: could not delete the old root /@.broken: in use, run 'limen rollback --finish' again to delete it\n",
+        "limen: could not delete the old root /@.old: in use, run 'limen rollback --finish' again to delete it\n",
         err.written(),
     );
     try testing.expectEqualStrings(
-        "error: could not delete the old root /@.broken: in use, run 'limen rollback --finish' again to delete it " ++
+        "error: could not delete the old root /@.old: in use, run 'limen rollback --finish' again to delete it " ++
             "(deleted vmlinuz-6.18.67_1 and initramfs-6.18.67_1.img, default 6.18.60_1, 0 older, 0 EFI updated, " ++
             "limine.conf updated, 0 snapshot entries, dropped 3)",
         outcome.text,
@@ -1476,23 +1476,23 @@ test "the problems no golden case reaches read as the spec words them" {
         .out = &out.writer,
         .err = &out.writer,
     };
-    const names: rollback_mod.Names = .{ .root = "/@", .broken = "/@.broken" };
+    const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     try testing.expectEqualStrings("/@ is not a subvolume of the btrfs file system", describe(&ctx, .{ .not_subvolume = "/@" }));
-    try testing.expectEqualStrings("no rollback to undo, /@.broken does not exist", describe(&ctx, .{ .no_broken = "/@.broken" }));
+    try testing.expectEqualStrings("no rollback to undo, /@.old does not exist", describe(&ctx, .{ .no_old = "/@.old" }));
     try testing.expectEqualStrings(
-        "/@.broken/var/lib/machines is a subvolume, move it into /@ or delete it",
-        describe(&ctx, .{ .nested_in_broken = .{ .nested = &.{"/@.broken/var/lib/machines"}, .root = "/@" } }),
+        "/@.old/var/lib/machines is a subvolume, move it into /@ or delete it",
+        describe(&ctx, .{ .nested_in_old = .{ .nested = &.{"/@.old/var/lib/machines"}, .root = "/@" } }),
     );
     try testing.expectEqualStrings(
-        "/@.broken/a and /@.broken/b are subvolumes, move them into /@ or delete them",
-        describe(&ctx, .{ .nested_in_broken = .{ .nested = &.{ "/@.broken/a", "/@.broken/b" }, .root = "/@" } }),
+        "/@.old/a and /@.old/b are subvolumes, move them into /@ or delete them",
+        describe(&ctx, .{ .nested_in_old = .{ .nested = &.{ "/@.old/a", "/@.old/b" }, .root = "/@" } }),
     );
     try testing.expectEqualStrings(
-        "/@.broken/a, /@.broken/b and /@.broken/c are subvolumes, move them into /@ or delete them",
-        describe(&ctx, .{ .nested_in_broken = .{ .nested = &.{ "/@.broken/a", "/@.broken/b", "/@.broken/c" }, .root = "/@" } }),
+        "/@.old/a, /@.old/b and /@.old/c are subvolumes, move them into /@ or delete them",
+        describe(&ctx, .{ .nested_in_old = .{ .nested = &.{ "/@.old/a", "/@.old/b", "/@.old/c" }, .root = "/@" } }),
     );
     try testing.expectEqualStrings(
-        "/@.broken is the default subvolume of the file system, make /@ the default first with 'btrfs subvolume set-default /'",
-        describe(&ctx, .{ .broken_is_default = names }),
+        "/@.old is the default subvolume of the file system, make /@ the default first with 'btrfs subvolume set-default /'",
+        describe(&ctx, .{ .old_is_default = names }),
     );
 }

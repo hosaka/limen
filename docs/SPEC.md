@@ -1093,7 +1093,7 @@ access, and exits as the run would.
 ### 8.11 Rolling back
 
 `rollback` makes snapshot N the system again. In one locked run it replaces the root subvolume with a writable copy
-of N, keeps the old root next to it as `<root>.broken`, and does on the ESP what `restore-kernels N` does
+of N, keeps the old root next to it as `<root>.old`, and does on the ESP what `restore-kernels N` does
 ([section 8.9](#89-restoring-kernels)). This is the replace method of
 [appendix 17.5](#175-manual-rollback-replace-method), automated. After the reboot into the rolled-back system,
 `rollback --finish` deletes the old root and the kernel files the rolled-back root has no modules for. When the
@@ -1109,7 +1109,7 @@ errors.
 
 **Names.** The root subvolume is the path P in the `subvol=` of the last `rootflags` in `${<cmdline_macro>}`, which
 check 2 of `restore-kernels` already requires, for example `/@`. Every kernel entry boots P, so P is what the rollback
-replaces. The old root gets P's name with `.broken` appended, in the same directory: `/@.broken`. N's snapshot
+replaces. The old root gets P's name with `.old` appended, in the same directory: `/@.old`. N's snapshot
 subvolume is `<snapshots subvolume>/N/snapshot` ([section 8.2](#82-snapshot-subvolume-paths)). All three paths are
 relative to the top level of the btrfs file system that holds `snapshots_dir`.
 
@@ -1121,32 +1121,32 @@ relative to the top level of the btrfs file system that holds `snapshots_dir`.
 2. Checks 1 to 5 and 7 of `restore-kernels N`. Check 6 does not fail: a kernel file that differs from N's is
    replaced, as with `--force`. Rolling back is the deliberate act, and the dry run shows which files get replaced.
 3. The snapshots subvolume lies outside P. With the nested layout, `/.snapshots` is inside the root subvolume, and
-   the swap would move every snapshot into `<P>.broken` with the old root:
+   the swap would move every snapshot into `<P>.old` with the old root:
    `rollback needs the snapshots in a subvolume of their own, outside /@ (appendix 17.6)`.
 4. In a normal boot, `/` is P: `the running root is /@root, but ${CMDLINE} boots /@`. The last `rootflags` of
    `/proc/cmdline` names P too, because only then does limen recognize the time until the reboot (the replaced-root
    state below). A boot from an entry edited in Limine's menu, or one that names the root by `subvolid=` only, fails:
    `this boot was not started with rootflags=subvol=/@, roll back from an unedited entry or a snapshot entry`. The
    replaced-root state ends the run before this check, with its own message.
-5. On the top level, P is a subvolume, N's snapshot subvolume exists, and `<P>.broken` does not:
-   `/@.broken exists from an earlier rollback, run 'limen rollback --finish' to delete it`.
+5. On the top level, P is a subvolume, N's snapshot subvolume exists, and `<P>.old` does not:
+   `/@.old exists from an earlier rollback, run 'limen rollback --finish' to delete it`.
 
-Subvolumes nested in P, for example container storage, are not part of any snapshot. They stay in `<P>.broken`. The
+Subvolumes nested in P, for example container storage, are not part of any snapshot. They stay in `<P>.old`. The
 new root has an empty directory in place of each one that existed when N was taken, and nothing in place of one made
 later ([appendix 17.8](#178-step-0-exchanging-the-root-subvolume-verified)). That is no reason to refuse. The run and the dry run name each one
-in a warning: `/@/var/lib/machines is a subvolume, which snapshot 4 does not contain, it stays in /@.broken`.
+in a warning: `/@/var/lib/machines is a subvolume, which snapshot 4 does not contain, it stays in /@.old`.
 
 **The run**, after the checks:
 
 1. Copy N's kernel files into the store under temporary names and verify them, as `restore-kernels` stages them,
    without renaming them into the ESP root yet.
-2. Make a writable snapshot of N's snapshot subvolume as `<P>.broken`.
-3. Exchange the names `<P>` and `<P>.broken` in one atomic rename, then sync the btrfs file system. `<P>` is now the
-   copy of N, and `<P>.broken` is the old root.
+2. Make a writable snapshot of N's snapshot subvolume as `<P>.old`.
+3. Exchange the names `<P>` and `<P>.old` in one atomic rename, then sync the btrfs file system. `<P>` is now the
+   copy of N, and `<P>.old` is the old root.
 4. Rename the staged files into the ESP root and write limine.conf, as `restore-kernels` does. The kernels block is
    rendered against N's modules, and the snapshots block stays as it is.
 
-The copy is made under the name `<P>.broken` and then exchanged with P, so P names a subvolume at every moment, and
+The copy is made under the name `<P>.old` and then exchanged with P, so P names a subvolume at every moment, and
 no power cut leaves the normal entry without a root to mount. A failure in steps 1 to 3 deletes what the run made,
 the staged files and the copy, and nothing is changed. A failure in step 4 before the new limine.conf is renamed into
 place exchanges the names back, syncs, deletes the copy and the staged files not yet renamed, and names the kernel
@@ -1155,7 +1155,7 @@ place, the rollback stands: it renders the kernels for N's modules, which the ol
 failure, such as the sync after the rename, keeps the swap. limen then prints the lines of a run that succeeded,
 whose closing lines still apply, and fails with `snapshot 4 is the root now, but <what failed>`. If putting the old
 root back fails, the message says where everything is:
-`could not restore /boot/vmlinuz-6.18.60_1: <reason>, and could not put the old root back: <reason>, /@ is a copy of snapshot 4 and /@.broken is the old root, boot snapshot 4's entry and run 'limen restore-kernels --force 4'`.
+`could not restore /boot/vmlinuz-6.18.60_1: <reason>, and could not put the old root back: <reason>, /@ is a copy of snapshot 4 and /@.old is the old root, boot snapshot 4's entry and run 'limen restore-kernels --force 4'`.
 
 When the sync right after the exchange fails twice, limen cannot tell whether the file system kept the exchange, so
 if putting the old root back fails too, the message says that `/@` may be either root after the reboot and points to
@@ -1163,7 +1163,7 @@ if putting the old root back fails too, the message says that `/@` may be either
 
 A power cut between steps 3 and 4 leaves `<P>` as the copy of N while the normal entry still boots the newest
 kernel, which N may have no modules for. N's snapshot entry still boots, and `limen restore-kernels --force N` in that
-boot finishes the rollback. A power cut before step 3 leaves at most an unused copy as `<P>.broken`, which
+boot finishes the rollback. A power cut before step 3 leaves at most an unused copy as `<P>.old`, which
 `rollback --finish` deletes, and staged files in the store, which the next run deletes
 ([invariant 10](#121-safety-invariants)).
 
@@ -1177,16 +1177,16 @@ is `syncfs`, and `--finish` deletes with `BTRFS_IOC_SNAP_DESTROY_V2`. Nested sub
 `default` entry of the root tree (`BTRFS_IOC_TREE_SEARCH`). As with `statfs`
 ([section 4.1](#41-standard-library-pointers-verified-against-the-0171-source)), each ioctl gets a local
 `extern struct` matching the kernel's, all in one small file. The btrfs default subvolume, and every subvolume other
-than P and `<P>.broken`, stay as they are.
+than P and `<P>.old`, stay as they are.
 
 **Until the reboot.** After a rollback from a normal boot, the running system is still the old root, now named
-`<P>.broken`. A `sync` in that window would render the kernels block against the old root's modules again, and make
+`<P>.old`. A `sync` in that window would render the kernels block against the old root's modules again, and make
 the default a kernel that the new root has no modules for. limen recognizes this from the boot itself: in a normal
 boot whose `/proc/cmdline` names the root subvolume in its last `rootflags`, the `subvol=` option of the `/` mount in
 mountinfo names a different one. btrfs computes that option from the subvolume's current name every time mountinfo
-is read (`btrfs_show_options` in `fs/btrfs/super.c`), so after the exchange it reads `/@.broken`. This is the
+is read (`btrfs_show_options` in `fs/btrfs/super.c`), so after the exchange it reads `/@.old`. This is the
 **replaced root** state. Every command that refuses in snapshot mode refuses in it too, and so do `rollback` and
-`rollback --finish`, with `the running root is /@.broken now, reboot first, the ESP was not changed`. The entry points
+`rollback --finish`, with `the running root is /@.old now, reboot first, the ESP was not changed`. The entry points
 exit 0, as in snapshot mode. `list` shows `booted   normal (kernel V), the root was replaced, reboot first`, and
 `verify`, `restore-kernels` and `rollback --undo` work. The state needs no marker file and ends with the reboot. It also covers a
 rollback done by hand from a normal boot.
@@ -1195,12 +1195,12 @@ rollback done by hand from a normal boot.
 
 ```
 $ doas limen rollback 4
-limen: snapshot 4 is the root now, the old root is /@.broken
+limen: snapshot 4 is the root now, the old root is /@.old
 limen: restored /boot/vmlinuz-6.18.60_1 and /boot/initramfs-6.18.60_1.img from snapshot 4
 limen: warning: skipped /boot/vmlinuz-6.18.67_1: no modules for 6.18.67_1
 limen: kernel 6.18.60_1 is the default, no older kernels
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
-limen: reboot into the first entry now, changes made before the reboot stay in /@.broken
+limen: reboot into the first entry now, changes made before the reboot stay in /@.old
 limen: once the system works, regenerate the initramfs of kernel 6.18.60_1 and run 'limen rollback --finish'
 ```
 
@@ -1210,15 +1210,15 @@ root: the checks look at the top level of the btrfs file system, which only root
 
 **`rollback --finish`** ends a rollback once the rolled-back system works. It needs root, the lock, a normal boot that
 is not in the replaced-root state, and active snapshot support, and it finds P and the top level as `rollback` does.
-`/` must be P, with the first message of `rollback`'s check 4, so that a boot of `<P>.broken` by hand, to recover a
+`/` must be P, with the first message of `rollback`'s check 4, so that a boot of `<P>.old` by hand, to recover a
 file from the old root, never deletes the root it runs from.
 It plans:
 
-- deleting `<P>.broken` if it exists. A `<P>.broken` that is not a subvolume fails the run. So does one that holds
+- deleting `<P>.old` if it exists. A `<P>.old` that is not a subvolume fails the run. So does one that holds
   nested subvolumes, which the kernel would refuse to delete, and the message names them:
-  `/@.broken/var/lib/machines is a subvolume, move it into /@ or delete it, nothing was changed`. btrfs also refuses to
+  `/@.old/var/lib/machines is a subvolume, move it into /@ or delete it, nothing was changed`. btrfs also refuses to
   delete the file system's default subvolume, which is the old root's id when the default was set to the root
-  subvolume: `/@.broken is the default subvolume of the file system, make /@ the default first with 'btrfs subvolume set-default /', nothing was changed`.
+  subvolume: `/@.old is the default subvolume of the file system, make /@ the default first with 'btrfs subvolume set-default /', nothing was changed`.
   These checks come before any change, so `--finish` never fails halfway on them.
 - deleting the vmlinuz and initramfs files in the ESP root of each version that the running root has no modules
   for, as the kernel layout recognizes them. These are the kernels `sync` skips with a warning. No package of the
@@ -1228,16 +1228,16 @@ It plans:
   ([section 8.5](#85-space-guard-and-pruning)), and `reserve = auto` is computed without them.
 
 limine.conf is written first, and its kernels block names none of those files. Then the kernel files and whatever
-`sync` deletes go, and `<P>.broken` goes last. Output is `deleted /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)`,
-then `deleted the old root /@.broken`, then the lines of `sync`. With nothing to delete, it says
-`nothing to finish` before the lines of `sync`, and exits 0. If deleting `<P>.broken` fails, limen prints what it
+`sync` deletes go, and `<P>.old` goes last. Output is `deleted /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)`,
+then `deleted the old root /@.old`, then the lines of `sync`. With nothing to delete, it says
+`nothing to finish` before the lines of `sync`, and exits 0. If deleting `<P>.old` fails, limen prints what it
 deleted and the lines of `sync`, then fails with
-`could not delete the old root /@.broken: <reason>, run 'limen rollback --finish' again to delete it`. `--dry-run`
+`could not delete the old root /@.old: <reason>, run 'limen rollback --finish' again to delete it`. `--dry-run`
 behaves as for `rollback`.
 
-**`rollback --undo`** is the way back when the rolled-back system does not work. It exchanges `<P>` and `<P>.broken`
+**`rollback --undo`** is the way back when the rolled-back system does not work. It exchanges `<P>` and `<P>.old`
 again and renders the kernels block for the modules of the root that ends up as P. Until `--finish` has run, the old
-root's kernel files are still in the ESP root, so the old root boots its own kernels again. `<P>.broken` then holds
+root's kernel files are still in the ESP root, so the old root boots its own kernels again. `<P>.old` then holds
 the copy of N, which `--finish` deletes after the reboot, together with the kernel files that the old root has no
 modules for. A rollback to another snapshot is possible again after that. `--undo` keeps nothing about the rollback
 it undoes: it swaps the two names and renders for the result.
@@ -1248,25 +1248,25 @@ where it is how to take back a rollback before the reboot. It checks, before any
 1. Checks 1 and 3 of `rollback`, and checks 1 and 2 of `restore-kernels`: active snapshot support, the snapshots
    outside P, a limine.conf that parses, and P named by path in `${<cmdline_macro>}`.
 2. In a normal boot, `/` is P and the last `rootflags` of `/proc/cmdline` names P, as in check 4 of `rollback`, or,
-   in the replaced-root state, `/` is `<P>.broken`.
-3. On the top level, P and `<P>.broken` are both subvolumes: `no rollback to undo, /@.broken does not exist`.
-4. A kernel in the ESP root has modules in `<P>.broken`, read through the top-level mount:
-   `no kernel in /boot has modules in /@.broken`.
+   in the replaced-root state, `/` is `<P>.old`.
+3. On the top level, P and `<P>.old` are both subvolumes: `no rollback to undo, /@.old does not exist`.
+4. A kernel in the ESP root has modules in `<P>.old`, read through the top-level mount:
+   `no kernel in /boot has modules in /@.old`.
 
 Then it exchanges the names, syncs the btrfs file system, and writes limine.conf with the kernels block rendered for
 the new P's modules. It copies no files. Like `restore-kernels`, it leaves the snapshots block, the EFI binary, the
 records and the store alone. A failure before the new limine.conf is renamed into place exchanges the names back. A
 later failure keeps the exchange, prints the lines of a run that succeeded and fails with
-`/@ and /@.broken are exchanged, but <what failed>`. A rollback can have replaced the initramfs of a kernel version
+`/@ and /@.old are exchanged, but <what failed>`. A rollback can have replaced the initramfs of a kernel version
 that both roots have modules for. That file stays snapshot N's copy, which boots, and the closing line says to
 regenerate the initramfs of the default kernel, as after `rollback`.
 
 ```
 $ doas limen rollback --undo
-limen: exchanged /@ and /@.broken, /@ is the root from before the rollback
+limen: exchanged /@ and /@.old, /@ is the root from before the rollback
 limen: kernel 6.18.67_1 is the default, older: 6.18.60_1
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
-limen: reboot into the first entry, regenerate the initramfs of kernel 6.18.67_1, then run 'limen rollback --finish' to delete /@.broken
+limen: reboot into the first entry, regenerate the initramfs of kernel 6.18.67_1, then run 'limen rollback --finish' to delete /@.old
 ```
 
 In the replaced-root state, the old root is the running one, so the exchange ends that state, and the closing line
@@ -1455,7 +1455,7 @@ Commands:
                        and the EFI binary. --repair restores damaged store files from matching ESP
                        files, drops the entries it cannot repair and does what sync does.
   rollback [<N>]       Make a writable copy of snapshot N the root subvolume, keep the old root as
-                       <root>.broken and restore N's kernels (without N: the booted snapshot).
+                       <root>.old and restore N's kernels (without N: the booted snapshot).
                        --finish, after the reboot, deletes the old root and the kernel files
                        the rolled-back root has no modules for. --undo puts the old root back.
   scan                 Print a Limine entry for each firmware boot entry of another system, to
@@ -1605,13 +1605,13 @@ The executor must preserve these. Tests should assert them.
    `${<cmdline_macro>}=` line and the kernels and snapshots marker lines), `limine.conf.old`,
    `BOOT*.EFI` next to limine.conf, `<esp>/vmlinuz-*` and `<esp>/initramfs-*.img` (written by `restore-kernels`
    and `rollback`, deleted by `rollback --finish`), `/var/log/limen.log` (with `log = syslog` it sends the line to `/dev/log` instead, and writes the file only
-   when that fails) and the lock file. On btrfs it only creates `<root>.broken` and exchanges it with the root
-   subvolume (`rollback`, and `rollback --undo` exchanges them back), and deletes `<root>.broken` (`rollback --finish`). It never writes EFI variables.
+   when that fails) and the lock file. On btrfs it only creates `<root>.old` and exchanges it with the root
+   subvolume (`rollback`, and `rollback --undo` exchanges them back), and deletes `<root>.old` (`rollback --finish`). It never writes EFI variables.
 10. Leftover temporary files in `<esp>/limen/` from an interrupted run are deleted by the next mutating run
     (under the lock) that renders the snapshots block from the records. With `snapshots = off`, with inactive
     support or without the snapshots pair, limen leaves `<esp>/limen/` alone, leftovers included.
 11. The root subvolume that `${<cmdline_macro>}` names exists at every moment of a rollback or its undo: the copy is
-    made under `<root>.broken`, and the two names are exchanged in one atomic rename.
+    made under `<root>.old`, and the two names are exchanged in one atomic rename.
 
 Invariant 3 holds for the blocks limen renders. A snapshots block that is copied through while snapshot support
 is inactive ([section 8.1](#81-when-snapshot-support-is-active)) is the user's, like everything outside the
@@ -1776,16 +1776,16 @@ Acceptance, in the test VM:
 
 - from a normal boot, after snapshot N and a kernel change that removes N's kernel from the ESP and its modules from
   `/`: `limen rollback --dry-run N` shows the plan and changes nothing. `limen rollback N` replaces `/@` and keeps
-  `/@.broken`. Until the reboot, `limen sync` refuses and the kernel hook exits 0 with the warning. After the
+  `/@.old`. Until the reboot, `limen sync` refuses and the kernel hook exits 0 with the warning. After the
   reboot, the system runs N's root with N's kernel, and `limen sync` changes nothing;
 - from a snapshot boot of N, `limen rollback` without a number does the same;
-- `limen rollback --finish` refuses before the reboot. After it, `--finish` deletes `/@.broken` and the kernel files
+- `limen rollback --finish` refuses before the reboot. After it, `--finish` deletes `/@.old` and the kernel files
   that have no modules, and the next `limen sync` skips no kernel;
 - after a rollback and the reboot, `limen rollback --undo` in a snapshot boot puts the old root back. The next boot
   runs the old root with its own kernel, and `--finish` deletes the copy of N;
 - right after a rollback, before the reboot, `limen rollback --undo` puts the old root back, and `limen sync` works
   again without a reboot;
-- with `/@.broken` present, `limen rollback N` refuses and changes nothing;
+- with `/@.old` present, `limen rollback N` refuses and changes nothing;
 - a failure injected after the exchange puts `/@` back, deletes the copy and leaves limine.conf unchanged;
 - with the nested layout, `limen rollback N` refuses.
 
@@ -1930,7 +1930,7 @@ To make snapshot N the live root again, from a snapshot boot of N (the live `@` 
 ```sh
 doas limen --dry-run restore-kernels N  # check first, nothing is moved yet
 doas mount -o subvolid=5 /dev/nvme1n1p3 /mnt
-doas mv /mnt/@ /mnt/@.broken            # keep the old root until the rollback is confirmed
+doas mv /mnt/@ /mnt/@.old            # keep the old root until the rollback is confirmed
 doas btrfs subvolume snapshot /mnt/@snapshots/N/snapshot /mnt/@
 doas limen restore-kernels N
 doas umount /mnt
@@ -1950,7 +1950,7 @@ owns them, so nothing removes them: every `sync` and kernel hook warns
 `skipped /boot/vmlinuz-<ver>: no modules for <ver>`, and the space they hold can make the next sync drop old
 snapshot entries. Once the rollback works, delete `/boot/vmlinuz-<ver>` and `/boot/initramfs-<ver>.img` of each
 skipped kernel. Then `doas xbps-reconfigure -f linux6.18` regenerates the initramfs with the new id, and
-`/mnt/@.broken` can be deleted with `btrfs subvolume delete` once everything works. This corresponds to
+`/mnt/@.old` can be deleted with `btrfs subvolume delete` once everything works. This corresponds to
 upstream's `RESTORE_METHOD=replace`. The README's section
 [Rolling back to a snapshot](../README.md#rolling-back-to-a-snapshot) gives users this procedure, with
 placeholders for the device and N.

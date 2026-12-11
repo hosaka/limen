@@ -339,7 +339,7 @@ test "render a snapshot boot and the rows of mixed snapshots" {
 
 test "a replaced root is shown with the boot" {
     var input = full_input;
-    input.booted = .{ .replaced_root = "/@.broken" };
+    input.booted = .{ .replaced_root = "/@.old" };
     input.snapshots = null;
     var buffer: [1024]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buffer);

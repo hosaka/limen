@@ -59,7 +59,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- stdout
-limen: snapshot 12 is the root now, the old root is /@.broken
+limen: snapshot 12 is the root now, the old root is /@.old
 limen: /boot/vmlinuz-6.18.60_1 and /boot/initramfs-6.18.60_1.img already match snapshot 12
 limen: kernel 6.18.60_1 is the default, no older kernels
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
@@ -68,12 +68,12 @@ limen: once the system works, regenerate the initramfs of kernel 6.18.60_1 and r
 --- stderr
 limen: warning: skipped /boot/vmlinuz-6.18.67_1: no modules for 6.18.67_1
 --- log
-rollback: rolled back to 12, the old root is /@.broken, default 6.18.60_1, 0 older, 0 EFI updated, limine.conf updated
+rollback: rolled back to 12, the old root is /@.old, default 6.18.60_1, 0 older, 0 EFI updated, limine.conf updated
 --- expected boot/vmlinuz-6.18.60_1
 vmlinuz 6.18.60_1
 --- expected boot/initramfs-6.18.60_1.img
 initramfs 6.18.60_1
---- expected top/@.broken/etc/marker
+--- expected top/@.old/etc/marker
 old root
 --- absent
 top/@/etc/marker

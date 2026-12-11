@@ -335,8 +335,8 @@ test "the replaced-root state renders nothing" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     var input = kernelsOnly("timeout: 3\n");
-    input.booted = .{ .replaced_root = "/@.broken" };
-    try testing.expectEqualStrings("/@.broken", (try planSync(arena_state.allocator(), input)).problem.replaced_root);
+    input.booted = .{ .replaced_root = "/@.old" };
+    try testing.expectEqualStrings("/@.old", (try planSync(arena_state.allocator(), input)).problem.replaced_root);
 }
 
 test "the snapshots block is planned with its drops and deletions" {

@@ -128,7 +128,7 @@ test "the source and the subvol option come after the separator" {
     defer arena_state.deinit();
     const mounts = try parse(arena_state.allocator(),
         \\29 1 0:27 /@ / rw,noatime - btrfs /dev/vda2 rw,compress=zstd:3,discard=async,space_cache=v2,subvolid=256,subvol=/@
-        \\29 1 0:27 /@.broken / rw,noatime - btrfs /dev/vda2 rw,compress=zstd:3,discard=async,space_cache=v2,subvolid=256,subvol=/@.broken
+        \\29 1 0:27 /@.old / rw,noatime - btrfs /dev/vda2 rw,compress=zstd:3,discard=async,space_cache=v2,subvolid=256,subvol=/@.old
         \\33 28 254:1 / /boot rw - vfat /dev/vda1 rw,fmask=0022
         \\34 28 254:1 / /x rw - btrfs
         \\
@@ -137,7 +137,7 @@ test "the source and the subvol option come after the separator" {
     try testing.expectEqualStrings("/dev/vda2", mounts[0].source);
     try testing.expectEqualStrings("/@", mounts[0].subvol.?);
     try testing.expectEqualStrings("/dev/vda2", mounts[1].source);
-    try testing.expectEqualStrings("/@.broken", mounts[1].subvol.?);
+    try testing.expectEqualStrings("/@.old", mounts[1].subvol.?);
     try testing.expectEqualStrings("/dev/vda1", mounts[2].source);
     try testing.expectEqual(null, mounts[2].subvol);
 }

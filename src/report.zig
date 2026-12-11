@@ -80,8 +80,8 @@ test "the refusals name the boot" {
     try testing.expectEqualStrings("booted into snapshot 4, the ESP was not changed", bootRefusal(arena, .{ .snapshot = 4 }));
     try testing.expectEqualStrings("booted into a snapshot, the ESP was not changed", bootRefusal(arena, .{ .snapshot = null }));
     try testing.expectEqualStrings(
-        "the running root is /@.broken now, reboot first, the ESP was not changed",
-        bootRefusal(arena, .{ .replaced_root = "/@.broken" }),
+        "the running root is /@.old now, reboot first, the ESP was not changed",
+        bootRefusal(arena, .{ .replaced_root = "/@.old" }),
     );
 }
 

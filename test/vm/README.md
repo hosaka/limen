@@ -141,7 +141,7 @@ The scenarios are in `test/vm/void/scenarios/`:
 - `rollback-from-normal-boot`: `limen rollback N` refuses the nested layout before the same kernel change, and after
   it shows its plan with `--dry-run`, puts `@` back when writing `limine.conf` fails, then replaces `@`. Until the
   reboot `sync`, the kernel hook and `--finish` refuse. After it the VM runs the snapshot's kernel and files, a
-  second rollback refuses while `@.broken` exists, `--finish` refuses while `@.broken` holds a subvolume or is the
+  second rollback refuses while `@.old` exists, `--finish` refuses while `@.old` holds a subvolume or is the
   default subvolume, then deletes it and the kernel files without modules.
 - `rollback-from-snapshot-boot`: after the same kernel change, `limen rollback --undo` takes a rollback back before
   the reboot. In a boot of the snapshot's entry, `limen rollback` without a number replaces `@` and the VM boots the

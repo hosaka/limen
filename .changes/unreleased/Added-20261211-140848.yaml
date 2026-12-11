@@ -1,3 +1,3 @@
 kind: Added
-body: limen rollback makes a snapshot the root subvolume again in one run, keeps the old root as <root>.broken and restores the snapshot's kernels. After the reboot, limen rollback --finish deletes the old root and the kernel files without modules, and limen rollback --undo puts the old root back
+body: limen rollback makes a snapshot the root subvolume again in one run, keeps the old root as <root>.old and restores the snapshot's kernels. After the reboot, limen rollback --finish deletes the old root and the kernel files without modules, and limen rollback --undo puts the old root back
 time: 2026-12-11T14:08:48.057317346+09:00

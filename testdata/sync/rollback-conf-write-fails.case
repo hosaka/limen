@@ -69,7 +69,7 @@ initramfs 6.18.60_1
 --- expected top/@/etc/marker
 old root
 --- absent
-top/@.broken
+top/@.old
 --- remaining
 boot/limen/records/12
 boot/limen/store/7b240eedc600957ebeb0e2b9b1c8b57a

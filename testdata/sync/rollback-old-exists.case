@@ -10,7 +10,7 @@ boot/limen/store/7b240eedc600957ebeb0e2b9b1c8b57a <<< initramfs 6.18.60_1
 .snapshots/12/snapshot/usr/lib/modules/6.18.60_1/modules.builtin
 top/@/etc/marker <<< old root
 top/@snapshots/12/snapshot/
-top/@.broken/
+top/@.old/
 --- file boot/limen/records/12
 limen 1
 kernel 6.18.60_1
@@ -19,7 +19,7 @@ initramfs 7b240eedc600957ebeb0e2b9b1c8b57a77267143a90e44e43842991414f0b2e4287808
 --- top level
 subvolume /@ 256
 subvolume /@snapshots/12/snapshot 260
-subvolume /@.broken 262
+subvolume /@.old 262
 --- mountinfo
 28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@
 33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
@@ -44,7 +44,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- error
-limen: /@.broken exists from an earlier rollback, run 'limen rollback --finish' to delete it, nothing was changed
+limen: /@.old exists from an earlier rollback, run 'limen rollback --finish' to delete it, nothing was changed
 --- stdout
 --- log
-rollback: error: /@.broken exists from an earlier rollback, run 'limen rollback --finish' to delete it, nothing was changed
+rollback: error: /@.old exists from an earlier rollback, run 'limen rollback --finish' to delete it, nothing was changed

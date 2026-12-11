@@ -8,10 +8,10 @@ run/
 var/log/
 .snapshots/
 top/@/etc/marker <<< rolled back root
-top/@.broken/etc/marker <<< old root
+top/@.old/etc/marker <<< old root
 --- top level
 subvolume /@ 262
-subvolume /@.broken 256
+subvolume /@.old 256
 default 256
 --- mountinfo
 28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=262,subvol=/@
@@ -37,7 +37,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- error
-limen: /@.broken is the default subvolume of the file system, make /@ the default first with 'btrfs subvolume set-default /', nothing was changed
+limen: /@.old is the default subvolume of the file system, make /@ the default first with 'btrfs subvolume set-default /', nothing was changed
 --- stdout
 --- log
-rollback --finish: error: /@.broken is the default subvolume of the file system, make /@ the default first with 'btrfs subvolume set-default /', nothing was changed
+rollback --finish: error: /@.old is the default subvolume of the file system, make /@ the default first with 'btrfs subvolume set-default /', nothing was changed

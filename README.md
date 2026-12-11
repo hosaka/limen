@@ -65,7 +65,7 @@ limen [options] <command>
 | `eliminate <N>...`            | Remove the entry of snapshot N. The snapshot itself is kept.         |
 | `restore-kernels <N>`         | Copy snapshot N's kernel and initramfs back to the ESP root and make the kernel entries match N's modules, for a rollback done by hand, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
 | `verify`                      | Re-read the store files of the snapshot entries from the ESP and check the kernel files and the EFI binary, see [Checking the store](#checking-the-store). |
-| `rollback [<N>]`              | Make snapshot N the root subvolume again, keep the old root as `<root>.broken` and restore N's kernels, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
+| `rollback [<N>]`              | Make snapshot N the root subvolume again, keep the old root as `<root>.old` and restore N's kernels, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
 | `scan`                        | Print a Limine entry for each other system in the firmware's boot menu, to paste into limine.conf, see [Dual boot](#dual-boot). |
 | `kernel-hook [<argument>...]` | Entry point for kernel hook scripts, not meant to be typed.          |
 | `snapper-plugin <action> <subvolume> <fstype> <number>` | Entry point for the snapper plugin, not meant to be typed. |
@@ -279,12 +279,12 @@ limen: checked 4 store files (262 MiB), 2 kernels and 1 EFI binary: 1 problem, r
 
 ## Rolling back to a snapshot
 
-When the system is broken but a snapshot entry from before the breakage boots and works, `limen rollback` makes that snapshot the system again. In one run it replaces the root subvolume with a writable copy of snapshot N, keeps the old root next to it as `<root>.broken` (`@.broken` for a root of `@`) and restores N's kernel and initramfs to the ESP root, so that the normal entry boots a kernel the new root has modules for. It works from a normal boot and from a snapshot boot of any snapshot.
+When the system is broken but a snapshot entry from before the breakage boots and works, `limen rollback` makes that snapshot the system again. In one run it replaces the root subvolume with a writable copy of snapshot N, keeps the old root next to it as `<root>.old` (`@.old` for a root of `@`) and restores N's kernel and initramfs to the ESP root, so that the normal entry boots a kernel the new root has modules for. It works from a normal boot and from a snapshot boot of any snapshot.
 
 It needs:
 
 - `${CMDLINE}` naming the root subvolume by its own path, for example `rootflags=subvol=/@`, not through a symlink. The copy of the snapshot is a new subvolume with a new id, and the snapshot's initramfs may have the old root's id built in, which only a path on the command line overrides. `rollback` refuses without it, and `sync` warns about it.
-- The snapshots in a subvolume of their own outside the root, such as `@snapshots` mounted at `/.snapshots` next to `@`, as in the example under [Snapshot entries](#snapshot-entries). With snapper's default layout, `/.snapshots` is nested in the root subvolume, and the swap would move every snapshot into `@.broken` with the old root.
+- The snapshots in a subvolume of their own outside the root, such as `@snapshots` mounted at `/.snapshots` next to `@`, as in the example under [Snapshot entries](#snapshot-entries). With snapper's default layout, `/.snapshots` is nested in the root subvolume, and the swap would move every snapshot into `@.old` with the old root.
 - Active snapshot support, the same as for snapshot entries.
 
 Check the plan first, then roll back. From a normal boot, name the snapshot:
@@ -314,8 +314,8 @@ If the rolled-back system does not work, `sudo limen rollback --undo` puts the o
 Things to know:
 
 - Until the reboot, `sync` and the kernel hook refuse, because the running system is still the old root. Kernel updates wait for the reboot.
-- Changes made between the rollback and the reboot stay in `@.broken`.
-- Subvolumes nested in the root, such as container storage, are not part of a snapshot. They stay in `@.broken`, and `rollback` warns about each one. `--finish` refuses until they are moved or deleted.
+- Changes made between the rollback and the reboot stay in `@.old`.
+- Subvolumes nested in the root, such as container storage, are not part of a snapshot. They stay in `@.old`, and `rollback` warns about each one. `--finish` refuses until they are moved or deleted.
 - `--finish` also refuses while the old root is the btrfs default subvolume. The message names the `btrfs subvolume set-default` command that fixes it.
 - With `remember_last_entry` or `default_entry` in limine.conf, Limine may boot snapshot N's entry again after the reboot, which looks like a failed rollback. Pick the first entry on that reboot.
 - The rollback needs room on the ESP only for N's two kernel files, the reserve does not apply to it. So a later `sync` may drop the oldest snapshot entries to get back above the reserve.

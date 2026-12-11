@@ -12,9 +12,9 @@ boot/limen/store/7b240eedc600957ebeb0e2b9b1c8b57a <<< initramfs 6.18.60_1
 .snapshots/12/snapshot/usr/lib/modules/6.18.60_1/modules.builtin
 top/@/etc/marker <<< copy of 12
 top/@/usr/lib/modules/6.18.60_1/modules.builtin
-top/@.broken/etc/marker <<< old root
-top/@.broken/usr/lib/modules/6.18.67_1/modules.builtin
-top/@.broken/usr/lib/modules/6.18.60_1/modules.builtin
+top/@.old/etc/marker <<< old root
+top/@.old/usr/lib/modules/6.18.67_1/modules.builtin
+top/@.old/usr/lib/modules/6.18.60_1/modules.builtin
 --- file boot/limen/records/12
 limen 1
 kernel 6.18.60_1
@@ -22,7 +22,7 @@ vmlinuz f69997d628e7fd613d62a7a2f9503c8a68d5e5ca9571ae18cef450237a6fffafec17f59e
 initramfs 7b240eedc600957ebeb0e2b9b1c8b57a77267143a90e44e43842991414f0b2e42878083176310a96f632b47fa0a45a715e26e26b446a20f0422921b85ea2a63f
 --- top level
 subvolume /@ 262
-subvolume /@.broken 256
+subvolume /@.old 256
 --- mountinfo
 28 1 0:50 / / rw,relatime - overlay overlay rw,lowerdir=/run/rootfsbase,upperdir=/run/overlayfs,workdir=/run/ovlwork
 33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
@@ -90,16 +90,16 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- stdout
-limen: exchanged /@ and /@.broken, /@ is the root from before the rollback
+limen: exchanged /@ and /@.old, /@ is the root from before the rollback
 limen: kernel 6.18.67_1 is the default, older: 6.18.60_1
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
-limen: reboot into the first entry, regenerate the initramfs of kernel 6.18.67_1, then run 'limen rollback --finish' to delete /@.broken
+limen: reboot into the first entry, regenerate the initramfs of kernel 6.18.67_1, then run 'limen rollback --finish' to delete /@.old
 --- stderr
 --- log
-rollback --undo: exchanged /@ and /@.broken, default 6.18.67_1, 1 older, 0 EFI updated, limine.conf updated
+rollback --undo: exchanged /@ and /@.old, default 6.18.67_1, 1 older, 0 EFI updated, limine.conf updated
 --- expected top/@/etc/marker
 old root
---- expected top/@.broken/etc/marker
+--- expected top/@.old/etc/marker
 copy of 12
 --- remaining
 boot/limen/records/12

@@ -10,7 +10,7 @@ boot/limen/store/7b240eedc600957ebeb0e2b9b1c8b57a <<< initramfs 6.18.60_1
 .snapshots/12/snapshot/usr/lib/modules/6.18.60_1/modules.builtin
 top/@/etc/marker <<< old root
 top/@snapshots/12/snapshot/
-top/@.broken <<< in the way
+top/@.old <<< in the way
 --- file boot/limen/records/12
 limen 1
 kernel 6.18.60_1
@@ -43,7 +43,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- error
-limen: could not copy /@snapshots/12/snapshot to /@.broken: already exists, nothing was changed
+limen: could not copy /@snapshots/12/snapshot to /@.old: already exists, nothing was changed
 --- stdout
 --- log
-rollback: error: could not copy /@snapshots/12/snapshot to /@.broken: already exists, nothing was changed
+rollback: error: could not copy /@snapshots/12/snapshot to /@.old: already exists, nothing was changed

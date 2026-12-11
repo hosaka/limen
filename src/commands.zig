@@ -354,7 +354,7 @@ pub fn runSync(arena: Allocator, root: Dir, mode: Mode, dry_run: bool, lock_time
 }
 
 test "each boots variant refuses its own boots" {
-    const replaced: snapshots.Booted = .{ .replaced_root = "/@.broken" };
+    const replaced: snapshots.Booted = .{ .replaced_root = "/@.old" };
     const snapshot: snapshots.Booted = .{ .snapshot = 3 };
     for ([_]Boots{ .normal_only, .not_replaced, .any }) |boots| try testing.expect(!refuses(boots, .normal));
     try testing.expect(refuses(.normal_only, snapshot));

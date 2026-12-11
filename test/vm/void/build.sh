@@ -105,7 +105,7 @@ cleanup() {
 attach() {
   loop=$(losetup --find --show --partscan "$work/disk.raw")
   local name=${loop#/dev/} n dev
-  for n in 1 2; do
+  for n in 1 2 3; do
     for _ in {1..50}; do
       [ -b "${loop}p$n" ] && break
       sleep 0.1
@@ -167,11 +167,14 @@ truncate -s 8G "$work/disk.raw"
 sfdisk --quiet "$work/disk.raw" <<'EOF'
 label: gpt
 size=1GiB, type=U
-type=L
+size=7104MiB, type=L
+type=U
 EOF
 attach
 mkfs.vfat -F 32 -n ESP "${loop}p1"
 mkfs.btrfs -q -L void "${loop}p2"
+# The scan scenario uses it as another system's ESP.
+mkfs.vfat -n STANDIN "${loop}p3"
 mount -t btrfs "${loop}p2" "$mnt"
 for subvolume in @ @home @snapshots @varlog; do
   btrfs subvolume create "$mnt/$subvolume"

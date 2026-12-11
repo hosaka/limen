@@ -9,7 +9,8 @@ setup, the EFI variables or the disks of the machine that runs them.
 Only one image exists so far, `void`: a Void Linux install on btrfs with an EFI system partition, Limine, two
 kernels (one installed, one in a local package repository inside the image) and a `tester` user. snapper and dbus are installed: the config `root` for `/` (`ALLOW_USERS="tester"`) is copied
 from snapper's default template onto the existing `@snapshots` mounted at `/.snapshots`, `SNAPPER_CONFIGS="root"`
-is set in `/etc/conf.d/snapper`, and the runit service `dbus` is enabled, which starts `snapperd` on demand. The
+is set in `/etc/conf.d/snapper`, and the runit service `dbus` is enabled, which starts `snapperd` on demand. A
+small empty FAT partition after the root partition, `/dev/vda3`, stands in for the ESP of another system. The
 image holds neither limen nor its dracut snippet or plugin: the scenarios install them.
 
 The commands below run from the repository root.
@@ -150,6 +151,12 @@ The scenarios are in `test/vm/void/scenarios/`:
   `limine.conf.old`, with nothing synced in between, and after the boot both hold what limen wrote and a second
   `sync` changes nothing. A second reset, right after `limen capture` by hand of a snapshot whose entry
   `limen eliminate` took away, leaves the record, the store files and the entry whole.
+- `dual-boot-scan`: the stand-in partition gets a copy of Limine as `/EFI/Microsoft/Boot/bootmgfw.efi`, which boots
+  the VM's kernel with a marker on its command line, and a firmware entry "Windows Boot Manager" behind the VM's own.
+  The entry `limen scan` prints, pasted into `limine.conf`, boots the stand-in through the firmware, and the one
+  `limen scan --protocol efi` prints with the partition mounted boots it from Limine, as `BootCurrent` tells. Without
+  the mount, the path stays in capitals and scan warns. A second entry with the same description is printed too, an
+  inactive one is not, `-v` names the skipped ones, and a snapshot boot prints the same entries.
 
 A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/void/lib.sh`, which provide the helpers
 (`vm_ok`, `vm_run`, `vm_copy_out`, `vm_reboot`, the `assert_*` functions and the Void-specific ones).

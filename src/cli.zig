@@ -57,8 +57,8 @@ pub const help_text =
     \\                       keep the old root as <root>.broken and restore N's
     \\                       kernels (without N: the booted snapshot). --finish,
     \\                       after the reboot, deletes the old root and the kernel
-    \\                       files that only it had modules for. --undo puts the
-    \\                       old root back.
+    \\                       files the rolled-back root has no modules for. --undo
+    \\                       puts the old root back.
     \\
     \\Integration entry points (run by hooks and plugins, not meant to be typed):
     \\  kernel-hook [<argument>...]

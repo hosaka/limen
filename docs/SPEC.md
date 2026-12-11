@@ -1082,7 +1082,7 @@ access, and exits as the run would.
 of N, keeps the old root next to it as `<root>.broken`, and does on the ESP what `restore-kernels N` does
 ([section 8.9](#89-restoring-kernels)). This is the replace method of
 [appendix 17.5](#175-manual-rollback-replace-method), automated. After the reboot into the rolled-back system,
-`rollback --finish` deletes the old root and the kernel files that only the old root had modules for. When the
+`rollback --finish` deletes the old root and the kernel files the rolled-back root has no modules for. When the
 rolled-back system does not work, `rollback --undo` puts the old root back instead.
 
 **Which snapshot.** `limen rollback N` works in a normal boot and in a snapshot boot of any snapshot. `limen rollback`

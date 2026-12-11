@@ -273,9 +273,9 @@ Then reboot into the first entry of the menu. Once the system works, regenerate 
 sudo limen rollback --finish
 ```
 
-which deletes the old root and the kernel files that only the old root had modules for. Without `--finish`, the old root and those kernel files stay.
+which deletes the old root and the kernel files the rolled-back root has no modules for. Without `--finish`, the old root and those kernel files stay.
 
-If the rolled-back system does not work, `sudo limen rollback --undo` puts the old root back and renders the kernel entries for it. It runs in the rolled-back system, in a snapshot boot, or before the reboot. Reboot into the first entry, regenerate the initramfs of the default kernel and run `sudo limen rollback --finish`, which now deletes the copy of the snapshot.
+If the rolled-back system does not work, `sudo limen rollback --undo` puts the old root back and renders the kernel entries for it. It runs in the rolled-back system, in a snapshot boot, or before the reboot. After an undo in the rolled-back system or a snapshot boot, reboot into the first entry. An undo before the reboot needs none, as the old root is still the running system. Then regenerate the initramfs of the default kernel and run `sudo limen rollback --finish`, which now deletes the copy of the snapshot, together with whatever was changed in the rolled-back system since the rollback.
 
 Things to know:
 

@@ -158,7 +158,9 @@ fn ask(
     } else |err| switch (err) {
         // The terminal echoes the newline of an answer, but not the end of input.
         error.EndOfStream => ctx.err.writeByte('\n') catch {},
-        error.StreamTooLong, error.ReadFailed => {},
+        // Canonical mode has queued the whole line, so this cannot block. Left unread, the rest of it would run in the shell.
+        error.StreamTooLong => _ = terminal.discardDelimiterInclusive('\n') catch {},
+        error.ReadFailed => {},
     }
     return outcome.fail(ctx, "not confirmed, nothing was changed", .{});
 }
@@ -873,7 +875,7 @@ pub const Leftover = union(enum) { none, exists: []const u8, unknown: []const u8
 /// print anything for a system that cannot have such a rollback, so every other case is `.none`.
 pub fn leftoverOld(ctx: *const Context, target: state.Target, env: snapshots.Environment) Allocator.Error!Leftover {
     if (!ctx.privileged or ctx.root_display.len != 0 or ctx.live == null) return .none;
-    if (env.booted == .replaced_root or report.inactiveSupport(ctx, env.support) != null) return .none;
+    if (env.booted != .normal or env.support != .active) return .none;
     const conf = target.conf orelse return .none;
     var read_failure: state.ReadFailure = undefined;
     const conf_text = state.readConfText(ctx.io, ctx.arena, conf, &read_failure) catch return .none;
@@ -1588,7 +1590,7 @@ test "the problems no golden case reaches read as the spec words them" {
     );
 }
 
-test "leftoverOld: only as root, on the running system, outside the replaced-root state" {
+test "leftoverOld: only as root, on the running system, in a normal boot" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1626,6 +1628,8 @@ test "leftoverOld: only as root, on the running system, outside the replaced-roo
     };
     try testing.expectEqualDeep(Leftover{ .exists = "/@.old" }, try leftoverOld(&ctx, target, normal));
     try testing.expectEqualDeep(Leftover.none, try leftoverOld(&ctx, target, replaced));
+    const in_snapshot: snapshots.Environment = .{ .support = normal.support, .booted = .{ .snapshot = 12 } };
+    try testing.expectEqualDeep(Leftover.none, try leftoverOld(&ctx, target, in_snapshot));
 
     ctx.privileged = false;
     try testing.expectEqualDeep(Leftover.none, try leftoverOld(&ctx, target, normal));
@@ -1668,18 +1672,21 @@ const DrainingWriter = struct {
     }
 };
 
-/// A terminal that answers y once `shown` ends with the question, and fails the read before that.
+/// A terminal that answers y once `shown` ends with the question and `shown_out` holds the plan, and fails the read
+/// before that.
 const AnsweringTerminal = struct {
     shown: *Io.Writer.Allocating,
+    shown_out: *Io.Writer.Allocating,
     reader: Io.Reader,
 
-    fn init(shown: *Io.Writer.Allocating, buffer: []u8) AnsweringTerminal {
-        return .{ .shown = shown, .reader = .{ .vtable = &.{ .stream = stream }, .buffer = buffer, .seek = 0, .end = 0 } };
+    fn init(shown: *Io.Writer.Allocating, shown_out: *Io.Writer.Allocating, buffer: []u8) AnsweringTerminal {
+        return .{ .shown = shown, .shown_out = shown_out, .reader = .{ .vtable = &.{ .stream = stream }, .buffer = buffer, .seek = 0, .end = 0 } };
     }
 
     fn stream(r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
         const self: *AnsweringTerminal = @alignCast(@fieldParentPtr("reader", r));
         if (!std.mem.endsWith(u8, self.shown.written(), "limen: roll back to snapshot 12? [y/N] ")) return error.ReadFailed;
+        if (std.mem.indexOf(u8, self.shown_out.written(), "6.18.60_1") == null) return error.ReadFailed;
         const answer = limit.sliceConst("y\n");
         try w.writeAll(answer);
         return answer.len;
@@ -1693,9 +1700,11 @@ test "ask shows the question before it waits" {
     var shown: Io.Writer.Allocating = .init(arena);
     var err_buffer: [1024]u8 = undefined;
     var err: DrainingWriter = .init(&shown.writer, &err_buffer);
-    var out: Io.Writer.Allocating = .init(arena);
+    var shown_out: Io.Writer.Allocating = .init(arena);
+    var out_buffer: [1024]u8 = undefined;
+    var out: DrainingWriter = .init(&shown_out.writer, &out_buffer);
     var answer_buffer: [16]u8 = undefined;
-    var terminal: AnsweringTerminal = .init(&shown, &answer_buffer);
+    var terminal: AnsweringTerminal = .init(&shown, &shown_out, &answer_buffer);
     const ctx: Context = .{
         .io = testing.io,
         .arena = arena,
@@ -1735,3 +1744,49 @@ test "ask refuses without a terminal with exit 2" {
     try testing.expectEqualStrings("limen: stdin is not a terminal, add --yes to roll back without asking, nothing was changed\n", err.written());
     try testing.expectEqualStrings("", out.written());
 }
+
+test "ask discards the rest of a too long answer" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    var input_buffer: [16]u8 = undefined;
+    const long_answer: [300]u8 = @splat('y');
+    var typed: TypedLine = .init(try std.mem.concat(arena, u8, &.{ &long_answer, "\nrest" }), &input_buffer);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = undefined,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+        .confirm = .{ .ask = &typed.reader },
+    };
+    var outcome: Outcome = .{};
+    try testing.expectEqual(@as(?Exit, .failure), askRollbackTo12(&ctx, &outcome));
+    try testing.expect(std.mem.endsWith(u8, err.written(), "limen: not confirmed, nothing was changed\n"));
+    try testing.expectEqualStrings("rest", try typed.reader.allocRemaining(arena, .unlimited));
+}
+
+/// A reader that hands out `text` in chunks of at most its buffer size.
+const TypedLine = struct {
+    text: []const u8,
+    reader: Io.Reader,
+
+    fn init(text: []const u8, buffer: []u8) TypedLine {
+        return .{ .text = text, .reader = .{ .vtable = &.{ .stream = stream }, .buffer = buffer, .seek = 0, .end = 0 } };
+    }
+
+    fn stream(r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
+        const self: *TypedLine = @alignCast(@fieldParentPtr("reader", r));
+        if (self.text.len == 0) return error.EndOfStream;
+        const chunk = limit.sliceConst(self.text[0..@min(self.text.len, 16)]);
+        try w.writeAll(chunk);
+        self.text = self.text[chunk.len..];
+        return chunk.len;
+    }
+};

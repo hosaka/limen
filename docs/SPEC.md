@@ -1230,7 +1230,8 @@ where it is how to take back a rollback before the reboot. It checks, before any
 
 1. Checks 1 and 3 of `rollback`, and checks 1 and 2 of `restore-kernels`: active snapshot support, the snapshots
    outside P, a limine.conf that parses, and P named by path in `${<cmdline_macro>}`.
-2. In a normal boot, `/` is P or, in the replaced-root state, `<P>.broken`.
+2. In a normal boot, `/` is P and the last `rootflags` of `/proc/cmdline` names P, as in check 4 of `rollback`, or,
+   in the replaced-root state, `/` is `<P>.broken`.
 3. On the top level, P and `<P>.broken` are both subvolumes: `no rollback to undo, /@.broken does not exist`.
 4. A kernel in the ESP root has modules in `<P>.broken`, read through the top-level mount:
    `no kernel in /boot has modules in /@.broken`.

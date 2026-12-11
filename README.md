@@ -249,7 +249,7 @@ When the system is broken but a snapshot entry from before the breakage boots an
 
 It needs:
 
-- `${CMDLINE}` naming the root subvolume by path, for example `rootflags=subvol=/@`. The copy of the snapshot is a new subvolume with a new id, and the snapshot's initramfs may have the old root's id built in, which only a path on the command line overrides. `rollback` refuses without it, and `sync` warns about it.
+- `${CMDLINE}` naming the root subvolume by its own path, for example `rootflags=subvol=/@`, not through a symlink. The copy of the snapshot is a new subvolume with a new id, and the snapshot's initramfs may have the old root's id built in, which only a path on the command line overrides. `rollback` refuses without it, and `sync` warns about it. Through a symlink, every boot looks to limen like the time between a rollback and its reboot, in which `sync` refuses. limen could only see the symlink by mounting the top level of the file system on every run.
 - The snapshots in a subvolume of their own outside the root, such as `@snapshots` mounted at `/.snapshots` next to `@`, as in the example under [Snapshot entries](#snapshot-entries). With snapper's default layout, `/.snapshots` is nested in the root subvolume, and the swap would move every snapshot into `@.broken` with the old root.
 - Active snapshot support, the same as for snapshot entries.
 

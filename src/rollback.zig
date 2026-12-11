@@ -32,12 +32,21 @@ pub fn isInside(path: []const u8, dir: []const u8) bool {
 
 pub const Names = struct { root: []const u8, broken: []const u8 };
 
+/// Whether a component of `path` is `.` or `..`, which the kernel resolves when it mounts the path.
+fn hasDotComponent(path: []const u8) bool {
+    var components = std.mem.tokenizeScalar(u8, path, '/');
+    while (components.next()) |component| {
+        if (std.mem.eql(u8, component, ".") or std.mem.eql(u8, component, "..")) return true;
+    }
+    return false;
+}
+
 pub fn names(arena: Allocator, macro_value: []const u8) Allocator.Error!?Names {
     const subvol = cmdline.rootflagsSubvol(macro_value) orelse return null;
+    if (hasDotComponent(subvol)) return null;
     var root: std.ArrayList(u8) = .empty;
     var components = std.mem.tokenizeScalar(u8, subvol, '/');
     while (components.next()) |component| {
-        if (std.mem.eql(u8, component, ".") or std.mem.eql(u8, component, "..")) return null;
         try root.append(arena, '/');
         try root.appendSlice(arena, component);
     }
@@ -66,6 +75,9 @@ pub fn replacedRoot(mounts: []const mountinfo.Mount, cmdline_text: []const u8) ?
     const running = runningRoot(mounts) orelse return null;
     const booted = cmdline.rootflagsSubvol(cmdline_text) orelse return null;
     if (std.mem.trim(u8, booted, "/").len == 0) return null;
+    // mountinfo shows the path the kernel resolved, so with a `.` or `..` every boot would read as a replaced root.
+    // rollback refuses a root named so (`names`), so this misses only a rollback done by hand.
+    if (hasDotComponent(booted)) return null;
     if (samePath(running, booted)) return null;
     return running;
 }
@@ -128,19 +140,23 @@ fn runsFrom(running: ?[]const u8, path: []const u8) bool {
     return if (running) |r| samePath(r, path) else false;
 }
 
+/// A normal boot runs from the root, and its command line names it, so that limen recognizes the replaced root that
+/// follows an exchange.
+fn normalBootProblem(root_names: Names, normal: @FieldType(Boot, "normal")) ?Problem {
+    if (!runsFrom(normal.running, root_names.root)) {
+        return .{ .running_root = .{ .running = normal.running orelse "", .root = root_names.root } };
+    }
+    if (!runsFrom(normal.booted, root_names.root)) return .{ .boot_not_root = root_names.root };
+    return null;
+}
+
 pub fn rollbackBootProblem(root_names: Names, subvol_prefix: []const u8, boot: Boot) ?Problem {
     if (isInside(subvol_prefix, root_names.root)) return .{ .snapshots_inside = root_names.root };
-    switch (boot) {
-        .snapshot => {},
-        .replaced => |running| return .{ .running_root = .{ .running = running, .root = root_names.root } },
-        .normal => |normal| {
-            if (!runsFrom(normal.running, root_names.root)) {
-                return .{ .running_root = .{ .running = normal.running orelse "", .root = root_names.root } };
-            }
-            if (!runsFrom(normal.booted, root_names.root)) return .{ .boot_not_root = root_names.root };
-        },
-    }
-    return null;
+    return switch (boot) {
+        .snapshot => null,
+        .replaced => |running| .{ .running_root = .{ .running = running, .root = root_names.root } },
+        .normal => |normal| normalBootProblem(root_names, normal),
+    };
 }
 
 pub fn rollbackTopProblem(root_names: Names, snapshot: []const u8, top: Top) ?Problem {
@@ -173,12 +189,14 @@ pub fn finishTop(arena: Allocator, root_names: Names, top: Top) Allocator.Error!
 
 pub fn undoBootProblem(root_names: Names, subvol_prefix: []const u8, boot: Boot) ?Problem {
     if (isInside(subvol_prefix, root_names.root)) return .{ .snapshots_inside = root_names.root };
-    const running: ?[]const u8 = switch (boot) {
-        .snapshot => return null,
-        .normal => |normal| if (runsFrom(normal.running, root_names.root)) return null else normal.running,
-        .replaced => |replaced| if (samePath(replaced, root_names.broken)) return null else replaced,
+    return switch (boot) {
+        .snapshot => null,
+        .normal => |normal| normalBootProblem(root_names, normal),
+        .replaced => |replaced| if (samePath(replaced, root_names.broken))
+            null
+        else
+            .{ .running_root = .{ .running = replaced, .root = root_names.root } },
     };
-    return .{ .running_root = .{ .running = running orelse "", .root = root_names.root } };
 }
 
 pub fn undoTopProblem(root_names: Names, top: Top) ?Problem {
@@ -275,6 +293,8 @@ test "the replaced root needs a boot subvolume that differs from the running one
     try testing.expectEqual(null, replacedRoot(&.{btrfsRoot("@")}, command_line));
     try testing.expectEqual(null, replacedRoot(&.{btrfsRoot("/@.broken")}, "root=UUID=x rw"));
     try testing.expectEqual(null, replacedRoot(&.{btrfsRoot("/@.broken")}, "rootflags=subvolid=256"));
+    try testing.expectEqual(null, replacedRoot(&.{btrfsRoot("/@")}, "rootflags=subvol=/./@"));
+    try testing.expectEqual(null, replacedRoot(&.{btrfsRoot("/@")}, "rootflags=subvol=/x/../@"));
     var overlay = btrfsRoot("/@.broken");
     overlay.fstype = "overlay";
     try testing.expectEqual(null, replacedRoot(&.{overlay}, command_line));
@@ -385,7 +405,11 @@ test "finish deletes a plain old root subvolume only" {
 
 test "undo needs both roots and runs from one of them" {
     const prefix = "/@snapshots";
-    try testing.expectEqual(null, undoBootProblem(fixture, prefix, .{ .normal = .{ .running = "/@", .booted = null } }));
+    try testing.expectEqual(null, undoBootProblem(fixture, prefix, .{ .normal = .{ .running = "/@", .booted = "@" } }));
+    const edited = undoBootProblem(fixture, prefix, .{ .normal = .{ .running = "/@", .booted = null } }).?;
+    try testing.expectEqualStrings("/@", edited.boot_not_root);
+    const wrong_root = undoBootProblem(fixture, prefix, .{ .normal = .{ .running = "/@.broken", .booted = "/@" } }).?;
+    try testing.expectEqualStrings("/@.broken", wrong_root.running_root.running);
     try testing.expectEqual(null, undoBootProblem(fixture, prefix, .{ .replaced = "/@.broken" }));
     try testing.expectEqual(null, undoBootProblem(fixture, prefix, .snapshot));
 

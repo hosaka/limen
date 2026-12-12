@@ -120,3 +120,14 @@ arch_fill_block() {
   before=${text%%$'\n# BEGIN limen kernels\n'*}$'\n'
   printf '%s%s%s' "${before#$'\n'}" "$block" "${text#*$'\n# END limen kernels'}"
 }
+
+# arch_set_default_path <path>: makes the entry at this Limine entry path the one Limine boots. Limine names a
+# sub-entry by the titles of its directory and itself, and global options precede every entry.
+arch_set_default_path() {
+  vm_ok "{ printf 'default_entry: %s\\n' $(printf %q "$1") && cat /boot/EFI/limine/limine.conf; } >/root/limine.conf.new &&
+    cat /root/limine.conf.new >/boot/EFI/limine/limine.conf"
+}
+
+arch_clear_default_entry() {
+  vm_ok "sed -i '/^default_entry: /d' /boot/EFI/limine/limine.conf"
+}

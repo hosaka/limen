@@ -1947,6 +1947,25 @@ Limine loaded it directly.
 
 Then, on the target machine, `limen scan` prints the Windows entry, and Windows boots from it in Limine's menu.
 
+**M7: kernel entries on Arch.** The `pkgbase` kernel layout ([section 7](#7-kernel-entries)): kernels named after
+their package, `vmlinuz-<pkgbase>` and `initramfs-<pkgbase>.img` on the ESP, the default kernel as `/Arch Linux`
+and the others under `/Arch Linux (other kernels)`. The pacman hook `dist/arch/hooks/95-limen.hook`
+([section 9.1](#91-kernel-hook)) and the Arch test image (section 13). The snapshot features stay with part two,
+so `rollback` and `restore-kernels` refuse on this layout. Acceptance, in the Arch test VM, with the scenarios
+`first-use`, `kernel-install-remove`, `kernel-upgrade`, `dracut` and `kernel-hook`:
+
+- after `limen init`, `limen sync` and the hook installed, limine.conf has the kernels block with `/Arch Linux`, and
+  the VM reboots into its entry with the command line of the first boot;
+- installing `linux-lts` from the image's local repository adds the other kernels directory with `//linux-lts`, a
+  reboot into that sub-entry boots `linux-lts`, and removing it takes the directory away and leaves no
+  `vmlinuz-linux-lts` on the ESP;
+- upgrading `linux` changes the version in the top entry's comment, keeps `vmlinuz-linux` and
+  `initramfs-linux.img`, and the reboot boots the new version;
+- with dracut in place of mkinitcpio and `linux` installed again, limine.conf does not change and the reboot boots
+  with dracut's initramfs;
+- with limine.conf moved away, a kernel transaction succeeds and limen writes nothing to the ESP. With the limen
+  binary moved away, a kernel transaction succeeds and limine.conf does not change.
+
 ## 15. Later
 
 Ideas that fit the design; none is part of the MVP.
@@ -1955,10 +1974,14 @@ Ideas that fit the design; none is part of the MVP.
   BLAKE2b hash into `BOOTX64.EFI` after every write. limen already computes the hash; the order matters
   (update the EFI binary first, then enroll), and with Secure Boot every path needs a hash, which live kernel
   entries don't have.
-- Test VM images for other distributions and configuration variants (section 13 starts with Void).
-- mkinitcpio as a second initramfs generator variant (the natural next one), and other kernel layouts
-  (Debian, Arch) with their `dist/` hook directories. Each brings the config key or detection that chooses
-  between variants (see [section 5.5](#55-distribution-specific-parts)).
+- Test VM images for other distributions and configuration variants (section 13 starts with Void and Arch).
+- Another kernel layout (Debian) with its `dist/` hook directory. It brings the config key or detection that
+  chooses between variants (see [section 5.5](#55-distribution-specific-parts)).
+- The AUR package, built from source and never as a `-bin` package.
+- The fallback image (`initramfs-<pkgbase>-fallback.img`) on Arch.
+- Unified kernel images and `kernel-install`.
+- The snapshot features on Arch. `rollback` and `restore-kernels` refuse there until kernels named after their
+  package are supported.
 - Excluding snapshots by description (types are covered by `skip_types`), for timeline snapshots, which are
   `single` like hand-made ones.
 - Caching digests by path, size and mtime, so that an hourly capture with an unchanged kernel doesn't re-hash

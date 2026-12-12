@@ -20,10 +20,13 @@ arch_install_local dracut
 arch_remove mkinitcpio
 # Without mkinitcpio's file, only dracut can have built the one the next lines check.
 vm_ok "rm -f /boot/initramfs-linux.img"
+runs_before=$(arch_hook_runs)
 arch_reinstall linux
 vm_ok "test -s /boot/initramfs-linux.img"
 vm_copy_out "$conf" "$RUN_DIR/after-dracut.conf"
 assert_files_eq "$expected" "$RUN_DIR/after-dracut.conf" "limine.conf after dracut built the initramfs"
+# An unchanged limine.conf is also what a hook that never ran leaves.
+assert_eq $((runs_before + 1)) "$(arch_hook_runs)" "the kernel-hook runs in limen's log after the reinstall"
 
 # The reboot must prove limen's own entry boots, not the hand-written one.
 vm_ok "sed -i '/^\/Arch Linux (hand-written)\$/,\$d' $conf"

@@ -17,6 +17,7 @@ assert_files_eq "$expected" "$RUN_DIR/after-setup.conf" "limine.conf after setup
 vm_ok "mv $conf /root/limine.conf.away"
 esp_before=$(vm_ok "$hash_esp")
 arch_reinstall linux
+arch_assert_hook_clean
 esp_after=$(vm_ok "$hash_esp")
 assert_eq "$esp_before" "$esp_after" "the files on the ESP besides the kernels after a transaction without limine.conf"
 vm_run "test -e $conf"
@@ -26,6 +27,7 @@ vm_ok "mv /root/limine.conf.away $conf"
 # An upgrade is the transaction that would change limine.conf, if limen ran.
 vm_ok "mv /usr/local/bin/limen /root/limen.away"
 arch_install_local linux
+arch_assert_hook_clean
 assert_eq "$N" "$(arch_kernel_version linux)" "the installed version of linux after the upgrade"
 vm_copy_out "$conf" "$RUN_DIR/after-upgrade.conf"
 assert_files_eq "$expected" "$RUN_DIR/after-upgrade.conf" "limine.conf after a transaction without limen"

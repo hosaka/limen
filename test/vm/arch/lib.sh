@@ -51,6 +51,18 @@ arch_reinstall() {
   vm_ok "pacman -U --noconfirm /var/cache/pacman/pkg/\$(pacman -Q $1 | tr ' ' -)-*.pkg.tar.zst"
 }
 
+# arch_assert_hook_clean: pacman exits 0 whatever a PostTransaction hook returns, so a failed hook shows only in the
+# output of the transaction vm_ok ran last.
+arch_assert_hook_clean() {
+  [[ $VM_STDOUT$VM_STDERR != *"command failed to execute correctly"* ]] ||
+    fail "a pacman hook failed: $VM_STDOUT $VM_STDERR"
+}
+
+# arch_hook_runs: how many kernel-hook runs limen's log holds.
+arch_hook_runs() {
+  vm_ok "grep -c ' kernel-hook: ' /var/log/limen.log 2>/dev/null || true"
+}
+
 arch_setup() {
   vm_ok "limen init" || return
   vm_ok "limen sync" || return

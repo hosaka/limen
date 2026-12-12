@@ -17,6 +17,7 @@ const store = @import("store.zig");
 const test_support = @import("test_support.zig");
 
 const conf_limit: Io.Limit = .limited(1024 * 1024);
+const pkgbase_limit: Io.Limit = .limited(4096);
 const efi_limit: Io.Limit = .limited(16 * 1024 * 1024);
 // readFileAlloc fails once the limit is reached, and an info.xml of exactly 64 KiB is valid.
 const info_limit: Io.Limit = .limited(64 * 1024 + 1);
@@ -124,10 +125,24 @@ fn listFiles(io: Io, arena: Allocator, dir: Dir, display: []const u8, failure: *
     return esp_files.listFiles(io, arena, dir) catch |err| return noteFailure(failure, arena, &.{display}, err);
 }
 
+fn readPkgbases(io: Io, arena: Allocator, root: Dir, root_display: []const u8, versions: []const []const u8, failure: *ReadFailure) ![]const layout.Pkgbase {
+    var pkgbases: std.ArrayList(layout.Pkgbase) = .empty;
+    for (versions) |ver| {
+        const path = try std.fmt.allocPrint(arena, "{s}/{s}/pkgbase", .{ layout.modules_dir, ver });
+        const display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ root_display, path });
+        const text = try readIfPresent(io, arena, root, path, display, pkgbase_limit, failure) orelse continue;
+        const first_line = std.mem.trim(u8, std.mem.sliceTo(text, '\n'), &std.ascii.whitespace);
+        if (first_line.len > 0) try pkgbases.append(arena, .{ .version = ver, .name = first_line });
+    }
+    return pkgbases.items;
+}
+
 pub fn readLayoutInput(io: Io, arena: Allocator, target: Target, failure: *ReadFailure) !layout.Input {
+    const versions = try readVersionsWithModules(io, arena, target.root, target.root_display, failure);
     return .{
         .esp_files = try listFiles(io, arena, target.esp, target.esp_display, failure),
-        .versions_with_modules = try readVersionsWithModules(io, arena, target.root, target.root_display, failure),
+        .versions_with_modules = versions,
+        .pkgbases = try readPkgbases(io, arena, target.root, target.root_display, versions, failure),
     };
 }
 
@@ -898,4 +913,31 @@ test "a limine.conf candidate that cannot be checked is named" {
     const config: Config = .{ .limine_conf = too_long };
     try testing.expectError(error.NameTooLong, openTarget(testing.io, arena, tmp.dir, "", config, &failure));
     try testing.expectEqualStrings(try std.mem.concat(arena, u8, &.{ "/boot/", too_long }), failure.path);
+}
+
+test "pkgbase files name the package, trimmed, and only with modules" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try test_support.writeFile(tmp.dir, "boot/EFI/limine/limine.conf", "");
+    try test_support.writeFile(tmp.dir, "usr/lib/modules/6.18.3-arch1-1/modules.builtin", "");
+    try test_support.writeFile(tmp.dir, "usr/lib/modules/6.18.3-arch1-1/pkgbase", "linux\n");
+    try test_support.writeFile(tmp.dir, "usr/lib/modules/6.12.60-1-lts/modules.builtin", "");
+    try test_support.writeFile(tmp.dir, "usr/lib/modules/6.12.60-1-lts/pkgbase", "  linux-lts \n");
+    try test_support.writeFile(tmp.dir, "usr/lib/modules/6.18.2-arch1-1/pkgbase", "linux\n");
+    try test_support.writeFile(tmp.dir, "usr/lib/modules/6.18.4-arch1-1/modules.builtin", "");
+    try test_support.writeFile(tmp.dir, "usr/lib/modules/6.18.4-arch1-1/pkgbase", "\n");
+    const target = try openFixture(arena, tmp.dir, .{});
+    defer target.esp.close(testing.io);
+    defer target.conf.?.dir.close(testing.io);
+    var failure: ReadFailure = undefined;
+    const input = try readLayoutInput(testing.io, arena, target, &failure);
+    try testing.expectEqual(2, input.pkgbases.len);
+    for (input.pkgbases) |entry| {
+        const expected = if (std.mem.eql(u8, entry.version, "6.18.3-arch1-1")) "linux" else "linux-lts";
+        try testing.expectEqualStrings(expected, entry.name);
+        try testing.expect(std.mem.eql(u8, entry.version, "6.18.3-arch1-1") or std.mem.eql(u8, entry.version, "6.12.60-1-lts"));
+    }
 }

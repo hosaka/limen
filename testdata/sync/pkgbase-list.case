@@ -1,0 +1,52 @@
+--- tree
+boot/vmlinuz-linux
+boot/initramfs-linux.img
+boot/initramfs-linux-fallback.img
+boot/amd-ucode.img
+usr/lib/modules/6.18.3-arch1-1/modules.builtin
+usr/lib/modules/6.18.3-arch1-1/pkgbase <<< linux
+boot/vmlinuz-linux-lts
+boot/initramfs-linux-lts.img
+usr/lib/modules/6.12.60-1-lts/modules.builtin
+usr/lib/modules/6.12.60-1-lts/pkgbase <<< linux-lts
+run/
+var/log/
+--- mountinfo
+28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@
+33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
+--- cmdline
+root=UUID=abc rootflags=subvol=/@ rw quiet
+--- space
+3886945403 4294967296
+--- command
+list
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.3-arch1-1 (linux)
+    protocol: linux
+    path: boot():/vmlinuz-linux
+    module_path: boot():/initramfs-linux.img
+    cmdline: ${CMDLINE}
+/Linux (other kernels)
+//linux-lts
+    comment: kernel 6.12.60-1-lts
+    protocol: linux
+    path: boot():/vmlinuz-linux-lts
+    module_path: boot():/initramfs-linux-lts.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+# BEGIN limen snapshots
+# END limen snapshots
+--- stdout
+booted   normal (kernel 6.18.67_1)
+esp      /boot: 3.62 GiB free of 4.00 GiB, reserve 0 MiB
+config   /boot/EFI/limine/limine.conf
+
+kernels
+  6.18.3-arch1-1   default
+  6.12.60-1-lts

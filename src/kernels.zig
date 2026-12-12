@@ -12,13 +12,16 @@ pub fn renderEntries(
 ) std.Io.Writer.Error!void {
     std.debug.assert(kernels.len > 0);
     const newest = kernels[0];
-    try w.print("/{s}\n    comment: kernel {s}\n", .{ title, newest.version });
+    try w.print("/{s}\n    comment: kernel {s}", .{ title, newest.version });
+    if (newest.package) |package| try w.print(" ({s})", .{package});
+    try w.writeByte('\n');
     try renderBody(w, "    ", macro_name, newest);
     if (kernels.len == 1) return;
 
     try w.print("/{s} ({s})\n", .{ title, entries_directory });
     for (kernels[1..]) |kernel| {
-        try w.print("//{s}\n", .{kernel.version});
+        try w.print("//{s}\n", .{kernel.package orelse kernel.version});
+        if (kernel.package != null) try w.print("    comment: kernel {s}\n", .{kernel.version});
         try renderBody(w, "    ", macro_name, kernel);
     }
 }
@@ -59,5 +62,27 @@ test "other kernels go into a directory, no initramfs means no module_path" {
             "/Linux (other kernels)\n//6.18.66_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.66_1\n" ++
             "    cmdline: ${CMDLINE}\n",
         &.{ k("6.18.67_1", true), k("6.18.66_1", false) },
+    );
+}
+
+test "kernels named after their package" {
+    const linux: layout.Kernel = .{
+        .version = "6.18.3-arch1-1",
+        .vmlinuz = .{ .name = "vmlinuz-linux", .size = 1 },
+        .initramfs = .{ .name = "initramfs-linux.img", .size = 1 },
+        .package = "linux",
+    };
+    const lts: layout.Kernel = .{
+        .version = "6.12.60-1-lts",
+        .vmlinuz = .{ .name = "vmlinuz-linux-lts", .size = 1 },
+        .initramfs = .{ .name = "initramfs-linux-lts.img", .size = 1 },
+        .package = "linux-lts",
+    };
+    try expectRendered(
+        "/Linux\n    comment: kernel 6.18.3-arch1-1 (linux)\n    protocol: linux\n    path: boot():/vmlinuz-linux\n" ++
+            "    module_path: boot():/initramfs-linux.img\n    cmdline: ${CMDLINE}\n" ++
+            "/Linux (other kernels)\n//linux-lts\n    comment: kernel 6.12.60-1-lts\n    protocol: linux\n" ++
+            "    path: boot():/vmlinuz-linux-lts\n    module_path: boot():/initramfs-linux-lts.img\n    cmdline: ${CMDLINE}\n",
+        &.{ linux, lts },
     );
 }

@@ -81,8 +81,8 @@ These upstream features are deliberately left out. Some are listed in [Later](#1
 - Writable snapshots (upstream `SNAPSHOT_WRITABLE`).
 - Systems without limine, without UEFI, or without a FAT ESP (default mount point `/boot`) that holds the
   kernels.
-- Kernel layouts other than `vmlinuz-<ver>`/`initramfs-<ver>.img` and initramfs generators other than dracut,
-  for now. The seams in [section 5.5](#55-distribution-specific-parts) leave room for them.
+- Kernel layouts other than `vmlinuz-<ver>`/`initramfs-<ver>.img` and `vmlinuz-<pkgbase>`/`initramfs-<pkgbase>.img`,
+  and initramfs generators other than dracut, for now. The seams in [section 5.5](#55-distribution-specific-parts) leave room for them.
 
 ## 2. What limen replaces
 
@@ -414,13 +414,14 @@ distribution only reads the seam file and writes a new variant file.
 
 | Seam | What it answers | MVP variant | Natural next variants |
 |---|---|---|---|
-| Kernel layout (`src/layout.zig`) | From the list of file names in the ESP root and a way to ask whether a root has a module directory: which kernels are installed, with each one's version, vmlinuz name and initramfs name (optional), and whether a given root (live or snapshot) has its modules. | `versioned` (`src/layout/versioned.zig`): `vmlinuz-<ver>`, `initramfs-<ver>.img`, `<root>/usr/lib/modules/<ver>/modules.builtin`. Void and Fedora name their files this way. | Debian (`initrd.img-<ver>`), Arch (`vmlinuz-<pkgbase>`, version from `/usr/lib/modules/*/pkgbase`). |
+| Kernel layout (`src/layout.zig`) | From the list of file names in the ESP root and a way to ask whether a root has a module directory: which kernels are installed, with each one's version, vmlinuz name and initramfs name (optional), and whether a given root (live or snapshot) has its modules. | `versioned` (`src/layout/versioned.zig`): `vmlinuz-<ver>`, `initramfs-<ver>.img`, `<root>/usr/lib/modules/<ver>/modules.builtin`. Void and Fedora name their files this way. `pkgbase` (`src/layout/pkgbase.zig`): `vmlinuz-<pkgbase>`, `initramfs-<pkgbase>.img`, the version from the modules directory whose `pkgbase` file names the package. Arch and its derivatives name their files this way. | Debian (`initrd.img-<ver>`). |
 | Initramfs generator (`src/initramfs.zig`) | The kernel parameters that make the initramfs mount the snapshot root read-only with a RAM overlay (appended to snapshot entries, [section 8.6](#86-snapshot-command-line)). | `dracut` (`src/initramfs/dracut.zig`): `rd.overlay=1`. | mkinitcpio (needs an overlay hook; the next one to add). |
 
 Variants are pure: they get file names and lookups from the readers and return plain data, so each has its
-own unit tests. In the MVP each seam has a single variant, selected in its seam file; there is no config key
-to choose one yet. When a second variant arrives, add a config key (or detection) in the seam file, not in
-the core.
+own unit tests. The kernel layout is picked at run time by detection, in the seam file: `pkgbase` when at least
+one `<root>/usr/lib/modules/<ver>/pkgbase` exists, else `versioned`. The initramfs generator has a single
+variant, selected in its seam file, and no config key chooses either one. A new variant adds its detection to
+the seam file, not to the core.
 
 Integration files in `dist/` are grouped the same way: by distribution or tool, never mixed (see
 [section 9.4](#94-installation)).
@@ -626,18 +627,25 @@ running machine, not to a system mounted somewhere.
 
 This is the behavior of today's `60-limine` hook, which the kernels block must reproduce.
 
-- **Discovery** (the kernel layout seam, [section 5.5](#55-distribution-specific-parts); described here for
-  the MVP's `versioned` variant): every `<esp>/vmlinuz-<ver>` file whose version also has
-  `<root>/usr/lib/modules/<ver>/modules.builtin` (a vmlinuz without modules is skipped with a warning; this
-  is stricter than `60-limine`, which lists every vmlinuz). The initramfs `<esp>/initramfs-<ver>.img` is
-  optional; without it, the entry has no `module_path`.
+- **Discovery** (the kernel layout seam, [section 5.5](#55-distribution-specific-parts)), per layout:
+  - `versioned`: every `<esp>/vmlinuz-<ver>` file whose version also has
+    `<root>/usr/lib/modules/<ver>/modules.builtin` (a vmlinuz without modules is skipped with a warning; this
+    is stricter than `60-limine`, which lists every vmlinuz). The initramfs `<esp>/initramfs-<ver>.img` is
+    optional, without it the entry has no `module_path`.
+  - `pkgbase`, used when a `<root>/usr/lib/modules/<ver>/pkgbase` exists: every `<esp>/vmlinuz-<pkgbase>` file
+    for which a modules directory with `modules.builtin` has that package in the first line of its `pkgbase`
+    file. The kernel's version is that directory's name, the newest one when several name the package. The
+    initramfs `<esp>/initramfs-<pkgbase>.img` is optional. A vmlinuz that no modules directory names is skipped
+    with a warning. `initramfs-<pkgbase>-fallback.img`, the `*-ucode.img` microcode images and every other file
+    on the ESP are not kernels.
 - **Order:** newest first by version comparison equivalent to `sort -V`: split into runs of digits and
   non-digits, compare digit runs numerically and the rest bytewise. Test at least `6.18.9_1 < 6.18.10_1`,
   `6.18.67_1 < 6.18.67_2`, `6.12.60_1 < 6.18.1_1`.
 - **No kernels:** error, leave limine.conf unchanged (an empty block would leave nothing to boot).
 - **Rendering:** the newest kernel is a top-level entry titled with `title` (default: `PRETTY_NAME` from
   `/etc/os-release`, "Void Linux"). The other kernels go into a directory `<title> (other kernels)`, one
-  sub-entry per version. Live kernel paths never get a `#hash` suffix: `dracut -f` or
+  sub-entry per kernel, titled with the version on `versioned` and with the package on `pkgbase`. On `pkgbase`
+  the top entry's comment names the package and the sub-entries carry the version as a comment. Live kernel paths never get a `#hash` suffix: `dracut -f` or
   `xbps-reconfigure -f` regenerates the initramfs in place, and a stale hash would make limine refuse to boot
   it (`hash_mismatch_panic` defaults to yes).
 
@@ -654,6 +662,26 @@ This is the behavior of today's `60-limine` hook, which the kernels block must r
     protocol: linux
     path: boot():/vmlinuz-6.18.66_1
     module_path: boot():/initramfs-6.18.66_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+```
+
+On `pkgbase`, with `title` from os-release's `PRETTY_NAME`:
+
+```
+# BEGIN limen kernels
+/Arch Linux
+    comment: kernel 6.18.3-arch1-1 (linux)
+    protocol: linux
+    path: boot():/vmlinuz-linux
+    module_path: boot():/initramfs-linux.img
+    cmdline: ${CMDLINE}
+/Arch Linux (other kernels)
+//linux-lts
+    comment: kernel 6.12.60-1-lts
+    protocol: linux
+    path: boot():/vmlinuz-linux-lts
+    module_path: boot():/initramfs-linux-lts.img
     cmdline: ${CMDLINE}
 # END limen kernels
 ```

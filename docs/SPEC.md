@@ -1369,8 +1369,30 @@ It prints `limen: warning: could not read <path>: <reason>, snapshot entries wer
 `eliminate` and the snapper plugin still fail on the same problem.
 
 `kernel-hook` accepts and ignores any arguments: xbps passes the package name and version, other
-distributions' hook mechanisms pass other things, and limen rebuilds from state either way. Only the script
-in `dist/void/` is Void-specific; another distribution gets its own directory next to it.
+distributions' hook mechanisms pass other things, and limen rebuilds from state either way. Only the
+script in `dist/void/` and the hook in `dist/arch/` are distribution-specific; another distribution gets its own
+directory next to them.
+
+On Arch the hook is `dist/arch/hooks/95-limen.hook`, a pacman hook:
+
+```ini
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = usr/lib/modules/*/vmlinuz
+
+[Action]
+Description = Updating limen's kernel entries...
+When = PostTransaction
+Exec = /bin/sh -c 'for limen in /usr/local/bin/limen /usr/bin/limen; do [ -x "$limen" ] && exec "$limen" kernel-hook; done; exit 0'
+```
+
+pacman runs `Exec` without a shell, so the loop is wrapped in `/bin/sh -c`. It runs hooks inside the target root,
+so no `--root` is passed. The `95-` prefix orders it after the `90-` install hooks of mkinitcpio and dracut, which
+put `vmlinuz-<pkgbase>` and `initramfs-<pkgbase>.img` on the ESP. Both generators' remove hooks are `60-`
+PreTransaction hooks, so by the time limen runs the files of a removed kernel are gone.
 
 ### 9.2 snapper plugin
 
@@ -1462,6 +1484,7 @@ receiver.
 ```
 dist/void/kernel.d/post-install/60-limen       → /etc/kernel.d/post-install/60-limen
 dist/void/kernel.d/post-remove/60-limen -> ../post-install/60-limen
+dist/arch/hooks/95-limen.hook                  → /etc/pacman.d/hooks/95-limen.hook
 dist/snapper/plugins/50-limen                  → /usr/lib/snapper/plugins/50-limen
 dist/dracut/limen.conf                         → /etc/dracut.conf.d/limen.conf
 dist/limen.conf                                → /etc/limen.conf (all keys commented out, with defaults)

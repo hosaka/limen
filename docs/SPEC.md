@@ -437,8 +437,8 @@ commands fail.
 
 ### 6.2 What limen reads and writes
 
-limen does **not** parse limine.conf. It only looks at three things, by exact line match (trailing
-whitespace ignored):
+limen does **not** parse limine.conf. To find and write its blocks it only looks at three things, by exact line match
+(trailing whitespace ignored):
 
 ```
 # BEGIN limen kernels
@@ -474,9 +474,10 @@ see the [limen init design](superpowers/specs/2026-12-08-limen-init-design.md).
 The blocks hold only entries, with no header comment: the marker lines already say who owns them.
 Indentation inside entries is 4 spaces. Line endings are LF.
 
-`list --all` is the one reader beyond the markers and the macro. It reads the entry lines, their `protocol` and
-`if_fw_type` options and the global `default_entry` and `remember_last_entry` the way Limine does, and writes nothing
-from them. It is described in [section 10](#10-command-line-interface).
+`list --all` is the one reader of the entries themselves. `init` also reads where the first entry line is and the
+global `default_entry` and `remember_last_entry`, to place its lines and to warn. `list --all` reads the entry lines,
+their `protocol` and `if_fw_type` options and those two globals the way Limine does, and writes nothing from them.
+It is described in [section 10](#10-command-line-interface).
 
 ### 6.3 Writing
 
@@ -1578,16 +1579,17 @@ menu
 - On UEFI, Limine hides an entry whose `protocol` is `bios` or `bios_chainload`, or whose `if_fw_type` is not `UEFI`.
   Such a row has no number and the note `hidden on UEFI`. A directory is never hidden.
 - A row whose entry line lies between the markers of limen's kernels or snapshots block carries the tag `limen
-  kernels` or `limen snapshots`. A block with no entry in it gets a row of its own at its place, with no number and the
-  note `empty`. When the markers break the rules of [section 6.2](#62-what-limen-reads-and-writes), no row is tagged
-  and no block row is shown, since `sync` reports the problem.
+  kernels` or `limen snapshots`. A block with no top-level entry line in it gets a row of its own at its place, with no
+  number and the note `empty`, and a block holding only a `//` sub-entry still gets one. When a marker line appears
+  twice, an END comes before its BEGIN, or the blocks overlap, no row is tagged and no block row is shown, since `sync`
+  reports the problem.
 - When neither `default_entry` nor `remember_last_entry` is set, row 1 gets the note `default`, or `default,
   directory` when it is a directory, since Limine selects a directory at startup but never boots it on its own. The
   header is `menu` plus the options that are set, for example `menu, remember_last_entry: yes, default_entry: 3`.
 - A limine.conf that cannot be read without root makes the section one line, `  could not read <path>: <reason>,
   re-run as root to see the menu`, and the rest prints. As root, or for any other read failure, `list` fails naming
   the file. With no limine.conf, the config line says so and there is no menu section. A limine.conf with no entry
-  lines gives the line `  no entries`.
+  lines and no limen block gives the line `  no entries`.
 
 The menu shows the file as it is, while the kernels and snapshots sections show what `sync` would write, so the two
 differ until the next `sync`. Not resolved: the values of `default_entry` beyond a number, `LimineLastBootedEntry`,

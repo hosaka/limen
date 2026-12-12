@@ -110,16 +110,6 @@ On btrfs, `${CMDLINE}` should carry `rootflags=subvol=<root subvolume>`, for exa
 
 Existing entries stay as they are. limen's entry comes first in the menu, so Limine boots it by default once the block is filled, unless limine.conf sets `default_entry` or `remember_last_entry`, `init` warns about both. Delete the old entries for this system once limen's boot.
 
-`limen list --all` shows the menu in Limine's order, with where limen's blocks sit and the entry that boots by default:
-
-```
-menu
-  1  Void Linux             linux            limen kernels     default
-  2  Void Linux snapshots   2 sub-entries    limen snapshots
-  3  Windows                efi
-  4  Windows Boot Manager   efi_boot_entry
-```
-
 To do it by hand instead, limine.conf needs:
 
 - the line `# BEGIN limen kernels` and the line `# END limen kernels`, each exactly once, which delimit the block limen owns
@@ -162,6 +152,16 @@ With two kernels installed, `limen sync` turns the block into:
 
 The entries are titled with `PRETTY_NAME` from `/etc/os-release`, set `title` in `/etc/limen.conf` to change
 it.
+
+`limen list --all` lists the menu in Limine's order, showing where limen's blocks sit and which entry boots by default:
+
+```
+menu
+  1  Void Linux             linux            limen kernels     default
+  2  Void Linux snapshots   2 sub-entries    limen snapshots
+  3  Windows                efi
+  4  Windows Boot Manager   efi_boot_entry
+```
 
 ## Dual boot
 

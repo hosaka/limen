@@ -28,7 +28,8 @@ pub fn variant(input: Input) Variant {
     return if (input.pkgbases.len > 0) .pkgbase else .versioned;
 }
 
-// Name shapes are the same in both variants, so only discovery depends on the input.
+// The file name functions map a version to names, which only holds on versioned. On pkgbase the middle of the name
+// is the package, so nothing outside discovery may call them for that variant.
 const shared = versioned;
 
 fn newerFirst(_: void, a: Kernel, b: Kernel) bool {

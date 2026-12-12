@@ -8,21 +8,25 @@ import '../../common.just'
 
 [arg('image', help='Image to build, a directory of test/vm')]
 [doc('build an image, asks for root itself')]
+[no-cd]
 build image='void':
     {{ quote(source_directory()) }}/{{ image }}/build.sh
 
 [arg('image', help='Image to download')]
 [doc('download the image published by CI')]
+[no-cd]
 fetch image='void':
     {{ quote(source_directory()) }}/fetch.sh {{ image }}
 
 [arg('image', help='Image to boot')]
 [arg('scenarios', help='Scenarios to run, every one when empty')]
 [doc('run scenarios in an image')]
+[no-cd]
 test image='void' *scenarios:
     {{ quote(source_directory()) }}/run.sh {{ image }} {{ scenarios }}
 
 [arg('image', help='Image to boot')]
 [doc('boot an image with a display and print the ssh command')]
+[no-cd]
 shell image='void':
     {{ quote(source_directory()) }}/shell.sh {{ image }}

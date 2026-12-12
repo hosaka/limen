@@ -199,7 +199,7 @@ registry. The colour checks in `log_test.sh` need `tput` (ncurses) and are skipp
 
 | Variable | Used by | Default |
 | --- | --- | --- |
-| `VM_OUT` | all scripts | `<repo>/out/vm` |
+| `VM_OUT` | all scripts | `<repo>/out/vm`, a relative one counts from the directory you run the script or `just` in |
 | `OVMF_DIR` | `run.sh`, `shell.sh`, `build.sh` | `/usr/share/edk2/x64` |
 | `CI` | every script | none; set to anything but `false` or empty, the log messages carry no time |
 | `ZIG` | `run.sh`, `just test`, `just build`, the `zig fmt` hook of `just lint` | `zig` |

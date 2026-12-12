@@ -8,5 +8,6 @@ import '../../common.just'
 
 [arg('limit', help='Runs per fuzz test, e.g. 1M, until stopped when empty')]
 [doc('fuzz every fuzz test, keeps a crash under out/fuzz/crashes')]
+[no-cd]
 run limit='':
     {{ quote(source_directory()) }}/run.sh {{ limit }}

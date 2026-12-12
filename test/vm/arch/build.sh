@@ -23,6 +23,9 @@ if [ "$(id -u)" -ne 0 ]; then
   exec "$elevate" env ARCH_MIRROR_URL="${ARCH_MIRROR_URL:-}" VM_OUT="${VM_OUT:-}" OVMF_DIR="${OVMF_DIR:-}" \
     LIMEN_BUILD_ELEVATED=1 "$BASH" "$recipe/build.sh" "$@"
 fi
+# Whatever the caller's umask, the image's directories and files get the usual modes: pacman's download user must
+# traverse the directories, and systemd-networkd, which is not root, reads its configuration.
+umask 022
 repo=$(cd "$recipe/../../.." && pwd)
 given_out=${VM_OUT:-$repo/out/vm}
 # Absolute and without symlinks, as /proc/<pid>/root names the roots of the processes in the chroots.
@@ -54,8 +57,8 @@ done
 for firmware in OVMF_CODE.4m.fd OVMF_VARS.4m.fd; do
   [ -f "$ovmf/$firmware" ] || error "no $firmware in $ovmf, install edk2-ovmf or set OVMF_DIR"
 done
-# The mounts of a private mount namespace go away with the build however it ends, SIGKILL included, so the binds
-# of the host's /dev, /proc and /sys never stay behind under out/ for an rm -rf to recurse into.
+# The mounts of a private mount namespace go away with the build however it ends, SIGKILL included, so the chroots'
+# /dev, /proc and /sys never stay behind under out/ for an rm -rf to recurse into.
 [ -n "${LIMEN_BUILD_NS:-}" ] || LIMEN_BUILD_NS=1 exec unshare --mount --propagation private -- "$BASH" "$recipe/build.sh" "$@"
 if mountpoint -q "$mnt"; then
   error "$mnt is still mounted by an earlier build, unmount it first"
@@ -168,24 +171,35 @@ mount_image() {
   mount -t vfat "${loop}p1" "$mnt/boot"
 }
 
-# bind_host <root>: the host's /dev, /proc and /sys for the commands in a chroot at <root>. The host's EFI variables
-# are reachable through /sys, as efivarfs or as the older sysfs vars directory: all of /sys/firmware/efi is covered,
-# so that no hook, however it is configured, can change the host's boot entries. The chroot's copy of the efivarfs
-# mount is unmounted first, which leaves the host's in place, because under the cover umount -R could no longer
-# reach it.
-bind_host() {
-  local fs efi=$1/sys/firmware/efi
+# mount_system <root>: /dev, /proc and /sys for the commands in a chroot at <root>, none of which can change the
+# host. systemd's pacman hook runs systemd-tmpfiles --create even in a chroot, and its tmpfiles.d sets the modes and
+# groups of device nodes such as /dev/kvm and writes to /sys. So /dev is a tmpfs with device nodes of its own, and
+# /sys and /proc/sys are read-only. The host's EFI variables would be reachable through /sys, as the older sysfs vars
+# directory or through an efivarfs mounted there: all of /sys/firmware/efi is covered, so that no hook, however it
+# is configured, can change the host's boot entries.
+mount_system() {
+  local node name major minor efi=$1/sys/firmware/efi
   # The modes of the filesystem package: pacman sees the mounts in their place and leaves the directories as they are.
   install -d -m 755 "$1/dev"
   install -d -m 555 "$1/proc" "$1/sys"
-  for fs in dev proc sys; do
-    mount --rbind "/$fs" "$1/$fs"
-    mount --make-rslave "$1/$fs"
+  mount -t tmpfs -o mode=755,nosuid dev "$1/dev"
+  for node in null:1:3 zero:1:5 full:1:7 random:1:8 urandom:1:9 tty:5:0; do
+    IFS=: read -r name major minor <<<"$node"
+    mknod -m 666 "$1/dev/$name" c "$major" "$minor"
   done
+  mkdir -m 755 "$1/dev/pts" "$1/dev/shm"
+  mount -t devpts -o newinstance,ptmxmode=0666,mode=0620 devpts "$1/dev/pts"
+  ln -s pts/ptmx "$1/dev/ptmx"
+  mount -t tmpfs -o mode=1777,nosuid,nodev shm "$1/dev/shm"
+  ln -s /proc/self/fd "$1/dev/fd"
+  ln -s /proc/self/fd/0 "$1/dev/stdin"
+  ln -s /proc/self/fd/1 "$1/dev/stdout"
+  ln -s /proc/self/fd/2 "$1/dev/stderr"
+  mount -t proc -o nosuid,nodev,noexec proc "$1/proc"
+  mount --bind "$1/proc/sys" "$1/proc/sys"
+  mount -o remount,bind,ro "$1/proc/sys"
+  mount -t sysfs -o ro,nosuid,nodev,noexec sysfs "$1/sys"
   if [ -d "$efi" ]; then
-    if mountpoint -q "$efi/efivars"; then
-      umount "$efi/efivars"
-    fi
     mount -t tmpfs -o ro tmpfs "$efi"
   fi
 }
@@ -271,10 +285,10 @@ root_uuid=$(blkid -p -s UUID -o value "${loop}p2")
 esp_uuid=$(blkid -p -s UUID -o value "${loop}p1")
 
 step "preparing the bootstrap"
-bind_host "$mnt"
+mount_system "$mnt"
 # pacman checks the free space on the mount of its cache, so / must be a mount point in the chroot.
 mount --bind "$bootstrap" "$bootstrap"
-bind_host "$bootstrap"
+mount_system "$bootstrap"
 mkdir -p "$bootstrap/mnt"
 mount --rbind "$mnt" "$bootstrap/mnt"
 rm -f "$bootstrap/etc/resolv.conf"
@@ -284,6 +298,9 @@ echo "Server = $mirror/\$repo/os/\$arch" >"$bootstrap/etc/pacman.d/mirrorlist"
 sed -i '/^\[options\]$/a DisableSandbox' "$bootstrap/etc/pacman.conf"
 chroot "$bootstrap" pacman-key --init
 chroot "$bootstrap" pacman-key --populate
+# The bootstrap's keyring is as old as its tarball, up to a month. pacman fetches the keys it lacks, pacman-key
+# --verify does not.
+chroot "$bootstrap" pacman -Sy --needed --noconfirm archlinux-keyring
 mkdir -p "$mnt/var/lib/pacman" "$mnt/var/cache/pacman/pkg" "$mnt/var/log"
 
 step "installing the base system"

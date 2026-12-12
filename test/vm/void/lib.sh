@@ -111,7 +111,10 @@ void_after_init() {
     return
   }
   before=${text%%$'\n'/*}$'\n'
-  printf '%s%s\n# BEGIN limen kernels\n# END limen kernels\n# BEGIN limen snapshots\n# END limen snapshots\n\n%s' "${before#$'\n'}" "\${CMDLINE}=$1" "${text#"$before"}"
+  local lead=${before#$'\n'}
+  # Like init, no blank line is added after one already there. Lines of only spaces are not counted as blank.
+  [[ $before == $'\n' || $before == *$'\n\n' ]] || lead+=$'\n'
+  printf '%s%s\n\n# BEGIN limen kernels\n# END limen kernels\n\n# BEGIN limen snapshots\n# END limen snapshots\n\n%s' "$lead" "\${CMDLINE}=$1" "${text#"$before"}"
 }
 
 # void_fill_block <version> [<older>...]

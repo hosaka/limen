@@ -98,13 +98,13 @@ limen owns the blocks of limine.conf between its marker lines, one for the kerne
 sudo limen init
 ```
 
-`init` adds these lines right before the first menu entry, or at the end of the file when there is none. Comment lines directly above the first entry stay with it, so the new lines go above them. When only the macro is missing, it goes directly above `# BEGIN limen kernels`:
+`init` adds these lines right before the first menu entry, or at the end of the file when there is none. Comment lines directly above the first entry stay with it, so the new lines go above them. When only the macro is missing, it goes above `# BEGIN limen kernels`:
 
 - the command line macro, `${CMDLINE}=...`, set to the running kernel's command line (without the `BOOT_IMAGE=` and `initrd=` parameters other bootloaders add), or to the value given with `--cmdline`
 - the two marker lines, `# BEGIN limen kernels` and `# END limen kernels`, which delimit the kernels block
 - on the running system (not under `--root`), when `/.snapshots` exists on the btrfs file system of `/`, the two marker lines of the snapshots block, `# BEGIN limen snapshots` and `# END limen snapshots` (see [Snapshot entries](#snapshot-entries))
 
-It adds only what is missing, keeps the previous file as `limine.conf.old`, and does nothing when the file already has the kernels block and the macro. Under `--root`, the running kernel's command line is not the target's, so pass `--cmdline`. Then run `limen sync --dry-run` to see the entries, and `sudo limen sync` to write them.
+It puts one blank line between each part it adds and around them, without doubling a blank line already there. It adds only what is missing, keeps the previous file as `limine.conf.old`, and does nothing when the file already has the kernels block and the macro. Under `--root`, the running kernel's command line is not the target's, so pass `--cmdline`. Then run `limen sync --dry-run` to see the entries, and `sudo limen sync` to write them.
 
 On btrfs, `${CMDLINE}` should carry `rootflags=subvol=<root subvolume>`, for example `rootflags=subvol=/@`. limen warns when it does not, or when it names the root with `subvolid=`, because a rollback replaces the root subvolume and an id or an initramfs default would then boot the old one, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot).
 

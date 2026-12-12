@@ -464,11 +464,13 @@ an empty string, which would boot without `root=`). Its value is the base comman
 When neither kernels marker is present, `sync` and `kernel-hook` fail with a message that names `limen init`
 and shows the lines it would add. `limen init [--cmdline VALUE]` adds the macro line (if missing) and the
 two kernels markers right before the first menu entry (comment lines directly above that entry stay with it,
-so the lines go above them), or at the end of the file; when only the macro is missing it goes directly
-above `# BEGIN limen kernels`. When snapshot support is active, `init` adds the two snapshots markers directly
+so the lines go above them), or at the end of the file; when only the macro is missing it goes
+above `# BEGIN limen kernels`. When snapshot support is active, `init` adds the two snapshots markers
 below the kernels markers it adds. It adds them only together with the kernels pair: a file that already has
 the kernels pair gets no snapshots pair from `init`, and a snapshots pair already in the file is kept. To get
-snapshot entries in such a file, the user adds the two snapshots lines by hand. The rest stays byte for byte;
+snapshot entries in such a file, the user adds the two snapshots lines by hand. `init` puts one blank line
+between each part it adds and around them, without doubling a blank line already there, and none at the start
+or the end of the file. The rest stays byte for byte;
 see the [limen init design](superpowers/specs/2026-12-08-limen-init-design.md).
 
 The blocks hold only entries, with no header comment: the marker lines already say who owns them.

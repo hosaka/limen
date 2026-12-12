@@ -28,7 +28,7 @@ EOF
 conf=$'timeout: 3\n\n# BEGIN limen kernels\n/X\n# END limen kernels\n\n/Void Linux (hand-written)\n    protocol: linux'
 t_eq $'timeout: 3\n\n\n/Void Linux (hand-written)\n    protocol: linux' "$(void_strip_block <<<"$conf")" "strip_block keeps everything outside the block"
 plain=$'timeout: 3\n\n/Void Linux (hand-written)\n    protocol: linux'
-t_eq $'timeout: 3\n\n${CMDLINE}=root=x rw\n# BEGIN limen kernels\n# END limen kernels\n# BEGIN limen snapshots\n# END limen snapshots\n\n/Void Linux (hand-written)\n    protocol: linux' "$(void_after_init 'root=x rw' <<<"$plain")" "after_init inserts above the first entry"
+t_eq $'timeout: 3\n\n${CMDLINE}=root=x rw\n\n# BEGIN limen kernels\n# END limen kernels\n\n# BEGIN limen snapshots\n# END limen snapshots\n\n/Void Linux (hand-written)\n    protocol: linux' "$(void_after_init 'root=x rw' <<<"$plain")" "after_init inserts above the first entry"
 t_eq "$(
   cat <<'EOF'
 # BEGIN limen kernels
@@ -51,14 +51,18 @@ t_same_bytes() {
   t_ok "$name" cmp -s "$tmp/expected" "$tmp/actual"
 }
 entry=$'/Void Linux (hand-written)\n    protocol: linux'
-setup=$'${CMDLINE}=root=x rw\n# BEGIN limen kernels\n# END limen kernels\n# BEGIN limen snapshots\n# END limen snapshots\n'
+setup=$'${CMDLINE}=root=x rw\n\n# BEGIN limen kernels\n# END limen kernels\n\n# BEGIN limen snapshots\n# END limen snapshots\n'
 block=$(void_expected_block 6.18.67_1)
 t_same_bytes "after_init keeps a trailing blank line" \
   "timeout: 3"$'\n\n'"$setup"$'\n'"$entry"$'\n\n' "timeout: 3"$'\n\n'"$entry"$'\n\n' void_after_init 'root=x rw'
+t_same_bytes "after_init adds no blank line after a single blank line at the start" \
+  $'\n'"$setup"$'\n'"$entry" $'\n'"$entry" void_after_init 'root=x rw'
+t_same_bytes "after_init adds no blank line at the start of the file" \
+  "$setup"$'\n'"$entry" "$entry" void_after_init 'root=x rw'
 t_same_bytes "after_init keeps a missing final newline" \
   "timeout: 3"$'\n\n'"$setup"$'\n'"$entry" "timeout: 3"$'\n\n'"$entry" void_after_init 'root=x rw'
 t_same_bytes "fill_block fills the block where it is and keeps the final newline" \
-  "timeout: 3"$'\n\n${CMDLINE}=root=x rw\n'"$block"$'\n# BEGIN limen snapshots\n# END limen snapshots\n\n'"$entry"$'\n' \
+  "timeout: 3"$'\n\n${CMDLINE}=root=x rw\n\n'"$block"$'\n\n# BEGIN limen snapshots\n# END limen snapshots\n\n'"$entry"$'\n' \
   "timeout: 3"$'\n\n'"$setup"$'\n'"$entry"$'\n' void_fill_block 6.18.67_1
 t_same_bytes "fill_block fills a block below the entry and keeps a missing final newline" \
   "$entry"$'\n'"$block" "$entry"$'\n# BEGIN limen kernels\n# END limen kernels' void_fill_block 6.18.67_1

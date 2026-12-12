@@ -135,7 +135,7 @@ test "init adds the macro and the block" {
     try testing.expectEqual(Exit.ok, result.exit);
     var buf: [1024]u8 = undefined;
     try testing.expectEqualStrings(
-        "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n    protocol: efi\n",
+        "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n    protocol: efi\n",
         try tmp.dir.readFile(testing.io, test_support.conf_path, &buf),
     );
     try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, test_support.conf_path ++ ".old", &buf));
@@ -161,7 +161,7 @@ test "init adds the snapshots pair when snapshot support is active" {
     try testing.expectEqual(Exit.ok, result.exit);
     var buf: [1024]u8 = undefined;
     try testing.expectEqualStrings(
-        "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n# END limen kernels\n# BEGIN limen snapshots\n# END limen snapshots\n\n/Windows\n    protocol: efi\n",
+        "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n\n# BEGIN limen kernels\n# END limen kernels\n\n# BEGIN limen snapshots\n# END limen snapshots\n\n/Windows\n    protocol: efi\n",
         try tmp.dir.readFile(testing.io, test_support.conf_path, &buf),
     );
     try testing.expectEqualStrings(
@@ -183,7 +183,7 @@ test "init leaves out the snapshots pair without the snapshots directory" {
     try testing.expectEqual(Exit.ok, result.exit);
     var buf: [1024]u8 = undefined;
     try testing.expectEqualStrings(
-        "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n    protocol: efi\n",
+        "timeout: 3\n\n${CMDLINE}=root=UUID=x rw\n\n# BEGIN limen kernels\n# END limen kernels\n\n/Windows\n    protocol: efi\n",
         try tmp.dir.readFile(testing.io, test_support.conf_path, &buf),
     );
 }

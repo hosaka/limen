@@ -1,7 +1,9 @@
 const std = @import("std");
 const testing = std.testing;
 const esp = @import("esp.zig");
+const fuzz_support = @import("fuzz_support.zig");
 const layout = @import("layout.zig");
+const limine_menu = @import("limine_menu.zig");
 const snapper = @import("snapper.zig");
 const snapshots = @import("snapshots.zig");
 const time = @import("time.zig");
@@ -34,6 +36,14 @@ pub const Input = struct {
     tz: ?*const std.tz.Tz,
     /// The text after "rollback " in the header, when there is a rollback line.
     rollback: ?[]const u8 = null,
+    /// Null without --all, and without a limine.conf.
+    menu: ?MenuSection = null,
+};
+
+pub const MenuSection = union(enum) {
+    menu: limine_menu.Menu,
+    /// The whole line under the menu header when limine.conf could not be read.
+    unreadable: []const u8,
 };
 
 pub fn formatSize(w: *std.Io.Writer, bytes: u64) std.Io.Writer.Error!void {
@@ -127,9 +137,13 @@ pub fn render(w: *std.Io.Writer, input: Input) std.Io.Writer.Error!void {
     if (input.snapshots_unreadable) |line| {
         try w.print("\nsnapshots\n  {s}\n", .{line});
     } else if (input.snapshots) |listed| try renderSnapshots(w, listed, input.tz);
+    if (input.menu) |section| {
+        try w.writeByte('\n');
+        try renderMenu(w, section);
+    }
 }
 
-// A description is free text from info.xml: a control character would break the row.
+// A description or a title is free text from info.xml or limine.conf: a control character would break the row.
 fn writeFlat(w: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
     for (text) |c| try w.writeByte(if (std.ascii.isControl(c)) ' ' else c);
 }
@@ -170,6 +184,85 @@ fn renderSnapshots(w: *std.Io.Writer, listed: []const ListedSnapshot, tz: ?*cons
         } else {
             try w.writeAll("   no entry\n");
         }
+    }
+}
+
+fn trimTail(text: []const u8) []const u8 {
+    var end = text.len;
+    while (end > 0 and (std.ascii.isControl(text[end - 1]) or text[end - 1] == ' ')) end -= 1;
+    return text[0..end];
+}
+
+const menu_column_count = 4;
+
+fn menuCells(row: limine_menu.Row, kind_buffer: []u8) [menu_column_count][]const u8 {
+    const kind: []const u8 = switch (row.kind) {
+        .entry => |protocol| if (protocol) |text| trimTail(text) else "no protocol",
+        .directory => |count| std.fmt.bufPrint(kind_buffer, "{d} {s}", .{ count, if (count == 1) "sub-entry" else "sub-entries" }) catch unreachable,
+        .empty_block => "",
+    };
+    const tag: []const u8 = if (row.block) |block| switch (block) {
+        .kernels => "limen kernels",
+        .snapshots => "limen snapshots",
+    } else "";
+    const note: []const u8 = if (row.kind == .empty_block)
+        "empty"
+    else if (row.hidden)
+        "hidden on UEFI"
+    else if (row.default)
+        if (row.kind == .directory) "default, directory" else "default"
+    else
+        "";
+    return .{ trimTail(row.title), kind, tag, note };
+}
+
+pub fn renderMenu(w: *std.Io.Writer, section: MenuSection) std.Io.Writer.Error!void {
+    const menu = switch (section) {
+        .menu => |menu| menu,
+        .unreadable => |line| return w.print("menu\n  {s}\n", .{line}),
+    };
+    try w.writeAll("menu");
+    if (menu.remember_last_entry) try w.writeAll(", remember_last_entry: yes");
+    if (menu.default_entry) |value| {
+        try w.writeAll(", default_entry:");
+        const shown = trimTail(value);
+        if (shown.len != 0) {
+            try w.writeByte(' ');
+            try writeFlat(w, shown);
+        }
+    }
+    try w.writeByte('\n');
+    if (menu.rows.len == 0) return w.writeAll("  no entries\n");
+
+    var kind_buffer: [40]u8 = undefined;
+    var number_width: usize = 0;
+    var widths: [menu_column_count]usize = @splat(0);
+    for (menu.rows) |row| {
+        if (row.number) |number| number_width = @max(number_width, std.fmt.count("{d}", .{number}));
+        for (menuCells(row, &kind_buffer), &widths) |cell, *width| width.* = @max(width.*, cell.len);
+    }
+    for (menu.rows) |row| {
+        const cells = menuCells(row, &kind_buffer);
+        var last: ?usize = null;
+        for (cells, 0..) |cell, i| {
+            if (cell.len != 0) last = i;
+        }
+        try w.writeAll("  ");
+        if (row.number) |number| {
+            try w.print("{d: >[1]}", .{ number, number_width });
+        } else {
+            try w.splatByteAll(' ', number_width);
+        }
+        var separator: usize = 2;
+        for (cells, widths, 0..) |cell, width, i| {
+            if (width == 0) continue;
+            if (last == null or i > last.?) break;
+            try w.splatByteAll(' ', separator);
+            separator = 3;
+            try writeFlat(w, cell);
+            if (i != last.?) try w.splatByteAll(' ', width - cell.len);
+        }
+        try w.writeByte('\n');
     }
 }
 
@@ -367,4 +460,159 @@ test "an unreadable snapshot directory is one line under snapshots" {
     var w: std.Io.Writer = .fixed(&buffer);
     try render(&w, input);
     try testing.expect(std.mem.endsWith(u8, w.buffered(), "\nsnapshots\n  could not read /boot/limen/records: permission denied, re-run as root to see the snapshot entries\n"));
+}
+
+fn expectMenu(expected: []const u8, text: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const menu = try limine_menu.read(arena_state.allocator(), text);
+    var buffer: [2048]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buffer);
+    try renderMenu(&w, .{ .menu = menu });
+    try testing.expectEqualStrings(expected, w.buffered());
+}
+
+test "the menu section of the design's first example" {
+    try expectMenu(
+        "menu\n" ++
+            "  1  Linux                  linux            limen kernels     default\n" ++
+            "  2  Linux snapshots        2 sub-entries    limen snapshots\n" ++
+            "  3  Windows                efi\n" ++
+            "  4  Windows Boot Manager   efi_boot_entry\n",
+        limine_menu.design_first_example,
+    );
+}
+
+test "the menu section of the design's edge cases" {
+    try expectMenu(
+        "menu, default_entry: 3\n" ++
+            "  1  Other distros           2 sub-entries\n" ++
+            "  4  Linux                   linux           limen kernels\n" ++
+            "  5  Linux (older kernels)   1 sub-entry     limen kernels\n" ++
+            "                                             limen snapshots   empty\n" ++
+            "     Old BIOS                bios                              hidden on UEFI\n" ++
+            "  6  Windows                 efi\n",
+        limine_menu.design_edge_cases,
+    );
+}
+
+test "the menu header shows the options Limine consults" {
+    try expectMenu("menu, remember_last_entry: yes, default_entry: 3\n  no entries\n", "remember_last_entry: yes\ndefault_entry: 3\n");
+    try expectMenu("menu, default_entry:\n  no entries\n", "default_entry:\n");
+}
+
+test "a first directory reads default, directory" {
+    try expectMenu("menu\n  1  Dir   1 sub-entry   default, directory\n", "/Dir\n//a\n");
+}
+
+test "a title or protocol with control characters stays on its row" {
+    try expectMenu(
+        "menu\n  1  A B   efi           default\n  2  C     no protocol\n",
+        "/A\x07B\n    protocol: efi\x1b\n/C\n",
+    );
+}
+
+test "the menu section without entries or unreadable" {
+    try expectMenu("menu\n  no entries\n", "");
+    var buffer: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buffer);
+    const line = "could not read /boot/EFI/limine/limine.conf: permission denied, re-run as root to see the menu";
+    try renderMenu(&w, .{ .unreadable = line });
+    try testing.expectEqualStrings("menu\n  " ++ line ++ "\n", w.buffered());
+}
+
+test "render puts the menu after the snapshots" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var input = full_input;
+    input.snapshots = &.{
+        .{ .num = 4, .info = testInfo(4, .single, "2026-12-08 02:37:00", "before nvidia update"), .entry_kernel = "6.18.67_1", .no_entry_reason = null },
+    };
+    input.menu = .{ .menu = try limine_menu.read(arena_state.allocator(), limine_menu.design_first_example) };
+    try expectList(
+        "booted   normal (kernel 6.18.67_1)\n" ++
+            "esp      /boot: 3.62 GiB free of 4.00 GiB, reserve 262 MiB\n" ++
+            "config   /boot/EFI/limine/limine.conf\n" ++
+            "\n" ++
+            "kernels\n" ++
+            "  6.18.67_1   default\n" ++
+            "  6.18.66_1\n" ++
+            "  6.18.25_1   skipped (no modules)\n" ++
+            "\n" ++
+            "snapshots\n" ++
+            "  4  2026-12-08 02:37 UTC  single  before nvidia update   kernel 6.18.67_1\n" ++
+            "\n" ++
+            "menu\n" ++
+            "  1  Linux                  linux            limen kernels     default\n" ++
+            "  2  Linux snapshots        2 sub-entries    limen snapshots\n" ++
+            "  3  Windows                efi\n" ++
+            "  4  Windows Boot Manager   efi_boot_entry\n",
+        input,
+    );
+}
+
+test "fuzz: the menu section draws one clean line per row" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzMenu, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzMenu(_: void, smith: *testing.Smith) anyerror!void {
+    const max_rows = 8;
+    var titles: [max_rows][40]u8 = undefined;
+    var protocols: [max_rows][16]u8 = undefined;
+    var default_buf: [20]u8 = undefined;
+    var rows: [max_rows]limine_menu.Row = undefined;
+    const row_count = smith.valueRangeAtMost(u8, 0, max_rows);
+    var number: usize = 0;
+    for (rows[0..row_count], titles[0..row_count], protocols[0..row_count], 0..) |*row, *title_buf, *protocol_buf, i| {
+        const shape = smith.value(enum { entry, entry_protocol, directory, empty_block });
+        const block: ?limine_menu.Block = if (smith.value(bool)) smith.value(limine_menu.Block) else null;
+        const hidden = (shape == .entry or shape == .entry_protocol) and smith.value(bool);
+        const title = title_buf[0..smith.valueRangeAtMost(u8, 0, title_buf.len)];
+        for (title) |*c| c.* = smith.value(u8);
+        const protocol = protocol_buf[0..smith.valueRangeAtMost(u8, 1, protocol_buf.len)];
+        for (protocol) |*c| c.* = smith.value(u8);
+        const numbered = shape != .empty_block and !hidden;
+        if (numbered) number += 1 + smith.valueRangeAtMost(u8, 0, 3);
+        row.* = .{
+            .start = i,
+            .number = if (numbered) number else null,
+            .title = if (shape == .empty_block) "" else title,
+            .kind = switch (shape) {
+                .entry => .{ .entry = null },
+                .entry_protocol => .{ .entry = protocol },
+                .directory => .{ .directory = smith.valueRangeAtMost(u8, 1, 9) },
+                .empty_block => .empty_block,
+            },
+            .block = if (shape == .empty_block) (block orelse .kernels) else block,
+            .hidden = hidden,
+            .default = smith.value(bool),
+        };
+    }
+    const default_entry: ?[]const u8 = if (smith.value(bool)) default_buf[0..smith.slice(&default_buf)] else null;
+    const menu: limine_menu.Menu = .{
+        .rows = rows[0..row_count],
+        .default_entry = default_entry,
+        .remember_last_entry = smith.value(bool),
+    };
+
+    var buffer: [4096]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buffer);
+    try renderMenu(&w, .{ .menu = menu });
+    const output = w.buffered();
+
+    var lines = std.mem.splitScalar(u8, output, '\n');
+    var line_count: usize = 0;
+    while (lines.next()) |line| {
+        if (lines.peek() == null) {
+            try testing.expectEqual(0, line.len);
+            break;
+        }
+        line_count += 1;
+        try testing.expect(std.mem.startsWith(u8, line, "menu") or std.mem.startsWith(u8, line, "  "));
+        for (line) |c| try testing.expect(c >= 0x20 and c != 0x7f);
+        try testing.expect(!std.mem.endsWith(u8, line, " "));
+    }
+    try testing.expectEqual(1 + @max(row_count, 1), line_count);
 }

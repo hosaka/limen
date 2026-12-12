@@ -219,6 +219,50 @@ pub fn setsRememberLastEntry(text: []const u8) bool {
     return std.ascii.eqlIgnoreCase(value, "yes");
 }
 
+pub const design_first_example =
+    \\timeout: 3
+    \\${CMDLINE}=root=UUID=x rw
+    \\# BEGIN limen kernels
+    \\/Linux
+    \\    protocol: linux
+    \\# END limen kernels
+    \\# BEGIN limen snapshots
+    \\/Linux snapshots
+    \\//2026-01-01
+    \\    protocol: linux
+    \\//2026-01-02
+    \\    protocol: linux
+    \\# END limen snapshots
+    \\/Windows
+    \\    protocol: efi
+    \\/Windows Boot Manager
+    \\    protocol: efi_boot_entry
+    \\
+;
+
+pub const design_edge_cases =
+    \\default_entry: 3
+    \\/+Other distros
+    \\//Arch
+    \\    protocol: linux
+    \\//Debian
+    \\    protocol: linux
+    \\# BEGIN limen kernels
+    \\/Linux
+    \\    protocol: linux
+    \\/Linux (older kernels)
+    \\//6.18.66_1
+    \\    protocol: linux
+    \\# END limen kernels
+    \\# BEGIN limen snapshots
+    \\# END limen snapshots
+    \\/Old BIOS
+    \\    protocol: bios
+    \\/Windows
+    \\    protocol: efi
+    \\
+;
+
 const Want = struct {
     number: ?usize,
     title: []const u8,
@@ -245,27 +289,7 @@ fn expectRows(text: []const u8, want: []const Want) !void {
 }
 
 test "the menu of the design's first example" {
-    const text =
-        \\timeout: 3
-        \\${CMDLINE}=root=UUID=x rw
-        \\# BEGIN limen kernels
-        \\/Linux
-        \\    protocol: linux
-        \\# END limen kernels
-        \\# BEGIN limen snapshots
-        \\/Linux snapshots
-        \\//2026-01-01
-        \\    protocol: linux
-        \\//2026-01-02
-        \\    protocol: linux
-        \\# END limen snapshots
-        \\/Windows
-        \\    protocol: efi
-        \\/Windows Boot Manager
-        \\    protocol: efi_boot_entry
-        \\
-    ;
-    try expectRows(text, &.{
+    try expectRows(design_first_example, &.{
         .{ .number = 1, .title = "Linux", .kind = .{ .entry = "linux" }, .block = .kernels, .default = true },
         .{ .number = 2, .title = "Linux snapshots", .kind = .{ .directory = 2 }, .block = .snapshots },
         .{ .number = 3, .title = "Windows", .kind = .{ .entry = "efi" } },
@@ -273,35 +297,13 @@ test "the menu of the design's first example" {
     });
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    const menu = try read(arena_state.allocator(), text);
+    const menu = try read(arena_state.allocator(), design_first_example);
     try testing.expect(menu.default_entry == null);
     try testing.expect(!menu.remember_last_entry);
 }
 
 test "the design's edge cases" {
-    const text =
-        \\default_entry: 3
-        \\/+Other distros
-        \\//Arch
-        \\    protocol: linux
-        \\//Debian
-        \\    protocol: linux
-        \\# BEGIN limen kernels
-        \\/Linux
-        \\    protocol: linux
-        \\/Linux (older kernels)
-        \\//6.18.66_1
-        \\    protocol: linux
-        \\# END limen kernels
-        \\# BEGIN limen snapshots
-        \\# END limen snapshots
-        \\/Old BIOS
-        \\    protocol: bios
-        \\/Windows
-        \\    protocol: efi
-        \\
-    ;
-    try expectRows(text, &.{
+    try expectRows(design_edge_cases, &.{
         .{ .number = 1, .title = "Other distros", .kind = .{ .directory = 2 } },
         .{ .number = 4, .title = "Linux", .kind = .{ .entry = "linux" }, .block = .kernels },
         .{ .number = 5, .title = "Linux (older kernels)", .kind = .{ .directory = 1 }, .block = .kernels },
@@ -311,7 +313,7 @@ test "the design's edge cases" {
     });
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    const menu = try read(arena_state.allocator(), text);
+    const menu = try read(arena_state.allocator(), design_edge_cases);
     try testing.expectEqualStrings("3", menu.default_entry.?);
 }
 

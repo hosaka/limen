@@ -2,7 +2,7 @@
 set -euo pipefail
 exec >/dev/console 2>&1
 
-# The unit powers the VM off whether this succeeds or fails. Without the done line the build fails.
+# The script powers the VM off when it succeeds, the unit when it fails. Without the done line the build fails.
 trap 'echo "limen-firstboot: failed: $BASH_COMMAND"' ERR
 
 efibootmgr --create --disk /dev/vda --part 1 --label "Arch Linux" --loader '\EFI\limine\BOOTX64.EFI'
@@ -16,4 +16,8 @@ mkinitcpio -P
 cache=$(mktemp -d)
 pacman -Syw --noconfirm --noprogressbar --config /opt/limen-test/pacman.conf --cachedir "$cache" linux linux-lts dracut
 rm -r "$cache"
+# pacman-key's gpg left its daemons running in this unit, and the unit's stop would otherwise have to kill them.
+gpgconf --homedir /etc/pacman.d/gnupg --kill all
 echo "limen-firstboot: done"
+# Power off from here rather than through SuccessAction=, which waits until the unit has stopped.
+systemctl poweroff --no-block

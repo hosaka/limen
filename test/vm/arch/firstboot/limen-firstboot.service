@@ -4,7 +4,6 @@ Description=Finish the limen test image
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/limen-firstboot
-SuccessAction=poweroff
 FailureAction=poweroff
 
 [Install]

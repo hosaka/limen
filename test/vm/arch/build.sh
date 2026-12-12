@@ -414,6 +414,11 @@ cp "$mnt/boot/vmlinuz-linux" "$work/vmlinuz"
 cp "$mnt/boot/initramfs-linux.img" "$work/initramfs.img"
 detach
 cp "$ovmf/OVMF_VARS.4m.fd" "$work/ovmf-vars.fd"
+# systemd stops writing status lines to the console once a getty on it has waited 5 s for the boot to end, and this
+# boot lasts until the first-boot service ends. With no getty on the serial console and PID 1 logging there as well,
+# the log shows how that service ended and how far the power-off got.
+first_boot_cmdline="root=UUID=$root_uuid rootflags=subvol=/@ rw console=ttyS0,115200 panic=10"
+first_boot_cmdline+=" systemd.mask=serial-getty@ttyS0.service systemd.log_target=console systemd.log_level=info"
 qemu_status=0
 # --foreground leaves QEMU in the terminal's process group, so that Ctrl-C stops it. panic=10 with -no-reboot ends a
 # kernel panic. A root that never appears leaves the systemd initramfs in its emergency shell until the timeout.
@@ -423,7 +428,7 @@ timeout --foreground 900 qemu-system-x86_64 \
   -drive "if=pflash,format=raw,file=$work/ovmf-vars.fd" \
   -drive "if=virtio,format=raw,file=$work/disk.raw" \
   -kernel "$work/vmlinuz" -initrd "$work/initramfs.img" \
-  -append "root=UUID=$root_uuid rootflags=subvol=/@ rw console=ttyS0,115200 panic=10" \
+  -append "$first_boot_cmdline" \
   -nic none -display none -no-reboot -pidfile "$work/qemu.pid" \
   -serial "file:$work/firstboot.log" || qemu_status=$?
 [ "$qemu_status" -ne 124 ] || error "the first boot did not power off within 900 seconds, see $work/firstboot.log"

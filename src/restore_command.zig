@@ -7,6 +7,7 @@ const Context = context.Context;
 const Exit = context.Exit;
 const Outcome = context.Outcome;
 const execute = @import("execute.zig");
+const layout = @import("layout.zig");
 const list_mod = @import("list.zig");
 const report = @import("report.zig");
 const restore = @import("restore.zig");
@@ -25,6 +26,7 @@ const RestoreJob = struct {
     force: bool,
 
     pub fn run(self: RestoreJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+        if (refusesPackageNamedKernels(ctx, target, "restore-kernels", outcome)) return .failure;
         const planned = readAndPlanRestore(ctx, target, conf, env, self.num, self.force, outcome) orelse return .failure;
         const preface = restorePreface(ctx.arena, target, self.num, planned) catch return report.failOutOfMemory(ctx, outcome);
 
@@ -38,6 +40,19 @@ const RestoreJob = struct {
         return report.finish(ctx, target, conf, planned.sync_input, .{ .vmlinuz = 0, .initramfs = 0 }, planned.plan, preface, outcome);
     }
 };
+
+/// Whether the kernels are named after their package, which `command` cannot restore yet, after failing the run when
+/// they are or when the layout cannot be read.
+pub fn refusesPackageNamedKernels(ctx: *const Context, target: state.Target, command: []const u8, outcome: *Outcome) bool {
+    var read_failure: state.ReadFailure = undefined;
+    const input = state.readLayoutInput(ctx.io, ctx.arena, target, &read_failure) catch |err| {
+        _ = report.failRead(ctx, outcome, err, read_failure);
+        return true;
+    };
+    if (layout.variant(input) != .pkgbase) return false;
+    _ = outcome.refuse(ctx, .interactive, "{s} does not support kernels named after their package yet, nothing was changed", .{command});
+    return true;
+}
 
 /// Reads what restoring snapshot `num` needs and plans it, after failing the run when it cannot.
 pub fn readAndPlanRestore(

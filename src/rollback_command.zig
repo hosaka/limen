@@ -77,6 +77,7 @@ const RollbackJob = struct {
     num: u32,
 
     pub fn run(self: RollbackJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+        if (restore_command.refusesPackageNamedKernels(ctx, target, "rollback", outcome)) return .failure;
         const subvol_prefix = supportPrefix(ctx, env, outcome) orelse return .failure;
 
         // Rolling back is the deliberate act, so it replaces a kernel file that differs from the snapshot's, as --force does.
@@ -423,6 +424,7 @@ pub fn finish(ctx: *const Context) Exit {
 
 const FinishJob = struct {
     pub fn run(_: FinishJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+        if (restore_command.refusesPackageNamedKernels(ctx, target, "rollback", outcome)) return .failure;
         if (supportPrefix(ctx, env, outcome) == null) return .failure;
         const root_names = (readConfRoot(ctx, target, conf, env, outcome) orelse return .failure).names;
         // A boot of the old root by hand, to recover a file from it, must never delete the root it runs from.
@@ -540,6 +542,7 @@ pub fn undo(ctx: *const Context) Exit {
 
 const UndoJob = struct {
     pub fn run(_: UndoJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
+        if (restore_command.refusesPackageNamedKernels(ctx, target, "rollback", outcome)) return .failure;
         const subvol_prefix = supportPrefix(ctx, env, outcome) orelse return .failure;
         const conf_root = readConfRoot(ctx, target, conf, env, outcome) orelse return .failure;
         const root_names = conf_root.names;

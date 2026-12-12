@@ -960,6 +960,8 @@ hook again.
 `restore-kernels N` is the recovery step for a rollback to snapshot N, where `/` will contain N's modules but
 the ESP has newer kernels. It takes exactly one snapshot number, because a rollback is to one snapshot.
 
+On the layout that names kernels after their package it refuses with `restore-kernels does not support kernels named after their package yet, nothing was changed`.
+
 It runs in any boot: in a snapshot boot of N, which is where it is normally run (see
 [appendix 17.5](#175-manual-rollback-replace-method)), in a snapshot boot of another snapshot, in a normal boot,
 and with `--root`, for example from a rescue system with the snapshots subvolume mounted under the root. It acts
@@ -1134,6 +1136,8 @@ of N, keeps the old root next to it as `<root>.old`, and does on the ESP what `r
 [appendix 17.5](#175-manual-rollback-replace-method), automated. After the reboot into the rolled-back system,
 `rollback --finish` deletes the old root and the kernel files the rolled-back root has no modules for. When the
 rolled-back system does not work, `rollback --undo` puts the old root back instead.
+
+On the layout that names kernels after their package, `rollback` in all three modes refuses with `rollback does not support kernels named after their package yet, nothing was changed`.
 
 **Which snapshot.** `limen rollback N` works in a normal boot and in a snapshot boot of any snapshot. `limen rollback`
 without a number rolls back to the booted snapshot, so it needs a snapshot boot whose N is known

@@ -75,7 +75,11 @@ fn spanOf(begin: Marker, end: Marker) Span {
     return .{ .start = begin.start, .end = end.end };
 }
 
-pub fn parse(text: []const u8, macro_name: []const u8) ParseResult {
+pub const Blocks = struct { kernels: ?Span, snapshots: ?Span };
+pub const BlocksResult = union(enum) { ok: Blocks, problem: Problem };
+
+/// The marker rules alone: each pair optional, each pair well formed, the two apart.
+pub fn findBlocks(text: []const u8) BlocksResult {
     var k_begin: Marker = .{ .text = kernels_begin };
     var k_end: Marker = .{ .text = kernels_end };
     var s_begin: Marker = .{ .text = snapshots_begin };
@@ -107,9 +111,19 @@ pub fn parse(text: []const u8, macro_name: []const u8) ParseResult {
             if (k.start < snapshots.?.end and snapshots.?.start < k.end) return .{ .problem = .blocks_overlap };
         }
     }
+    return .{ .ok = .{ .kernels = kernels, .snapshots = snapshots } };
+}
+
+pub fn parse(text: []const u8, macro_name: []const u8) ParseResult {
+    const blocks = switch (findBlocks(text)) {
+        .ok => |b| b,
+        .problem => |problem| return .{ .problem = problem },
+    };
+    const kernels = blocks.kernels;
+    const snapshots = blocks.snapshots;
 
     var found: ?[]const u8 = null;
-    lines = .{ .text = text };
+    var lines: LineIterator = .{ .text = text };
     while (lines.next()) |line| {
         if (kernels != null and insideBlock(line.start, kernels.?)) continue;
         if (snapshots != null and insideBlock(line.start, snapshots.?)) continue;
@@ -134,7 +148,7 @@ pub fn countMacroLines(text: []const u8, macro_name: []const u8) usize {
     return count;
 }
 
-fn insideBlock(offset: usize, span: Span) bool {
+pub fn insideBlock(offset: usize, span: Span) bool {
     return offset >= span.start and offset < span.end;
 }
 
@@ -299,6 +313,17 @@ test "problems" {
     try expectProblem(.no_kernels_block, "timeout: 3\n/Windows\n");
     try expectProblem(.missing_macro, "# BEGIN limen kernels\n${CMDLINE}=x\n# END limen kernels\n");
     try expectProblem(.duplicate_macro, m ++ m ++ "# BEGIN limen kernels\n# END limen kernels\n");
+}
+
+test "findBlocks needs neither the kernels block nor the macro" {
+    const text = "# BEGIN limen snapshots\n/x\n# END limen snapshots\n";
+    const blocks = findBlocks(text).ok;
+    try testing.expect(blocks.kernels == null);
+    try testing.expectEqualStrings(text, text[blocks.snapshots.?.start..blocks.snapshots.?.end]);
+    try testing.expectEqualDeep(
+        BlocksResult{ .problem = .{ .duplicate_line = kernels_begin } },
+        findBlocks("# BEGIN limen kernels\n# BEGIN limen kernels\n# END limen kernels\n"),
+    );
 }
 
 test "an empty macro value is a problem" {

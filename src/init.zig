@@ -92,24 +92,6 @@ pub fn setupLines(arena: Allocator, macro_name: []const u8, macro_value: ?[]cons
     return out.written();
 }
 
-pub fn globalOption(text: []const u8, key: []const u8) ?[]const u8 {
-    var lines: limine_conf.LineIterator = .{ .text = text };
-    while (lines.next()) |line| {
-        if (firstNonBlank(line) == '/') return null;
-        const trimmed = std.mem.trimStart(u8, line.content, " \t");
-        if (!std.ascii.startsWithIgnoreCase(trimmed, key)) continue;
-        const rest = trimmed[key.len..];
-        if (rest.len == 0 or rest[0] != ':') continue;
-        return std.mem.trim(u8, rest[1..], " \t\r");
-    }
-    return null;
-}
-
-pub fn setsRememberLastEntry(text: []const u8) bool {
-    const value = globalOption(text, "remember_last_entry") orelse return false;
-    return std.ascii.eqlIgnoreCase(value, "yes");
-}
-
 pub fn kernelCmdline(arena: Allocator, proc_text_raw: []const u8) Allocator.Error!?[]const u8 {
     const proc_text = proc_text_raw[0 .. std.mem.findScalar(u8, proc_text_raw, '\n') orelse proc_text_raw.len];
     var out: std.Io.Writer.Allocating = .init(arena);
@@ -224,19 +206,6 @@ test "setupLines" {
     try testing.expectEqualStrings("${CMDLINE}=v\n# BEGIN limen kernels\n# END limen kernels\n", try setupLines(arena, "CMDLINE", "v", true, false));
     try testing.expectEqualStrings("# BEGIN limen kernels\n# END limen kernels\n", try setupLines(arena, "CMDLINE", null, true, false));
     try testing.expectEqualStrings("${X}=v\n", try setupLines(arena, "X", "v", false, false));
-}
-
-test "globalOption" {
-    try testing.expectEqualStrings("2", globalOption("timeout: 3\n  DEFAULT_ENTRY: 2 \n/Linux\n", "default_entry").?);
-    try testing.expect(globalOption("timeout: 3\n/Linux\n    default_entry: 2\n", "default_entry") == null);
-    try testing.expect(globalOption("timeout: 3\n", "default_entry") == null);
-    try testing.expect(globalOption("default_entry_x: 1\n", "default_entry") == null);
-}
-
-test "setsRememberLastEntry" {
-    try testing.expect(setsRememberLastEntry("remember_last_entry: YES\n/Linux\n"));
-    try testing.expect(!setsRememberLastEntry("remember_last_entry: no\n/Linux\n"));
-    try testing.expect(!setsRememberLastEntry("/Linux\n"));
 }
 
 test "kernelCmdline drops loader parameters and normalizes spaces" {

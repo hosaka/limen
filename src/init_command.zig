@@ -11,6 +11,7 @@ const state = @import("state.zig");
 const plan_mod = @import("plan.zig");
 const init_mod = @import("init.zig");
 const limine_conf = @import("limine_conf.zig");
+const limine_menu = @import("limine_menu.zig");
 const execute_mod = @import("execute.zig");
 const snapshots = @import("snapshots.zig");
 const commands = @import("commands.zig");
@@ -53,10 +54,10 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
     };
 
     if (change.added_block) {
-        if (init_mod.globalOption(text, "default_entry") != null) {
+        if (limine_menu.globalOption(text, "default_entry") != null) {
             ctx.err.print("limen: warning: {s} sets default_entry; the new first entry can change which entry it selects\n", .{conf.display}) catch {};
         }
-        if (init_mod.setsRememberLastEntry(text)) {
+        if (limine_menu.setsRememberLastEntry(text)) {
             ctx.err.print("limen: warning: {s} sets remember_last_entry, so Limine boots the last chosen entry until limen's is picked once\n", .{conf.display}) catch {};
         }
     }

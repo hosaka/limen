@@ -372,6 +372,7 @@ src/plan.zig          the sync plan: limine.conf text and the actions on the ESP
 src/restore.zig       restore-kernels planning: copies from the store and the kernels block (pure)
 src/execute.zig       carrying out a plan (I/O)
 src/limine_conf.zig   marker blocks, macro lookup, block replacement (pure)
+src/limine_menu.zig   the top-level entries of limine.conf as Limine shows them, for list --all (pure)
 src/init.zig          the lines that init adds to limine.conf (pure)
 src/kernels.zig       kernel block rendering from a list of kernels (pure)
 src/version.zig       version ordering equivalent to sort -V (pure)

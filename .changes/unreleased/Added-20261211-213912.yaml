@@ -1,3 +1,0 @@
-kind: Added
-body: With log = syslog, limen sends its log line to the system logger instead of /var/log/limen.log.
-time: 2026-12-11T21:39:12.549235025+09:00

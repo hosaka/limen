@@ -1,3 +1,0 @@
-kind: Added
-body: The efi_dir setting names the directory the Limine EFI binary is copied from, for example a custom Limine build.
-time: 2026-12-11T21:35:04.832387604+09:00

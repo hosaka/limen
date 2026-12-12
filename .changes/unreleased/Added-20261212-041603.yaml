@@ -1,3 +1,0 @@
-kind: Added
-body: limen rollback and limen rollback --finish show what they will do and ask before changing anything. --yes answers for them, and without a terminal they refuse unless it is given.
-time: 2026-12-12T04:16:03.879163603+09:00

@@ -1,3 +1,0 @@
-kind: Added
-body: After the root subvolume was replaced, by limen rollback or by hand, sync, the kernel hook and every other command that refuses in a snapshot boot refuse until the reboot, and limen list says so
-time: 2026-12-11T11:36:03.778224414+09:00

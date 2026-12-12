@@ -16,6 +16,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 mkdir -p "$cache/f"
+if flock -n "$cache/../lock" true; then echo free; else echo held; fi >"${STUB_ARGS}.lock"
 if [ -n "${STUB_CRASH:-}" ]; then printf '%s' "$STUB_CRASH" >"$cache/f/crash"; fi
 if [ -n "${STUB_NAME:-}" ]; then
   how=${STUB_HOW:-exited with code 1}
@@ -45,6 +46,7 @@ status=0
 fuzz 5K || status=$?
 t_eq 0 "$status" "a clean run exits 0"
 t_eq "$(printf '%s\n' build fuzz --fuzz=5K --cache-dir "$out/cache")" "$(cat "$args")" "the limit goes to zig"
+t_eq held "$(cat "$args.lock")" "zig runs while run.sh holds the lock that clean.sh checks"
 
 fresh
 fuzz || true

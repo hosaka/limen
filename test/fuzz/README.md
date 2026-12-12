@@ -21,7 +21,7 @@ With a limit, Zig's closing FUZZING REPORT names one fuzz test. Its run and cove
 - `runs/`: the output of every run, `<UTC time>.log`;
 - `crashes/`: the inputs that crashed a fuzz test, `<file>/<UTC time>`.
 
-`FUZZ_OUT` moves `out/fuzz/`, a relative one counts from the directory you run the script or `just` in, and `ZIG` names the zig to use.
+`FUZZ_OUT` moves `out/fuzz/`, a relative one counts from the directory you run the script or `just` in, and `ZIG` names the zig to use. `test/fuzz/clean.sh` (`just fuzz clean`) removes `cache/` and the logs in `runs/` and keeps `crashes/`. A run holds `lock` in the output directory, and clean leaves the directory alone while it does.
 
 The fuzz build is Debug with LLVM. The default x86_64 backend records no coverage, so `--fuzz` fails on it. ReleaseSafe is no option either, its optimizer merges the comparisons that the coverage feedback relies on, and the fuzzer then misses bugs that the Debug build finds.
 

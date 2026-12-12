@@ -88,6 +88,11 @@ printed), `serial.log` (the guest's console) and the `limine.conf` copies the sc
 of both logs are printed on failure. Interrupting `run.sh` stops every VM and keeps the run directories of the
 scenarios it cut short.
 
+`test/vm/clean.sh` (`just vm clean`) removes the images of other recipes, as a build does, once the current
+recipe has its image. It also removes the run directories in `out/vm/runs/` whose `run.sh` or `shell.sh` has
+ended and whose QEMU is gone. A QEMU still running from a killed `run.sh` keeps its directory, which holds its
+`qemu.pid`.
+
 For poking around, open a VM with a window and an SSH command to log in as root:
 
 ```

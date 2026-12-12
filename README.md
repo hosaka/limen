@@ -341,7 +341,7 @@ A rollback done by hand is finished with `limen restore-kernels <N>`, which does
 
 ## Development
 
-`zig build test` runs the unit and golden tests, and `just test` adds the self-test of the shell harness. `just fuzz run [limit]` fuzzes the readers of limen with Zig's built-in fuzzer, see `test/fuzz/README.md`. The acceptance tests boot a virtual machine under QEMU and run limen in it, they are described in `test/vm/README.md`.
+`zig build test` runs the unit and golden tests, and `just test` adds the self-test of the shell harness. `just fuzz run [limit]` fuzzes the readers of limen with Zig's built-in fuzzer, see `test/fuzz/README.md`. The acceptance tests boot a virtual machine under QEMU and run limen in it, they are described in `test/vm/README.md`. `just clean` removes Zig's cache, the images of other VM recipes, the directories of failed VM runs, and the fuzz cache (with the fuzzer's own corpus and coverage data) and run logs. It keeps the current VM image, the fuzz crash inputs and anything a running VM or fuzz run uses. Run it when nothing is building, since a build loses the cache under it.
 
 The linters are pinned in `mise.toml`. Run `just init` once to install them and the git hook, which runs every check on commit, `just lint` runs the same checks on the whole tree. Zig is not managed by mise: use the one on your `PATH` or set `ZIG`.
 

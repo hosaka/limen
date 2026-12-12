@@ -33,6 +33,10 @@ test:
     "${ZIG:-zig}" build test --summary all
     test/vm/selftest.sh
 
+[doc('remove the zig cache, the images of other VM recipes, failed VM runs, and the fuzz cache and logs')]
+clean: vm::clean fuzz::clean
+    rm -rf --one-file-system .zig-cache
+
 [doc('run every check, the same ones the git hooks run')]
 lint: (onpath 'mise')
     mise exec -- prek run --all-files

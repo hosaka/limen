@@ -30,3 +30,8 @@ test image='void' *scenarios:
 [no-cd]
 shell image='void':
     {{ quote(source_directory()) }}/shell.sh {{ image }}
+
+[doc('remove the images of other recipes and the directories of failed runs')]
+[no-cd]
+clean:
+    {{ quote(source_directory()) }}/clean.sh

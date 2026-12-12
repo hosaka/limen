@@ -10,6 +10,11 @@ cd "$repo"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 crash=$out/cache/f/crash
 
+mkdir -p "$out"
+# clean.sh leaves the output alone while a run holds this lock. Zig's processes inherit it, so it lasts as long as
+# they do.
+exec {lock}>"$out/lock"
+flock -s "$lock"
 mkdir -p "$out/runs"
 rm -f "$crash"
 

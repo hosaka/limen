@@ -11,3 +11,8 @@ import '../../common.just'
 [no-cd]
 run limit='':
     {{ quote(source_directory()) }}/run.sh {{ limit }}
+
+[doc('remove the fuzz build cache and the run logs, keeps the crash inputs')]
+[no-cd]
+clean:
+    {{ quote(source_directory()) }}/clean.sh

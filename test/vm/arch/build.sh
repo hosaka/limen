@@ -173,10 +173,10 @@ mount_image() {
 
 # mount_system <root>: /dev, /proc and /sys for the commands in a chroot at <root>, none of which can change the
 # host. systemd's pacman hook runs systemd-tmpfiles --create even in a chroot, and its tmpfiles.d sets the modes and
-# groups of device nodes such as /dev/kvm and writes to /sys. So /dev is a tmpfs with device nodes of its own, and
-# /sys and /proc/sys are read-only. The host's EFI variables would be reachable through /sys, as the older sysfs vars
-# directory or through an efivarfs mounted there: all of /sys/firmware/efi is covered, so that no hook, however it
-# is configured, can change the host's boot entries.
+# groups of device nodes such as /dev/kvm, so /dev is a tmpfs with device nodes of its own. A `w` line in any
+# package's tmpfiles.d would write to /sys or /proc/sys, so both are read-only. The host's EFI variables would be
+# reachable through /sys, as the older sysfs vars directory or through an efivarfs mounted there: all of
+# /sys/firmware/efi is covered, so that no hook, however it is configured, can change the host's boot entries.
 mount_system() {
   local node name major minor efi=$1/sys/firmware/efi
   # The modes of the filesystem package: pacman sees the mounts in their place and leaves the directories as they are.

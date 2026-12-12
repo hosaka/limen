@@ -414,12 +414,12 @@ distribution only reads the seam file and writes a new variant file.
 
 | Seam | What it answers | MVP variant | Natural next variants |
 |---|---|---|---|
-| Kernel layout (`src/layout.zig`) | From the list of file names in the ESP root and a way to ask whether a root has a module directory: which kernels are installed, with each one's version, vmlinuz name and initramfs name (optional), and whether a given root (live or snapshot) has its modules. | `versioned` (`src/layout/versioned.zig`): `vmlinuz-<ver>`, `initramfs-<ver>.img`, `<root>/usr/lib/modules/<ver>/modules.builtin`. Void and Fedora name their files this way. `pkgbase` (`src/layout/pkgbase.zig`): `vmlinuz-<pkgbase>`, `initramfs-<pkgbase>.img`, the version from the modules directory whose `pkgbase` file names the package. Arch and its derivatives name their files this way. | Debian (`initrd.img-<ver>`). |
+| Kernel layout (`src/layout.zig`) | From the list of file names in the ESP root and a way to ask whether a root has a module directory: which kernels are installed, with each one's version, vmlinuz name and initramfs name (optional), and whether a given root (live or snapshot) has its modules. | `versioned` (`src/layout/versioned.zig`): `vmlinuz-<ver>`, `initramfs-<ver>.img`, `<root>/usr/lib/modules/<ver>/modules.builtin`. Void and Fedora name their files this way. `pkgbase` (`src/layout/pkgbase.zig`): `vmlinuz-<pkgbase>`, `initramfs-<pkgbase>.img`, the version from the modules directory whose `pkgbase` file names the package. Arch, and derivatives that keep its file names, name their files this way. | Debian (`initrd.img-<ver>`). |
 | Initramfs generator (`src/initramfs.zig`) | The kernel parameters that make the initramfs mount the snapshot root read-only with a RAM overlay (appended to snapshot entries, [section 8.6](#86-snapshot-command-line)). | `dracut` (`src/initramfs/dracut.zig`): `rd.overlay=1`. | mkinitcpio (needs an overlay hook; the next one to add). |
 
 Variants are pure: they get file names and lookups from the readers and return plain data, so each has its
 own unit tests. The kernel layout is picked at run time by detection, in the seam file: `pkgbase` when at least
-one `<root>/usr/lib/modules/<ver>/pkgbase` exists, else `versioned`. The initramfs generator has a single
+one `<root>/usr/lib/modules/<ver>/` has both `modules.builtin` and a `pkgbase` file with a non-empty first line, else `versioned`. The initramfs generator has a single
 variant, selected in its seam file, and no config key chooses either one. A new variant adds its detection to
 the seam file, not to the core.
 
@@ -632,7 +632,7 @@ This is the behavior of today's `60-limine` hook, which the kernels block must r
     `<root>/usr/lib/modules/<ver>/modules.builtin` (a vmlinuz without modules is skipped with a warning; this
     is stricter than `60-limine`, which lists every vmlinuz). The initramfs `<esp>/initramfs-<ver>.img` is
     optional, without it the entry has no `module_path`.
-  - `pkgbase`, used when a `<root>/usr/lib/modules/<ver>/pkgbase` exists: every `<esp>/vmlinuz-<pkgbase>` file
+  - `pkgbase`, used when a modules directory with `modules.builtin` has a `pkgbase` file with a non-empty first line: every `<esp>/vmlinuz-<pkgbase>` file
     for which a modules directory with `modules.builtin` has that package in the first line of its `pkgbase`
     file. The kernel's version is that directory's name, the newest one when several name the package. The
     initramfs `<esp>/initramfs-<pkgbase>.img` is optional. A vmlinuz that no modules directory names is skipped
@@ -645,7 +645,8 @@ This is the behavior of today's `60-limine` hook, which the kernels block must r
 - **Rendering:** the newest kernel is a top-level entry titled with `title` (default: `PRETTY_NAME` from
   `/etc/os-release`, "Void Linux"). The other kernels go into a directory `<title> (other kernels)`, one
   sub-entry per kernel, titled with the version on `versioned` and with the package on `pkgbase`. On `pkgbase`
-  the top entry's comment names the package and the sub-entries carry the version as a comment. Live kernel paths never get a `#hash` suffix: `dracut -f` or
+  the top entry's comment names the package and the sub-entries carry the version as a comment.
+  Live kernel paths never get a `#hash` suffix: `dracut -f` or
   `xbps-reconfigure -f` regenerates the initramfs in place, and a stale hash would make limine refuse to boot
   it (`hash_mismatch_panic` defaults to yes).
 
@@ -1003,7 +1004,7 @@ Then it checks, in this order, and the first check that fails ends the run with 
 
 The kernels block is rendered from the ESP root as it will be after the copies and from N's versions instead of
 the live root's, so the default entry boots a kernel that the rolled-back root has modules for: the newest kernel
-on the ESP that N has modules for, normally N's own. The others that N has modules for stay as other entries, the
+on the ESP that N has modules for, normally N's own. The others that N has modules for stay in the other kernels directory, the
 rest are skipped with a warning. The snapshots block, everything outside the blocks, the EFI binary, the records
 and the store stay as they are, and nothing is deleted.
 
@@ -1955,7 +1956,7 @@ so `rollback` and `restore-kernels` refuse on this layout. Acceptance, in the Ar
 `first-use`, `kernel-install-remove`, `kernel-upgrade`, `dracut` and `kernel-hook`:
 
 - after `limen init`, `limen sync` and the hook installed, limine.conf has the kernels block with `/Arch Linux`, and
-  the VM reboots into its entry with the command line of the first boot;
+  the VM reboots into its entry with the command line of the boot before;
 - installing `linux-lts` from the image's local repository adds the other kernels directory with `//linux-lts`, a
   reboot into that sub-entry boots `linux-lts`, and removing it takes the directory away and leaves no
   `vmlinuz-linux-lts` on the ESP;
@@ -1963,8 +1964,9 @@ so `rollback` and `restore-kernels` refuse on this layout. Acceptance, in the Ar
   `initramfs-linux.img`, and the reboot boots the new version;
 - with dracut in place of mkinitcpio and `linux` installed again, limine.conf does not change and the reboot boots
   with dracut's initramfs;
-- with limine.conf moved away, a kernel transaction succeeds and limen writes nothing to the ESP. With the limen
-  binary moved away, a kernel transaction succeeds and limine.conf does not change.
+- with limine.conf moved away, a kernel transaction ends without the hook reporting a failure and limen writes nothing
+  to the ESP. With the limen binary moved away, a kernel transaction ends without the hook reporting a failure and
+  limine.conf does not change.
 
 ## 15. Later
 
@@ -1980,8 +1982,8 @@ Ideas that fit the design; none is part of the MVP.
 - The AUR package, built from source and never as a `-bin` package.
 - The fallback image (`initramfs-<pkgbase>-fallback.img`) on Arch.
 - Unified kernel images and `kernel-install`.
-- The snapshot features on Arch. `rollback` and `restore-kernels` refuse there until kernels named after their
-  package are supported.
+- The snapshot features on Arch, with mkinitcpio's overlay hook. `rollback` and `restore-kernels` refuse there until
+  kernels named after their package are supported.
 - Excluding snapshots by description (types are covered by `skip_types`), for timeline snapshots, which are
   `single` like hand-made ones.
 - Caching digests by path, size and mtime, so that an hourly capture with an unchanged kernel doesn't re-hash

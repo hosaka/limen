@@ -132,7 +132,7 @@ The Void scenarios are in `test/vm/void/scenarios/`:
   `init`, `sync`, a second `sync` and a second `init` that change nothing, checking the file and
   `limine.conf.old` byte for byte at each step.
 - `kernel-hook`: reconfiguring the kernel package runs the hook, which fills the block and writes the limen log.
-- `kernel-install-remove`: installing linux6.12 adds an other-kernels entry; xbps-remove keeps the entry
+- `kernel-install-remove`: installing linux6.12 adds an entry under the other kernels directory; xbps-remove keeps the entry
   (without the deleted initramfs) and vkpurge takes it and the files away; the VM reboots into the entry limen wrote
   after the install and after the removal.
 - `esp-permissions`: with a root-only ESP, `limen sync --dry-run` as the unprivileged user fails with a
@@ -190,6 +190,14 @@ The Arch scenarios are in `test/vm/arch/scenarios/`:
 
 - `first-use`: `limen init` and `limen sync` give the expected `limine.conf`, byte for byte. With the hand-written
   entry removed, the VM reboots into limen's entry, with the same kernel and command line.
+- `kernel-install-remove`: installing `linux-lts` adds an entry under the other kernels directory and a reboot
+  into it boots `linux-lts`, removing it takes the directory and the files away.
+- `kernel-upgrade`: upgrading `linux` changes the version in the top entry's comment and the reboot boots the new
+  version.
+- `dracut`: with dracut in place of mkinitcpio, installing `linux` again leaves `limine.conf` unchanged and the
+  reboot boots with dracut's initramfs.
+- `kernel-hook`: a kernel transaction without `limine.conf`, or without the limen binary, leaves the ESP and
+  `limine.conf` as they were and the hook reports no failure.
 
 A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/<image>/lib.sh`, which provide the helpers
 (`vm_ok`, `vm_run`, `vm_copy_out`, `vm_reboot`, the `assert_*` functions and the image's own).

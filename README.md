@@ -16,7 +16,7 @@ With snapper, limen can also give snapshots their own boot entries, which boot a
 ## Requirements
 
 - A UEFI system that boots Limine, with the EFI system partition (ESP) mounted at `/boot`. Set `esp` in `/etc/limen.conf` for another mount point.
-- The kernels on the ESP as `vmlinuz-<version>`, each with an optional `initramfs-<version>.img`, where `<version>` is the kernel's module directory in `/usr/lib/modules`. A kernel gets an entry only while `/usr/lib/modules/<version>/modules.builtin` exists, so files left behind by a removed kernel are skipped.
+- The kernels on the ESP as `vmlinuz-<version>`, each with an optional `initramfs-<version>.img`, where `<version>` is the kernel's module directory in `/usr/lib/modules`, or, on Arch, as `vmlinuz-<pkgbase>` and `initramfs-<pkgbase>.img`, where `<pkgbase>` is named by `/usr/lib/modules/<version>/pkgbase`. A kernel gets an entry only while `/usr/lib/modules/<version>/modules.builtin` exists, so files left behind by a removed kernel are skipped.
 - limine.conf on the ESP. limen looks for it in `EFI/limine/`, `EFI/BOOT/`, `limine/` and the root of the ESP, in that order, set `limine_conf` to name it.
 - On btrfs, a `rootflags=subvol=` on the kernel command line that names the root subvolume by its own path, not through a symlink. Through a symlink, limen takes every boot for the time between a [rollback](#rolling-back-to-a-snapshot) and its reboot, in which `sync` refuses. limen could only see the symlink by mounting the top level of the file system on every run.
 - Zig 0.17.1 to build.
@@ -39,11 +39,13 @@ Each release on the releases page has an archive, `limen-<version>-x86_64-linux.
 limen finds the kernels Arch's mkinitcpio and dracut put on the ESP, `vmlinuz-<pkgbase>` and `initramfs-<pkgbase>.img` (for example `vmlinuz-linux`). The newest kernel by version becomes the top-level entry and the other kernels go into an "other kernels" directory.
 
 1. Install limen from the release archive as described above.
-2. Copy `dist/arch/hooks/95-limen.hook` to `/etc/pacman.d/hooks/`, for example `sudo install -D -m 644 /usr/local/share/limen/arch/hooks/95-limen.hook /etc/pacman.d/hooks/95-limen.hook`.
-3. Mount the ESP at `/boot`. Limine reads only FAT, so the kernels must be on it.
-4. Run `limen init` and `limen sync`, then follow [Setting up limine.conf](#setting-up-limineconf).
+2. Copy the hook from `/usr/local/share/limen/arch/hooks/95-limen.hook` to `/etc/pacman.d/hooks/`, for example `sudo install -D -m 644 /usr/local/share/limen/arch/hooks/95-limen.hook /etc/pacman.d/hooks/95-limen.hook`.
+3. Mount the ESP at `/boot`. Limine reads only FAT, so the kernels must be on it. A kernel installed before the ESP was at `/boot` needs installing again (`sudo pacman -S linux`), so that its hook writes `vmlinuz-linux` and `initramfs-linux.img` to the ESP.
+4. Follow [Setting up limine.conf](#setting-up-limineconf).
 
 Microcode comes from the initramfs (mkinitcpio's `microcode` hook, dracut's default), so limen adds no microcode lines. `rollback` and `restore-kernels` are not supported on Arch yet.
+
+`limen init` adds the snapshots block when `/.snapshots` exists, as it does with snapper. Snapshot entries add `rd.overlay=1` to the command line, which only the overlay of dracut's `overlayfs` module acts on, and limen sets that module up for dracut only. With mkinitcpio, Arch's default, a snapshot entry boots without the overlay.
 
 limine-entry-tool and limine-snapper-sync are not compatible with limen and must not be used together.
 
@@ -62,7 +64,7 @@ The build does not install anything outside the binary. Deploy these files yours
 
 `dist/void/` holds the kernel hook for Void Linux's xbps. It is a thin shim that runs `limen kernel-hook` from `/usr/local/bin`, or from `/usr/bin` when there is none there, and does nothing while limen is not installed. The `post-remove` entry is a symlink to the `post-install` script, so keep it a symlink when copying. On Void, kernel packages are preserved, so `xbps-remove` leaves a kernel's files in place and limen keeps its entry, without the deleted initramfs, until `vkpurge rm <version>` removes them. `dist/arch/hooks/95-limen.hook` is the pacman hook for Arch. After a kernel is installed, upgraded or removed it runs `limen kernel-hook` the same way, from `/usr/local/bin` or `/usr/bin`, and does nothing while limen is not installed. Its `95-` prefix makes it run after the `90-` hooks of mkinitcpio and dracut that put the kernel and initramfs on the ESP. `dist/snapper/plugins/50-limen` is a snapper plugin, a shim of the same kind that runs `limen snapper-plugin`: it gives a new snapshot its entry and removes the entry of a deleted one. `dist/dracut/limen.conf` adds dracut's `overlayfs` module to the initramfs, which snapshot entries need. Both are only needed for [snapshot entries](#snapshot-entries). `dist/limen.conf` lists every setting, commented out with its default. Limen runs without the file.
 
-On other distributions than Void and Arch, have the package manager run `limen kernel-hook` after a kernel or its initramfs is installed or removed. It does what `sync` does, but exits quietly when there is no ESP or no limine.conf (unless `limine_conf` names one), so a system that boots another way is left alone. It also keeps the kernel entries current, with a warning, when it cannot read the snapshot data.
+On distributions other than Void and Arch, have the package manager run `limen kernel-hook` after a kernel or its initramfs is installed or removed. It does what `sync` does, but exits quietly when there is no ESP or no limine.conf (unless `limine_conf` names one), so a system that boots another way is left alone. It also keeps the kernel entries current, with a warning, when it cannot read the snapshot data.
 
 ## Commands
 

@@ -488,7 +488,7 @@ test "the menu section with expanded directories, empty blocks and hidden entrie
         "menu, default_entry: 3\n" ++
             "  1  Other distros           2 sub-entries\n" ++
             "  4  Linux                   linux           limen kernels\n" ++
-            "  5  Linux (older kernels)   1 sub-entry     limen kernels\n" ++
+            "  5  Linux (other kernels)   1 sub-entry     limen kernels\n" ++
             "                                             limen snapshots   empty\n" ++
             "     Old BIOS                bios                              hidden on UEFI\n" ++
             "  6  Windows                 efi\n",

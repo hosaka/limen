@@ -66,12 +66,12 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 stale
 # END limen snapshots
 --- stdout
-limen: kernel 6.18.67_1 is the default, no older kernels
+limen: kernel 6.18.67_1 is the default, no other kernels
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 --- stderr
 limen: warning: could not read /boot/limen/records/3: malformed record, snapshot entries were left as they are
 --- log
-kernel-hook: default 6.18.67_1, 0 older, 0 EFI updated, limine.conf updated, snapshot entries left as they are (could not read /boot/limen/records/3: malformed record)
+kernel-hook: default 6.18.67_1, 0 other, 0 EFI updated, limine.conf updated, snapshot entries left as they are (could not read /boot/limen/records/3: malformed record)
 --- remaining
 boot/limen/records/3
 boot/limen/records/4

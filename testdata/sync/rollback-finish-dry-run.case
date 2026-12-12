@@ -53,7 +53,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 --- stdout
 limen: would delete /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)
 limen: would delete the old root /@.old
-limen: kernel 6.18.60_1 is the default, no older kernels
+limen: kernel 6.18.60_1 is the default, no other kernels
 limen: /boot/EFI/limine/limine.conf unchanged
 --- stderr
 --- log

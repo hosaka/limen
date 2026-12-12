@@ -68,7 +68,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
     path: boot():/vmlinuz-6.18.67_1
     module_path: boot():/initramfs-6.18.67_1.img
     cmdline: ${CMDLINE}
-/Linux (older kernels)
+/Linux (other kernels)
 //6.18.60_1
     protocol: linux
     path: boot():/vmlinuz-6.18.60_1
@@ -91,12 +91,12 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
     protocol: efi
 --- stdout
 limen: /@ is the root that was /@.old, and /@.old is the root it replaced
-limen: kernel 6.18.67_1 is the default, older: 6.18.60_1
+limen: kernel 6.18.67_1 is the default, other: 6.18.60_1
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 limen: reboot into the Linux entry, then run 'limen rollback --finish' to delete /@.old
 --- stderr
 --- log
-rollback --undo: exchanged /@ and /@.old, default 6.18.67_1, 1 older, 0 EFI updated, limine.conf updated
+rollback --undo: exchanged /@ and /@.old, default 6.18.67_1, 1 other, 0 EFI updated, limine.conf updated
 --- expected top/@/etc/marker
 old root
 --- expected top/@.old/etc/marker

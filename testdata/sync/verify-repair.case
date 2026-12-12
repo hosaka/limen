@@ -91,12 +91,12 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
     protocol: efi
 --- stdout
 limen: restored /boot/limen/store/4d10182beab418f53618d6bd8a179164 from /boot/initramfs-6.12.68_1.img
-limen: kernel 6.18.67_1 is the default, no older kernels
+limen: kernel 6.18.67_1 is the default, no other kernels
 limen: dropped the entry of snapshot 2: store file damaged
 limen: 1 snapshot entry, dropped 1 (store file damaged), removed 2 unreferenced store files (0 MiB)
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 --- log
-verify: restored 4d10182beab418f53618d6bd8a179164 from initramfs-6.12.68_1.img, default 6.18.67_1, 0 older, 0 EFI updated, limine.conf updated, 1 snapshot entry, dropped 2
+verify: restored 4d10182beab418f53618d6bd8a179164 from initramfs-6.12.68_1.img, default 6.18.67_1, 0 other, 0 EFI updated, limine.conf updated, 1 snapshot entry, dropped 2
 --- expected boot/limen/store/4d10182beab418f53618d6bd8a179164
 initramfs 6.12.68_1
 --- remaining

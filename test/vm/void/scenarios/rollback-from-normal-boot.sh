@@ -82,7 +82,7 @@ assert_eq "$before" "$after" "limine.conf, /boot and the subvolumes after limen 
 rolled_back=$(vm_ok "limen rollback --yes $N")
 assert_eq "limen: snapshot $N is the root now, the old root is /@.old
 limen: restored /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N
-limen: kernel $V is the default, no older kernels
+limen: kernel $V is the default, no other kernels
 limen: $conf updated, previous version in limine.conf.old
 limen: reboot into the Void Linux entry now, changes made before the reboot stay in /@.old
 limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back" \

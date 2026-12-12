@@ -79,7 +79,7 @@ lowest=$(lowest_free_space)
 check_reserve "$lowest" "during the first capture"
 has_entry "$N1" || fail "snapshot $N1 has no entry after its capture"
 log=$(void_last_log_line)
-assert_eq "snapper-plugin: captured $N1 (kernel $V, $((vmlinuz_size + initramfs_size)) new bytes), default $V, 0 older, 0 EFI updated, limine.conf updated, 1 snapshot entry" \
+assert_eq "snapper-plugin: captured $N1 (kernel $V, $((vmlinuz_size + initramfs_size)) new bytes), default $V, 0 other, 0 EFI updated, limine.conf updated, 1 snapshot entry" \
   "$log" "the log line of the first capture"
 
 # dracut's output need not change from one build to the next, an extra file in it does.
@@ -105,7 +105,7 @@ expected_files=$(printf '%s\n' "/boot/limen/records/$N2" "/boot/limen/store/${vm
   "/boot/limen/store/${initramfs:0:32}" | LC_ALL=C sort)
 assert_eq "$expected_files" "$files" "the files in /boot/limen after the second capture"
 log=$(void_last_log_line)
-assert_eq "snapper-plugin: captured $N2 (kernel $V, $initramfs_size new bytes), default $V, 0 older, 0 EFI updated, limine.conf updated, 1 snapshot entry, dropped $N1" \
+assert_eq "snapper-plugin: captured $N2 (kernel $V, $initramfs_size new bytes), default $V, 0 other, 0 EFI updated, limine.conf updated, 1 snapshot entry, dropped $N1" \
   "$log" "the log line of the second capture"
 # snapper logs the plugin's output, which says why limen dropped the entry.
 snapper_log=$(vm_ok "cat /var/log/snapper.log")

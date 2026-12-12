@@ -250,7 +250,7 @@ pub const nested_conf =
     \\# BEGIN limen kernels
     \\/Linux
     \\    protocol: linux
-    \\/Linux (older kernels)
+    \\/Linux (other kernels)
     \\//6.18.66_1
     \\    protocol: linux
     \\# END limen kernels
@@ -306,7 +306,7 @@ test "expanded directories, empty blocks and hidden entries" {
     try expectRows(nested_conf, &.{
         .{ .number = 1, .title = "Other distros", .kind = .{ .directory = 2 } },
         .{ .number = 4, .title = "Linux", .kind = .{ .entry = "linux" }, .block = .kernels },
-        .{ .number = 5, .title = "Linux (older kernels)", .kind = .{ .directory = 1 }, .block = .kernels },
+        .{ .number = 5, .title = "Linux (other kernels)", .kind = .{ .directory = 1 }, .block = .kernels },
         .{ .number = null, .title = "", .kind = .empty_block, .block = .snapshots },
         .{ .number = null, .title = "Old BIOS", .kind = .{ .entry = "bios" }, .hidden = true },
         .{ .number = 6, .title = "Windows", .kind = .{ .entry = "efi" } },

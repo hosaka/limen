@@ -2,7 +2,7 @@ const std = @import("std");
 const testing = std.testing;
 const layout = @import("layout.zig");
 
-const entries_directory = "older kernels";
+const entries_directory = "other kernels";
 
 pub fn renderEntries(
     w: *std.Io.Writer,
@@ -52,11 +52,11 @@ test "one kernel" {
     );
 }
 
-test "older kernels go into a directory, no initramfs means no module_path" {
+test "other kernels go into a directory, no initramfs means no module_path" {
     try expectRendered(
         "/Linux\n    comment: kernel 6.18.67_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.67_1\n" ++
             "    module_path: boot():/initramfs-6.18.67_1.img\n    cmdline: ${CMDLINE}\n" ++
-            "/Linux (older kernels)\n//6.18.66_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.66_1\n" ++
+            "/Linux (other kernels)\n//6.18.66_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.66_1\n" ++
             "    cmdline: ${CMDLINE}\n",
         &.{ k("6.18.67_1", true), k("6.18.66_1", false) },
     );

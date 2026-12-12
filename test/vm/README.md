@@ -110,7 +110,7 @@ The scenarios are in `test/vm/void/scenarios/`:
   `init`, `sync`, a second `sync` and a second `init` that change nothing, checking the file and
   `limine.conf.old` byte for byte at each step.
 - `kernel-hook`: reconfiguring the kernel package runs the hook, which fills the block and writes the limen log.
-- `kernel-install-remove`: installing linux6.12 adds an older-kernels entry; xbps-remove keeps the entry
+- `kernel-install-remove`: installing linux6.12 adds an other-kernels entry; xbps-remove keeps the entry
   (without the deleted initramfs) and vkpurge takes it and the files away; the VM reboots into the entry limen wrote
   after the install and after the removal.
 - `esp-permissions`: with a root-only ESP, `limen sync --dry-run` as the unprivileged user fails with a

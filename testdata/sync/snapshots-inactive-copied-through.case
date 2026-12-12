@@ -78,7 +78,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
     cmdline: root=UUID=abc rootflags=subvol=/@snapshots/2/snapshot rw quiet rd.overlay=1
 # END limen snapshots
 --- stdout
-limen: kernel 6.18.67_1 is the default, no older kernels
+limen: kernel 6.18.67_1 is the default, no other kernels
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 --- remaining
 boot/limen/records/2

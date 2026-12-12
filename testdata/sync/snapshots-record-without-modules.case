@@ -81,12 +81,12 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
     cmdline: root=UUID=abc rootflags=subvol=/@snapshots/4/snapshot rw quiet rd.overlay=1
 # END limen snapshots
 --- stdout
-limen: kernel 6.18.67_1 is the default, no older kernels
+limen: kernel 6.18.67_1 is the default, no other kernels
 limen: dropped the entry of snapshot 5: no modules for its kernel
 limen: 1 snapshot entry, dropped 1 (no modules for its kernel), removed 2 unreferenced store files (0 MiB)
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 --- log
-sync: default 6.18.67_1, 0 older, 0 EFI updated, limine.conf updated, 1 snapshot entry, dropped 5
+sync: default 6.18.67_1, 0 other, 0 EFI updated, limine.conf updated, 1 snapshot entry, dropped 5
 --- remaining
 boot/limen/records/4
 boot/limen/store/4dda06d531b134faa5e633931bea5494

@@ -73,7 +73,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 limen: not enough space on /boot for snapshot 5: 2 MiB short of the reserve of 3 MiB, removed the old entry of snapshot 5
 --- stdout
 limen: removed the entry of snapshot 5 (the snapshot itself is kept)
-limen: kernel 6.18.67_1 is the default, no older kernels
+limen: kernel 6.18.67_1 is the default, no other kernels
 limen: removed 2 unreferenced store files (0 MiB)
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 --- log

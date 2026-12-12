@@ -75,12 +75,12 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
     protocol: efi
 --- stdout
 limen: captured snapshot 5 (kernel 6.18.67_1, 38 new bytes)
-limen: kernel 6.18.67_1 is the default, no older kernels
+limen: kernel 6.18.67_1 is the default, no other kernels
 limen: 1 snapshot entry, removed 2 unreferenced store files (0 MiB)
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 --- stderr
 --- log
-snapper-plugin: captured 5 (kernel 6.18.67_1, 38 new bytes), default 6.18.67_1, 0 older, 0 EFI updated, limine.conf updated, 1 snapshot entry
+snapper-plugin: captured 5 (kernel 6.18.67_1, 38 new bytes), default 6.18.67_1, 0 other, 0 EFI updated, limine.conf updated, 1 snapshot entry
 --- expected boot/limen/records/5
 limen 1
 kernel 6.18.67_1

@@ -35,7 +35,7 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
     path: boot():/vmlinuz-6.18.67_1
     module_path: boot():/initramfs-6.18.67_1.img
     cmdline: ${CMDLINE}
-/Linux (older kernels)
+/Linux (other kernels)
 //6.18.60_1
     protocol: linux
     path: boot():/vmlinuz-6.18.60_1

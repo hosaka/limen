@@ -590,7 +590,7 @@ fn logOutcome(arena: Allocator, prefix: []const u8, plan: plan_mod.Plan, conf_st
     var text: Io.Writer.Allocating = .init(arena);
     const w = &text.writer;
     if (prefix.len > 0) w.print("{s}, ", .{prefix}) catch return error.OutOfMemory;
-    w.print("default {s}, {d} older, {d} EFI updated, limine.conf {s}", .{
+    w.print("default {s}, {d} other, {d} EFI updated, limine.conf {s}", .{
         plan.kernels[0].version,
         plan.kernels.len - 1,
         plan.efi_updates.len,
@@ -615,10 +615,10 @@ fn printUpdatedEfi(ctx: *const Context, conf_dir_display: []const u8, binaries: 
 fn printDefaultKernel(ctx: *const Context, plan: plan_mod.Plan) void {
     ctx.out.print("limen: kernel {s} is the default, ", .{plan.kernels[0].version}) catch {};
     if (plan.kernels.len == 1) {
-        ctx.out.writeAll("no older kernels\n") catch {};
+        ctx.out.writeAll("no other kernels\n") catch {};
         return;
     }
-    ctx.out.writeAll("older: ") catch {};
+    ctx.out.writeAll("other: ") catch {};
     for (plan.kernels[1..], 0..) |kernel, i| {
         ctx.out.print("{s}{s}", .{ if (i == 0) "" else ", ", kernel.version }) catch {};
     }

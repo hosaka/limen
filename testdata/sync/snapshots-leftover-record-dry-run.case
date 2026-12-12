@@ -73,7 +73,7 @@ stale
 /Windows
     protocol: efi
 --- stdout
-limen: kernel 6.18.67_1 is the default, no older kernels
+limen: kernel 6.18.67_1 is the default, no other kernels
 limen: would remove the leftover record of snapshot 2: snapshot deleted
 limen: would delete /boot/limen/records/2
 limen: would delete /boot/limen/store/0edea3c8b80ade4dada3ad532720736f

@@ -495,7 +495,7 @@ test "dry-run changes nothing and prints the new limine.conf" {
     const result = try runSync(arena, tmp.dir, .interactive, true, .fromSeconds(1), null);
     try testing.expectEqual(Exit.ok, result.exit);
     try testing.expectEqualStrings(
-        "limen: kernel 6.18.67_1 is the default, no older kernels\nlimen: /boot/EFI/limine/limine.conf would change to:\n" ++ test_support.synced_conf,
+        "limen: kernel 6.18.67_1 is the default, no other kernels\nlimen: /boot/EFI/limine/limine.conf would change to:\n" ++ test_support.synced_conf,
         result.out,
     );
     try testing.expectEqualStrings("", result.err);

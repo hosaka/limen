@@ -76,7 +76,7 @@ kernel $V
 vmlinuz $vmlinuz
 initramfs $initramfs" "$record" "records/$N1"
 log=$(void_last_log_line)
-assert_eq "snapper-plugin: captured $N1 (kernel $V, $pair_bytes new bytes), default $V, 0 older, 0 EFI updated, limine.conf updated, 1 snapshot entry" \
+assert_eq "snapper-plugin: captured $N1 (kernel $V, $pair_bytes new bytes), default $V, 0 other, 0 EFI updated, limine.conf updated, 1 snapshot entry" \
   "$log" "the log line of the first capture"
 
 # Without read access to the snapshot data, list says so and still shows the kernels.
@@ -94,19 +94,19 @@ N2=$(vm_ok --as tester "snapper -c root create -p -d second")
 check_conf "after the second snapshot" "$N2" second "$N1" test
 check_files "after the second snapshot" "$N1" "$N2"
 log=$(void_last_log_line)
-assert_eq "snapper-plugin: captured $N2 (kernel $V, 0 new bytes), default $V, 0 older, 0 EFI updated, limine.conf updated, 2 snapshot entries" \
+assert_eq "snapper-plugin: captured $N2 (kernel $V, 0 new bytes), default $V, 0 other, 0 EFI updated, limine.conf updated, 2 snapshot entries" \
   "$log" "the log line of the second capture"
 
 vm_ok "snapper -c root delete $N1"
 check_conf "after deleting the first snapshot" "$N2" second
 check_files "after deleting the first snapshot" "$N2"
 log=$(void_last_log_line)
-assert_eq "snapper-plugin: default $V, 0 older, 0 EFI updated, limine.conf updated, 1 snapshot entry, dropped $N1" \
+assert_eq "snapper-plugin: default $V, 0 other, 0 EFI updated, limine.conf updated, 1 snapshot entry, dropped $N1" \
   "$log" "the log line of the first deletion"
 
 vm_ok --as tester "snapper -c root delete $N2"
 check_conf "after deleting both snapshots"
 check_files "after deleting both snapshots"
 log=$(void_last_log_line)
-assert_eq "snapper-plugin: default $V, 0 older, 0 EFI updated, limine.conf updated, 0 snapshot entries, dropped $N2" \
+assert_eq "snapper-plugin: default $V, 0 other, 0 EFI updated, limine.conf updated, 0 snapshot entries, dropped $N2" \
   "$log" "the log line of the second deletion"

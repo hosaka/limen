@@ -46,7 +46,7 @@ void_expected_block() {
   void_kernel_entry_body "$1"
   shift
   if [ $# -gt 0 ]; then
-    echo "/Void Linux (older kernels)"
+    echo "/Void Linux (other kernels)"
     for version in "$@"; do
       echo "//$version"
       void_kernel_entry_body "$version"
@@ -182,10 +182,10 @@ void_clear_default_entry() {
 void_replace_kernel() {
   local path
   void_install_local linux6.12 || return
-  void_set_default_path "Void Linux (older kernels)/$2" || return
+  void_set_default_path "Void Linux (other kernels)/$2" || return
   vm_reboot || fail "the entry of kernel $2 did not boot, the console ends with:"$'\n'"$(console_tail)" || return
   vm_ok "uname -r" || return
-  assert_eq "$2" "$VM_STDOUT" "the kernel booted from the older kernels entry" || return
+  assert_eq "$2" "$VM_STDOUT" "the kernel booted from the other kernels entry" || return
   void_clear_default_entry || return
   void_remove linux6.18 || return
   vm_ok "vkpurge rm $1" || return

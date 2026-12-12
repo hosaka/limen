@@ -89,11 +89,11 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- stdout
-limen: kernel 6.18.67_1 is the default, no older kernels
+limen: kernel 6.18.67_1 is the default, no other kernels
 limen: 3 snapshot entries
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 --- log
-sync: default 6.18.67_1, 0 older, 0 EFI updated, limine.conf updated, 3 snapshot entries
+sync: default 6.18.67_1, 0 other, 0 EFI updated, limine.conf updated, 3 snapshot entries
 --- remaining
 boot/limen/records/3
 boot/limen/records/5

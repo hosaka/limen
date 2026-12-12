@@ -16,7 +16,7 @@ t_eq "$(
     path: boot():/vmlinuz-6.18.67_1
     module_path: boot():/initramfs-6.18.67_1.img
     cmdline: ${CMDLINE}
-/Void Linux (older kernels)
+/Void Linux (other kernels)
 //6.12.121_1
     protocol: linux
     path: boot():/vmlinuz-6.12.121_1
@@ -24,7 +24,7 @@ t_eq "$(
     cmdline: ${CMDLINE}
 # END limen kernels
 EOF
-)" "$(void_expected_block 6.18.67_1 6.12.121_1)" "expected block with an older kernel"
+)" "$(void_expected_block 6.18.67_1 6.12.121_1)" "expected block with another kernel"
 conf=$'timeout: 3\n\n# BEGIN limen kernels\n/X\n# END limen kernels\n\n/Void Linux (hand-written)\n    protocol: linux'
 t_eq $'timeout: 3\n\n\n/Void Linux (hand-written)\n    protocol: linux' "$(void_strip_block <<<"$conf")" "strip_block keeps everything outside the block"
 plain=$'timeout: 3\n\n/Void Linux (hand-written)\n    protocol: linux'

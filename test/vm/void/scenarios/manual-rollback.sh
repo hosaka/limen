@@ -36,7 +36,7 @@ restored=$(vm_ok "limen restore-kernels $N")
 assert_contains $'\n'"$restored"$'\n' \
   $'\n'"limen: restored /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N"$'\n' \
   "the output of limen restore-kernels $N"
-assert_contains $'\n'"$restored"$'\n' $'\n'"limen: kernel $V is the default, no older kernels"$'\n' \
+assert_contains $'\n'"$restored"$'\n' $'\n'"limen: kernel $V is the default, no other kernels"$'\n' \
   "the output of limen restore-kernels $N"
 vm_ok "umount /mnt"
 

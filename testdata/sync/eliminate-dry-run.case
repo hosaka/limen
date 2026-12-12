@@ -103,7 +103,7 @@ limen: using /boot/EFI/limine/limine.conf
 limen: kernel 6.18.67_1: vmlinuz-6.18.67_1, initramfs-6.18.67_1.img
 limen: reserve 1 MiB (configured), 1.00 GiB free on /boot
 limen: would remove the entry of snapshot 2
-limen: kernel 6.18.67_1 is the default, no older kernels
+limen: kernel 6.18.67_1 is the default, no other kernels
 limen: would delete /boot/limen/records/2
 limen: would delete /boot/limen/store/7b240eedc600957ebeb0e2b9b1c8b57a
 limen: would delete /boot/limen/store/f69997d628e7fd613d62a7a2f9503c8a

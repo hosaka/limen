@@ -1190,7 +1190,7 @@ test "a rollback syncs once more after a failed sync of the exchange" {
     try testing.expectEqualStrings("", run.err);
     try testing.expectEqualStrings(
         "limen: snapshot 4 is the root now, the old root is /@.old\n" ++
-            "limen: kernel 6.18.60_1 is the default, no older kernels\n" ++
+            "limen: kernel 6.18.60_1 is the default, no other kernels\n" ++
             "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n" ++
             "limen: reboot into the Linux entry now, changes made before the reboot stay in /@.old\n" ++
             "limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back\n",
@@ -1258,7 +1258,7 @@ test "a rollback that fails after limine.conf is in place reports the swap and t
     try testing.expectEqual(Exit.failure, run.exit);
     try testing.expectEqualStrings(
         "limen: snapshot 4 is the root now, the old root is /@.old\n" ++
-            "limen: kernel 6.18.60_1 is the default, no older kernels\n" ++
+            "limen: kernel 6.18.60_1 is the default, no other kernels\n" ++
             "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n" ++
             "limen: reboot into the Linux entry now, changes made before the reboot stay in /@.old\n" ++
             "limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back\n",
@@ -1270,7 +1270,7 @@ test "a rollback that fails after limine.conf is in place reports the swap and t
     );
     try testing.expectEqualStrings(
         "error: snapshot 4 is the root now, but could not sync /boot/EFI/limine/limine.conf after replacing it: is a directory " ++
-            "(rolled back to 4, the old root is /@.old, default 6.18.60_1, 0 older, 0 EFI updated, limine.conf updated)",
+            "(rolled back to 4, the old root is /@.old, default 6.18.60_1, 0 other, 0 EFI updated, limine.conf updated)",
         run.log,
     );
     try testing.expectEqual(1, top_level.exchanges);
@@ -1332,7 +1332,7 @@ test "an undo that fails after limine.conf is in place reports the exchange and 
     try testing.expectEqual(Exit.failure, carryOutUndo(&ctx, target, conf, &top_level, checked, &outcome));
     try testing.expectEqualStrings(
         "limen: /@ is the root that was /@.old, and /@.old is the root it replaced\n" ++
-            "limen: kernel 6.18.67_1 is the default, no older kernels\n" ++
+            "limen: kernel 6.18.67_1 is the default, no other kernels\n" ++
             "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n" ++
             "limen: reboot into the Linux entry, then run 'limen rollback --finish' " ++
             "to delete /@.old\n",
@@ -1344,7 +1344,7 @@ test "an undo that fails after limine.conf is in place reports the exchange and 
     );
     try testing.expectEqualStrings(
         "error: /@ and /@.old are exchanged, but could not sync /boot/EFI/limine/limine.conf after replacing it: is a directory " ++
-            "(exchanged /@ and /@.old, default 6.18.67_1, 0 older, 0 EFI updated, limine.conf updated)",
+            "(exchanged /@ and /@.old, default 6.18.67_1, 0 other, 0 EFI updated, limine.conf updated)",
         outcome.text,
     );
     try testing.expectEqual(1, top_level.exchanges);
@@ -1533,7 +1533,7 @@ test "an old root that cannot be deleted leaves the changes on the ESP reported"
     try testing.expectEqual(Exit.failure, carryOutFinish(&ctx, target, conf, &top_level, checked, &outcome));
     try testing.expectEqualStrings(
         "limen: deleted /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)\n" ++
-            "limen: kernel 6.18.60_1 is the default, no older kernels\n" ++
+            "limen: kernel 6.18.60_1 is the default, no other kernels\n" ++
             "limen: dropped the entry of snapshot 3: below the space reserve\n" ++
             "limen: dropped 1 (below the space reserve)\n" ++
             "limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old\n",
@@ -1545,7 +1545,7 @@ test "an old root that cannot be deleted leaves the changes on the ESP reported"
     );
     try testing.expectEqualStrings(
         "error: could not delete the old root /@.old: in use, run 'limen rollback --finish' again to delete it " ++
-            "(deleted vmlinuz-6.18.67_1 and initramfs-6.18.67_1.img, default 6.18.60_1, 0 older, 0 EFI updated, " ++
+            "(deleted vmlinuz-6.18.67_1 and initramfs-6.18.67_1.img, default 6.18.60_1, 0 other, 0 EFI updated, " ++
             "limine.conf updated, 0 snapshot entries, dropped 3)",
         outcome.text,
     );

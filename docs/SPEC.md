@@ -636,7 +636,7 @@ This is the behavior of today's `60-limine` hook, which the kernels block must r
   `6.18.67_1 < 6.18.67_2`, `6.12.60_1 < 6.18.1_1`.
 - **No kernels:** error, leave limine.conf unchanged (an empty block would leave nothing to boot).
 - **Rendering:** the newest kernel is a top-level entry titled with `title` (default: `PRETTY_NAME` from
-  `/etc/os-release`, "Void Linux"). Older kernels go into a directory `<title> (older kernels)`, one
+  `/etc/os-release`, "Void Linux"). The other kernels go into a directory `<title> (other kernels)`, one
   sub-entry per version. Live kernel paths never get a `#hash` suffix: `dracut -f` or
   `xbps-reconfigure -f` regenerates the initramfs in place, and a stale hash would make limine refuse to boot
   it (`hash_mismatch_panic` defaults to yes).
@@ -649,7 +649,7 @@ This is the behavior of today's `60-limine` hook, which the kernels block must r
     path: boot():/vmlinuz-6.18.67_1
     module_path: boot():/initramfs-6.18.67_1.img
     cmdline: ${CMDLINE}
-/Void Linux (older kernels)
+/Void Linux (other kernels)
 //6.18.66_1
     protocol: linux
     path: boot():/vmlinuz-6.18.66_1
@@ -973,7 +973,7 @@ Then it checks, in this order, and the first check that fails ends the run with 
 
 The kernels block is rendered from the ESP root as it will be after the copies and from N's versions instead of
 the live root's, so the default entry boots a kernel that the rolled-back root has modules for: the newest kernel
-on the ESP that N has modules for, normally N's own. The others that N has modules for stay as older entries, the
+on the ESP that N has modules for, normally N's own. The others that N has modules for stay as other entries, the
 rest are skipped with a warning. The snapshots block, everything outside the blocks, the EFI binary, the records
 and the store stay as they are, and nothing is deleted.
 
@@ -1215,7 +1215,7 @@ rollback done by hand from a normal boot.
 $ doas limen rollback 4
 limen: would replace /@ with a writable copy of /@snapshots/4/snapshot and keep the old root as /@.old
 limen: would restore /boot/vmlinuz-6.18.60_1 and /boot/initramfs-6.18.60_1.img from snapshot 4
-limen: kernel 6.18.60_1 is the default, no older kernels
+limen: kernel 6.18.60_1 is the default, no other kernels
 limen: warning: skipped /boot/vmlinuz-6.18.67_1: no modules for 6.18.67_1
 limen: roll back to snapshot 4? [y/N] y
 limen: snapshot 4 is the root now, the old root is /@.old
@@ -1289,7 +1289,7 @@ that both roots have modules for. That file stays snapshot N's copy, which boots
 ```
 $ doas limen rollback --undo
 limen: /@ is the root that was /@.old, and /@.old is the root it replaced
-limen: kernel 6.18.67_1 is the default, older: 6.18.60_1
+limen: kernel 6.18.67_1 is the default, other: 6.18.60_1
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 limen: reboot into the Linux entry, then run 'limen rollback --finish' to delete /@.old
 ```
@@ -1603,7 +1603,7 @@ Example `sync` output:
 
 ```
 $ doas limen sync
-limen: kernel 6.18.67_1 is the default, no older kernels
+limen: kernel 6.18.67_1 is the default, no other kernels
 limen: dropped the entry of snapshot 3: snapshot deleted
 limen: 1 snapshot entry, dropped 1 (snapshot deleted), removed 2 unreferenced store files (131 MiB)
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
@@ -1614,12 +1614,12 @@ Example `capture` and `eliminate` output:
 ```
 $ doas limen capture 5
 limen: captured snapshot 5 (kernel 6.18.67_1, 0 new bytes)
-limen: kernel 6.18.67_1 is the default, no older kernels
+limen: kernel 6.18.67_1 is the default, no other kernels
 limen: 2 snapshot entries
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 $ doas limen eliminate 2
 limen: removed the entry of snapshot 2 (the snapshot itself is kept)
-limen: kernel 6.18.67_1 is the default, no older kernels
+limen: kernel 6.18.67_1 is the default, no other kernels
 limen: 1 snapshot entry, removed 2 unreferenced store files (131 MiB)
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 ```
@@ -1775,7 +1775,7 @@ variant, `dist/void/kernel.d/`. Acceptance, in the Void test VM (section 13):
   everything outside the block byte for byte;
 - with `60-limen` installed, `xbps-reconfigure -f` of the kernel package leaves a correct limine.conf; a second
   `limen sync` reports no change;
-- installing the second kernel package adds the older kernels directory, `xbps-remove` keeps its entry without the initramfs and `vkpurge rm` takes it away;
+- installing the second kernel package adds the other kernels directory, `xbps-remove` keeps its entry without the initramfs and `vkpurge rm` takes it away;
 - the VM reboots into the default entry.
 
 Then the target machine switches to limen.

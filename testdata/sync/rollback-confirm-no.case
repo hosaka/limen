@@ -49,6 +49,6 @@ limen: roll back to snapshot 12? [y/N] limen: not confirmed, nothing was changed
 --- stdout
 limen: would replace /@ with a writable copy of /@snapshots/12/snapshot and keep the old root as /@.old
 limen: would restore /boot/vmlinuz-6.18.60_1 and /boot/initramfs-6.18.60_1.img from snapshot 12
-limen: kernel 6.18.60_1 is the default, no older kernels
+limen: kernel 6.18.60_1 is the default, no other kernels
 --- log
 rollback: error: not confirmed, nothing was changed

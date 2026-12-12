@@ -50,7 +50,7 @@ void_replace_kernel "$V" "$O"
 vm_ok "limen rollback --yes $N"
 undone=$(vm_ok "limen rollback --undo")
 assert_eq "limen: /@ is the root that was /@.old, and /@.old is the root it replaced
-limen: kernel $O is the default, no older kernels
+limen: kernel $O is the default, no other kernels
 limen: $conf updated, previous version in limine.conf.old
 limen: run 'limen rollback --finish' to delete /@.old" \
   "$undone" "the output of limen rollback --undo before the reboot"
@@ -63,7 +63,7 @@ boot_snapshot_entry
 rolled_back=$(vm_ok "limen rollback --yes")
 assert_eq "limen: snapshot $N is the root now, the old root is /@.old
 limen: restored /boot/vmlinuz-$V and /boot/initramfs-$V.img from snapshot $N
-limen: kernel $V is the default, no older kernels
+limen: kernel $V is the default, no other kernels
 limen: $conf updated, previous version in limine.conf.old
 limen: reboot into the Void Linux entry now
 limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back" \
@@ -83,7 +83,7 @@ assert_sync_unchanged "after the rollback"
 boot_snapshot_entry
 undone=$(vm_ok "limen rollback --undo")
 assert_eq "limen: /@ is the root that was /@.old, and /@.old is the root it replaced
-limen: kernel $O is the default, no older kernels
+limen: kernel $O is the default, no other kernels
 limen: $conf updated, previous version in limine.conf.old
 limen: reboot into the Void Linux entry, then run 'limen rollback --finish' to delete /@.old" \
   "$undone" "the output of limen rollback --undo in a boot of snapshot $N"

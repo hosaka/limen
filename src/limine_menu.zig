@@ -219,7 +219,7 @@ pub fn setsRememberLastEntry(text: []const u8) bool {
     return std.ascii.eqlIgnoreCase(value, "yes");
 }
 
-pub const design_first_example =
+pub const dual_boot_conf =
     \\timeout: 3
     \\${CMDLINE}=root=UUID=x rw
     \\# BEGIN limen kernels
@@ -240,7 +240,7 @@ pub const design_first_example =
     \\
 ;
 
-pub const design_edge_cases =
+pub const nested_conf =
     \\default_entry: 3
     \\/+Other distros
     \\//Arch
@@ -288,8 +288,8 @@ fn expectRows(text: []const u8, want: []const Want) !void {
     }
 }
 
-test "the menu of the design's first example" {
-    try expectRows(design_first_example, &.{
+test "the menu of a dual-boot limine.conf" {
+    try expectRows(dual_boot_conf, &.{
         .{ .number = 1, .title = "Linux", .kind = .{ .entry = "linux" }, .block = .kernels, .default = true },
         .{ .number = 2, .title = "Linux snapshots", .kind = .{ .directory = 2 }, .block = .snapshots },
         .{ .number = 3, .title = "Windows", .kind = .{ .entry = "efi" } },
@@ -297,13 +297,13 @@ test "the menu of the design's first example" {
     });
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    const menu = try read(arena_state.allocator(), design_first_example);
+    const menu = try read(arena_state.allocator(), dual_boot_conf);
     try testing.expect(menu.default_entry == null);
     try testing.expect(!menu.remember_last_entry);
 }
 
-test "the design's edge cases" {
-    try expectRows(design_edge_cases, &.{
+test "expanded directories, empty blocks and hidden entries" {
+    try expectRows(nested_conf, &.{
         .{ .number = 1, .title = "Other distros", .kind = .{ .directory = 2 } },
         .{ .number = 4, .title = "Linux", .kind = .{ .entry = "linux" }, .block = .kernels },
         .{ .number = 5, .title = "Linux (older kernels)", .kind = .{ .directory = 1 }, .block = .kernels },
@@ -313,7 +313,7 @@ test "the design's edge cases" {
     });
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    const menu = try read(arena_state.allocator(), design_edge_cases);
+    const menu = try read(arena_state.allocator(), nested_conf);
     try testing.expectEqualStrings("3", menu.default_entry.?);
 }
 
@@ -430,6 +430,49 @@ fn countEntryLines(text: []const u8) usize {
     return count;
 }
 
+fn isExpandedLineAt(text: []const u8, start: usize) bool {
+    const end = std.mem.indexOfScalarPos(u8, text, start, '\n') orelse text.len;
+    const trimmed = std.mem.trim(u8, text[start..end], blanks);
+    const rest = std.mem.trimStart(u8, trimmed, "/");
+    return rest.len != 0 and rest[0] == '+';
+}
+
+/// The numbers a top-level entry's visible sub-entries take, counted on the text of its lines alone. Valid only when
+/// no entry is hidden.
+fn visibleSubEntries(arena: Allocator, lines_text: []const u8) Allocator.Error!usize {
+    var expanded_path: std.ArrayList(bool) = .empty;
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, lines_text, '\n');
+    while (it.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, blanks);
+        if (trimmed.len == 0 or trimmed[0] != '/') continue;
+        const rest = std.mem.trimStart(u8, trimmed, "/");
+        const depth = trimmed.len - rest.len;
+        if (depth > expanded_path.items.len + 1) continue;
+        expanded_path.shrinkRetainingCapacity(depth - 1);
+        const is_top_level = depth == 1;
+        if (!is_top_level and std.mem.indexOfScalar(bool, expanded_path.items, false) == null) count += 1;
+        try expanded_path.append(arena, rest.len != 0 and rest[0] == '+');
+    }
+    return count;
+}
+
+fn startsTopLevelEntryIn(text: []const u8, span: limine_conf.Span) bool {
+    var it = std.mem.splitScalar(u8, text[span.start..span.end], '\n');
+    while (it.next()) |line| {
+        const trimmed = std.mem.trimStart(u8, line, blanks);
+        if (trimmed.len != 0 and trimmed[0] == '/' and (trimmed.len == 1 or trimmed[1] != '/')) return true;
+    }
+    return false;
+}
+
+fn hasEmptyBlockRow(menu: Menu, block: Block) bool {
+    for (menu.rows) |row| {
+        if (row.kind == .empty_block and row.block == block) return true;
+    }
+    return false;
+}
+
 fn hasExpandedEntryLine(text: []const u8) bool {
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |line| {
@@ -492,6 +535,9 @@ fn fuzzRead(_: void, smith: *testing.Smith) anyerror!void {
     var previous_start: ?usize = null;
     var previous_number: usize = 0;
     var first_numbered = false;
+    var previous_numbered_start: ?usize = null;
+    const no_hidden_possible = std.ascii.findIgnoreCase(text, "bios") == null and
+        std.ascii.findIgnoreCase(text, "if_fw_type") == null;
     var defaults: usize = 0;
     const neither_set = menu.default_entry == null and !menu.remember_last_entry;
     const blocks = limine_conf.findBlocks(text);
@@ -516,6 +562,14 @@ fn fuzzRead(_: void, smith: *testing.Smith) anyerror!void {
             first_numbered = true;
             try testing.expect(number > previous_number);
             if (!hasExpandedEntryLine(text)) try testing.expectEqual(previous_number + 1, number);
+            if (previous_numbered_start) |start| {
+                if (!isExpandedLineAt(text, start)) try testing.expectEqual(previous_number + 1, number);
+                if (no_hidden_possible) {
+                    const taken = try visibleSubEntries(arena, text[start..row.start]);
+                    try testing.expectEqual(previous_number + 1 + taken, number);
+                }
+            }
+            previous_numbered_start = row.start;
             previous_number = number;
         }
         if (row.default) {
@@ -541,6 +595,15 @@ fn fuzzRead(_: void, smith: *testing.Smith) anyerror!void {
                 }
             },
         }
+    }
+    switch (blocks) {
+        .problem => try testing.expect(!hasEmptyBlockRow(menu, .kernels) and !hasEmptyBlockRow(menu, .snapshots)),
+        .ok => |ok| {
+            if (ok.kernels) |span| try testing.expectEqual(!startsTopLevelEntryIn(text, span), hasEmptyBlockRow(menu, .kernels));
+            if (ok.snapshots) |span| try testing.expectEqual(!startsTopLevelEntryIn(text, span), hasEmptyBlockRow(menu, .snapshots));
+            if (ok.kernels == null) try testing.expect(!hasEmptyBlockRow(menu, .kernels));
+            if (ok.snapshots == null) try testing.expect(!hasEmptyBlockRow(menu, .snapshots));
+        },
     }
     try testing.expectEqual(countEntryLines(text), entry_rows);
     try testing.expect(defaults <= 1);

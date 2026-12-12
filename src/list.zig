@@ -472,18 +472,18 @@ fn expectMenu(expected: []const u8, text: []const u8) !void {
     try testing.expectEqualStrings(expected, w.buffered());
 }
 
-test "the menu section of the design's first example" {
+test "the menu section of a dual-boot limine.conf" {
     try expectMenu(
         "menu\n" ++
             "  1  Linux                  linux            limen kernels     default\n" ++
             "  2  Linux snapshots        2 sub-entries    limen snapshots\n" ++
             "  3  Windows                efi\n" ++
             "  4  Windows Boot Manager   efi_boot_entry\n",
-        limine_menu.design_first_example,
+        limine_menu.dual_boot_conf,
     );
 }
 
-test "the menu section of the design's edge cases" {
+test "the menu section with expanded directories, empty blocks and hidden entries" {
     try expectMenu(
         "menu, default_entry: 3\n" ++
             "  1  Other distros           2 sub-entries\n" ++
@@ -492,7 +492,7 @@ test "the menu section of the design's edge cases" {
             "                                             limen snapshots   empty\n" ++
             "     Old BIOS                bios                              hidden on UEFI\n" ++
             "  6  Windows                 efi\n",
-        limine_menu.design_edge_cases,
+        limine_menu.nested_conf,
     );
 }
 
@@ -528,7 +528,7 @@ test "render puts the menu after the snapshots" {
     input.snapshots = &.{
         .{ .num = 4, .info = testInfo(4, .single, "2026-12-08 02:37:00", "before nvidia update"), .entry_kernel = "6.18.67_1", .no_entry_reason = null },
     };
-    input.menu = .{ .menu = try limine_menu.read(arena_state.allocator(), limine_menu.design_first_example) };
+    input.menu = .{ .menu = try limine_menu.read(arena_state.allocator(), limine_menu.dual_boot_conf) };
     try expectList(
         "booted   normal (kernel 6.18.67_1)\n" ++
             "esp      /boot: 3.62 GiB free of 4.00 GiB, reserve 262 MiB\n" ++

@@ -474,6 +474,10 @@ see the [limen init design](superpowers/specs/2026-12-08-limen-init-design.md).
 The blocks hold only entries, with no header comment: the marker lines already say who owns them.
 Indentation inside entries is 4 spaces. Line endings are LF.
 
+`list --all` is the one reader beyond the markers and the macro. It reads the entry lines, their `protocol` and
+`if_fw_type` options and the global `default_entry` and `remember_last_entry` the way Limine does, and writes nothing
+from them. It is described in [section 10](#10-command-line-interface).
+
 ### 6.3 Writing
 
 1. Build the complete new text. If it equals the current text byte for byte, write nothing. This matters for
@@ -1459,7 +1463,8 @@ Commands:
                        kernels and snapshots blocks, drop records of deleted snapshots, prune to
                        max_entries and the space reserve, delete unreferenced store files.
   list                 Show kernels, snapshots with and without entries, store size, ESP free space
-                       and reserve, and whether a snapshot is booted.
+                       and reserve, and whether a snapshot is booted. --all also shows every entry
+                       of limine.conf in Limine's menu order.
   init                 Add the kernels block and the command line macro to limine.conf, and the
                        snapshots block when snapshot support is active.
                        --cmdline <value> sets the macro's value (default: the running kernel's
@@ -1553,6 +1558,42 @@ it could not read. It then prints the rest, and the snapshots section is one lin
 re-run as root to see the snapshot entries`, with the esp line's store size left out when the store cannot
 be listed either. Only a permission error without root is handled this way: as root, or for any other read
 failure, `list` fails naming the file as before.
+
+`list --all` adds a `menu` section after the snapshots section, with every entry of limine.conf in Limine's menu
+order:
+
+```
+menu
+  1  Void Linux             linux            limen kernels     default
+  2  Void Linux snapshots   2 sub-entries    limen snapshots
+  3  Windows                efi
+  4  Windows Boot Manager   efi_boot_entry
+```
+
+- The rows are in file order and only the top level is listed. A directory shows its number of sub-entries where the
+  protocol would be, counting only those Limine shows, so it matches the jump in the numbers after an expanded
+  directory. An entry without a protocol shows `no protocol`.
+- The numbers are the ones Limine counts, so a `+` directory (expanded at startup) takes its visible sub-entries into
+  the count and the next row jumps by that many. A numeric `default_entry` counts the same way.
+- On UEFI, Limine hides an entry whose `protocol` is `bios` or `bios_chainload`, or whose `if_fw_type` is not `UEFI`.
+  Such a row has no number and the note `hidden on UEFI`. A directory is never hidden.
+- A row whose entry line lies between the markers of limen's kernels or snapshots block carries the tag `limen
+  kernels` or `limen snapshots`. A block with no entry in it gets a row of its own at its place, with no number and the
+  note `empty`. When the markers break the rules of [section 6.2](#62-what-limen-reads-and-writes), no row is tagged
+  and no block row is shown, since `sync` reports the problem.
+- When neither `default_entry` nor `remember_last_entry` is set, row 1 gets the note `default`, or `default,
+  directory` when it is a directory, since Limine selects a directory at startup but never boots it on its own. The
+  header is `menu` plus the options that are set, for example `menu, remember_last_entry: yes, default_entry: 3`.
+- A limine.conf that cannot be read without root makes the section one line, `  could not read <path>: <reason>,
+  re-run as root to see the menu`, and the rest prints. As root, or for any other read failure, `list` fails naming
+  the file. With no limine.conf, the config line says so and there is no menu section. A limine.conf with no entry
+  lines gives the line `  no entries`.
+
+The menu shows the file as it is, while the kernels and snapshots sections show what `sync` would write, so the two
+differ until the next `sync`. Not resolved: the values of `default_entry` beyond a number, `LimineLastBootedEntry`,
+`LoaderEntryDefault`, `LoaderEntryOneShot`, `if_arch` and `if_loader_arch`. With `remember_last_entry`, Limine expands
+the directories on the path to the remembered entry, so on that boot its numbers can differ from those `list --all`
+shows.
 
 Example `sync` output:
 

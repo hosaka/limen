@@ -126,7 +126,7 @@ pub fn main(init: std.process.Init) !void {
                 .confirm = confirm,
             };
             break :blk @backingInt(switch (command) {
-                .list => list_command.list(&ctx),
+                .list => list_command.list(&ctx, options.all),
                 .init => init_command.init(&ctx, options.cmdline),
                 .sync => commands.sync(&ctx, .interactive),
                 .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),

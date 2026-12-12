@@ -12,6 +12,7 @@ pub const Options = struct {
     root: []const u8 = "/",
     cmdline: ?[]const u8 = null,
     force: bool = false,
+    all: bool = false,
     repair: bool = false,
     finish: bool = false,
     undo: bool = false,
@@ -40,6 +41,8 @@ pub const help_text =
     \\                       binary and render the kernels and snapshots blocks.
     \\  list                 Show the ESP, limine.conf, the installed kernels, the
     \\                       snapshots with and without entries and the store's size.
+    \\                       --all also shows every entry of limine.conf in
+    \\                       Limine's menu order.
     \\  init                 Add the kernels block and the command line macro to
     \\                       limine.conf. --cmdline <value> sets the macro's value
     \\                       (default: the running kernel's command line).
@@ -126,6 +129,11 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
         }
         if (std.mem.eql(u8, arg, "--force")) {
             options.force = true;
+            continue;
+        }
+
+        if (std.mem.eql(u8, arg, "--all")) {
+            options.all = true;
             continue;
         }
 
@@ -216,6 +224,7 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
     if (options.force and chosen != .capture and chosen != .restore_kernels) {
         return .{ .usage_error = "'--force' only applies to capture and restore-kernels" };
     }
+    if (options.all and chosen != .list) return .{ .usage_error = "'--all' only applies to list" };
     if (options.protocol != null and chosen != .scan) return .{ .usage_error = "'--protocol' only applies to scan" };
     if (root_given and chosen == .scan) return .{ .usage_error = "'--root' does not apply to scan" };
     if (options.repair and chosen != .verify) return .{ .usage_error = "'--repair' only applies to verify" };
@@ -308,6 +317,7 @@ test "usage errors" {
         .{ .args = &.{"restore-kernels"}, .message = "'restore-kernels' needs a snapshot number" },
         .{ .args = &.{ "restore-kernels", "1", "2" }, .message = "'restore-kernels' takes one snapshot number" },
         .{ .args = &.{ "sync", "--force" }, .message = "'--force' only applies to capture and restore-kernels" },
+        .{ .args = &.{ "sync", "--all" }, .message = "'--all' only applies to list" },
         .{ .args = &.{ "sync", "--repair" }, .message = "'--repair' only applies to verify" },
         .{ .args = &.{ "eliminate", "4", "--force" }, .message = "'--force' only applies to capture and restore-kernels" },
         .{ .args = &.{ "sync", "--protocol", "efi" }, .message = "'--protocol' only applies to scan" },
@@ -368,6 +378,15 @@ test "scan takes --protocol" {
     const entry = try parse(arena, &.{ "scan", "--protocol=efi_boot_entry", "-n", "-v" });
     try testing.expectEqual(@as(?scan.Protocol, .efi_boot_entry), entry.run.options.protocol);
     try testing.expect(entry.run.options.dry_run and entry.run.options.verbose);
+}
+
+test "list takes --all before or after the command" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expect(!(try parse(arena, &.{"list"})).run.options.all);
+    try testing.expect((try parse(arena, &.{ "list", "--all" })).run.options.all);
+    try testing.expect((try parse(arena, &.{ "--all", "list" })).run.options.all);
 }
 
 test "restore-kernels takes one snapshot number and --force" {
@@ -457,6 +476,7 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
         "4",              "007",             "4294967296",   "-x",               "",
         "--repair",       "rollback",        "--finish",     "--undo",           "scan",
         "--protocol",     "--protocol=efi",  "--protocol=x", "-y",               "--yes",
+        "--all",
     };
     var random_bufs: [8][32]u8 = undefined;
     var args: [8][]const u8 = undefined;
@@ -490,6 +510,7 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
                 try testing.expect(std.mem.trim(u8, value, " \t").len > 0);
             }
             if (options.force) try testing.expect(command == .capture or command == .restore_kernels);
+            if (options.all) try testing.expectEqual(Command.list, command);
             if (options.repair) try testing.expectEqual(Command.verify, command);
             if (options.protocol != null) try testing.expectEqual(Command.scan, command);
             if (command == .scan) try testing.expectEqualStrings("/", options.root);

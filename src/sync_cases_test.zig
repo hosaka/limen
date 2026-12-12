@@ -317,7 +317,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
     const options = setup.invocation.options;
     const exit = switch (setup.invocation.command) {
         .sync => commands.sync(&ctx, .interactive),
-        .list => list_command.list(&ctx),
+        .list => list_command.list(&ctx, options.all),
         .kernel_hook => commands.sync(&ctx, .hook),
         .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),
         .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),

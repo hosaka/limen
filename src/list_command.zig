@@ -10,6 +10,7 @@ const esp_files = @import("esp.zig");
 const layout = @import("layout.zig");
 const reserve = @import("reserve.zig");
 const list_mod = @import("list.zig");
+const limine_menu = @import("limine_menu.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
 const commands = @import("commands.zig");
@@ -27,12 +28,12 @@ fn readBootedKernel(ctx: *const Context) ?[]const u8 {
     return if (trimmed.len == 0) null else trimmed;
 }
 
-// The snapshot data can need more access than the kernels do, so without root a permission error there must not hide the kernels.
-fn listCanSkipSnapshots(err: anyerror, privileged: bool) bool {
+// The snapshot data and limine.conf can need more access than the kernels do, so without root a permission error there must not hide the kernels.
+fn listCanSkipUnreadable(err: anyerror, privileged: bool) bool {
     return !privileged and (err == error.AccessDenied or err == error.PermissionDenied);
 }
 
-pub fn list(ctx: *const Context) Exit {
+pub fn list(ctx: *const Context, all: bool) Exit {
     const io = ctx.io;
     var read_failure: state.ReadFailure = undefined;
     const target = state.openTarget(io, ctx.arena, ctx.root, ctx.root_display, ctx.config, &read_failure) catch |err| {
@@ -60,7 +61,7 @@ pub fn list(ctx: *const Context) Exit {
     const listed, const unreadable = if (readListedSnapshots(ctx, target, env, discovery.kernels, &read_failure)) |listed|
         .{ listed, null }
     else |err| skip: {
-        if (!listCanSkipSnapshots(err, ctx.privileged)) {
+        if (!listCanSkipUnreadable(err, ctx.privileged)) {
             report.printReadFailure(ctx, err, read_failure);
             return .failure;
         }
@@ -71,6 +72,10 @@ pub fn list(ctx: *const Context) Exit {
         const store_listing = store.listStore(ctx.io, ctx.arena, target.esp) catch null;
         const sizes: ListedState = if (store_listing) |l| .{ .store_bytes = storeBytes(l.files), .store_files = l.files.len } else .{};
         break :skip .{ sizes, line };
+    };
+    const menu = readMenu(ctx, target, all, &read_failure) catch |err| {
+        report.printReadFailure(ctx, err, read_failure);
+        return .failure;
     };
     const rollback_line = rollbackLine(ctx, target, env) catch {
         ctx.err.writeAll("limen: " ++ report.read_out_of_memory ++ "\n") catch {};
@@ -90,8 +95,21 @@ pub fn list(ctx: *const Context) Exit {
         .snapshots_unreadable = unreadable,
         .tz = listed.tz,
         .rollback = rollback_line,
+        .menu = menu,
     }) catch return .failure;
     return .ok;
+}
+
+/// Null without --all or without a limine.conf. An error is one list reports and fails on.
+fn readMenu(ctx: *const Context, target: state.Target, all: bool, failure: *state.ReadFailure) !?list_mod.MenuSection {
+    if (!all) return null;
+    const conf = target.conf orelse return null;
+    const text = state.readConfText(ctx.io, ctx.arena, conf, failure) catch |err| {
+        if (!listCanSkipUnreadable(err, ctx.privileged)) return err;
+        const line = try std.fmt.allocPrint(ctx.arena, "could not read {s}: {s}, re-run as root to see the menu", .{ failure.path, reason(failure.err) });
+        return .{ .unreadable = line };
+    };
+    return .{ .menu = try limine_menu.read(ctx.arena, text) };
 }
 
 fn rollbackLine(ctx: *const Context, target: state.Target, env: snapshots.Environment) !?[]const u8 {
@@ -196,7 +214,7 @@ test "list on a tree" {
         .out = &out.writer,
         .err = &err.writer,
     };
-    try testing.expectEqual(Exit.ok, list(&ctx));
+    try testing.expectEqual(Exit.ok, list(&ctx, false));
     try testing.expect(std.mem.find(u8, out.written(), "kernels\n  6.18.67_1   default\n") != null);
     try testing.expectEqualStrings("", err.written());
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, lock.path, .{}));
@@ -214,7 +232,7 @@ test "list on a tree" {
         .out = &out.writer,
         .err = &err.writer,
     };
-    try testing.expectEqual(Exit.failure, list(&missing_ctx));
+    try testing.expectEqual(Exit.failure, list(&missing_ctx, false));
     try testing.expectEqualStrings("limen: the ESP /boot does not exist\n", err.written());
 }
 
@@ -241,14 +259,91 @@ test "list names the file it could not read" {
         .out = &out.writer,
         .err = &err.writer,
     };
-    try testing.expectEqual(Exit.failure, list(&ctx));
+    try testing.expectEqual(Exit.failure, list(&ctx, false));
     try testing.expectEqualStrings("limen: could not read /boot: too many levels of symbolic links\n", err.written());
 }
 
-test "list skips the snapshots only for permission errors without root" {
-    try testing.expect(listCanSkipSnapshots(error.AccessDenied, false));
-    try testing.expect(listCanSkipSnapshots(error.PermissionDenied, false));
-    try testing.expect(!listCanSkipSnapshots(error.AccessDenied, true));
-    try testing.expect(!listCanSkipSnapshots(error.Malformed, false));
-    try testing.expect(!listCanSkipSnapshots(error.OutOfMemory, false));
+test "list skips what it could not read only for permission errors without root" {
+    try testing.expect(listCanSkipUnreadable(error.AccessDenied, false));
+    try testing.expect(listCanSkipUnreadable(error.PermissionDenied, false));
+    try testing.expect(!listCanSkipUnreadable(error.AccessDenied, true));
+    try testing.expect(!listCanSkipUnreadable(error.Malformed, false));
+    try testing.expect(!listCanSkipUnreadable(error.OutOfMemory, false));
+}
+
+fn menuContext(arena: std.mem.Allocator, dir: Io.Dir, out: *Io.Writer.Allocating, err: *Io.Writer.Allocating, privileged: bool) Context {
+    return .{
+        .io = testing.io,
+        .arena = arena,
+        .root = dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+        .privileged = privileged,
+    };
+}
+
+test "list --all on a tree" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try test_support.populate(tmp.dir, true, true);
+
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx = menuContext(arena, tmp.dir, &out, &err, true);
+    try testing.expectEqual(Exit.ok, list(&ctx, true));
+    try testing.expect(std.mem.endsWith(u8, out.written(), "\nmenu\n  1  Old Title   linux   limen kernels   default\n  2  Windows     efi\n"));
+    try testing.expectEqualStrings("", err.written());
+
+    var plain: Io.Writer.Allocating = .init(arena);
+    const plain_ctx = menuContext(arena, tmp.dir, &plain, &err, true);
+    try testing.expectEqual(Exit.ok, list(&plain_ctx, false));
+    try testing.expect(std.mem.find(u8, plain.written(), "\nmenu") == null);
+}
+
+test "list --all without a limine.conf has no menu section" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try test_support.populate(tmp.dir, true, true);
+    try tmp.dir.deleteFile(testing.io, test_support.conf_path);
+
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx = menuContext(arena, tmp.dir, &out, &err, true);
+    try testing.expectEqual(Exit.ok, list(&ctx, true));
+    try testing.expect(std.mem.find(u8, out.written(), "config   none found in /boot") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "\nmenu") == null);
+}
+
+test "list --all without root shows an unreadable limine.conf as one line" {
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try test_support.populate(tmp.dir, true, true);
+    try tmp.dir.setFilePermissions(testing.io, test_support.conf_path, @fromBackingInt(@intCast(0)), .{});
+
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const unprivileged = menuContext(arena, tmp.dir, &out, &err, false);
+    try testing.expectEqual(Exit.ok, list(&unprivileged, true));
+    try testing.expect(std.mem.endsWith(u8, out.written(), "\nmenu\n  could not read /boot/EFI/limine/limine.conf: permission denied, re-run as root to see the menu\n"));
+    try testing.expectEqualStrings("", err.written());
+
+    var privileged_out: Io.Writer.Allocating = .init(arena);
+    var privileged_err: Io.Writer.Allocating = .init(arena);
+    const privileged = menuContext(arena, tmp.dir, &privileged_out, &privileged_err, true);
+    try testing.expectEqual(Exit.failure, list(&privileged, true));
+    try testing.expectEqualStrings("limen: could not read /boot/EFI/limine/limine.conf: permission denied\n", privileged_err.written());
 }

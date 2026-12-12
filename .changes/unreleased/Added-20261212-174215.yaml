@@ -1,0 +1,3 @@
+kind: Added
+body: limen list --all also shows every entry of limine.conf in Limine's menu order, with where limen's blocks sit and which entry boots by default.
+time: 2026-12-12T17:42:15.650183307+09:00

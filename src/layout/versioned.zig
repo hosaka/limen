@@ -4,7 +4,7 @@ const layout = @import("../layout.zig");
 
 const vmlinuz_prefix = "vmlinuz-";
 
-fn findEspFile(files: []const layout.EspFile, name: []const u8) ?layout.EspFile {
+pub fn findEspFile(files: []const layout.EspFile, name: []const u8) ?layout.EspFile {
     for (files) |file| {
         if (std.mem.eql(u8, file.name, name)) return file;
     }
@@ -14,7 +14,7 @@ fn findEspFile(files: []const layout.EspFile, name: []const u8) ?layout.EspFile 
 const initramfs_prefix = "initramfs-";
 const initramfs_suffix = ".img";
 
-fn initramfsName(arena: Allocator, ver: []const u8) Allocator.Error![]const u8 {
+pub fn initramfsName(arena: Allocator, ver: []const u8) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(arena, initramfs_prefix ++ "{s}" ++ initramfs_suffix, .{ver});
 }
 

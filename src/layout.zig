@@ -3,29 +3,42 @@ const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const version = @import("version.zig");
 const versioned = @import("layout/versioned.zig");
+const pkgbase = @import("layout/pkgbase.zig");
 const fuzz_support = @import("fuzz_support.zig");
 
 pub const modules_dir = "usr/lib/modules";
 
 pub const EspFile = struct { name: []const u8, size: u64 };
-pub const Input = struct { esp_files: []const EspFile, versions_with_modules: []const []const u8 };
+pub const Pkgbase = struct { version: []const u8, name: []const u8 };
+pub const Input = struct {
+    esp_files: []const EspFile,
+    versions_with_modules: []const []const u8,
+    pkgbases: []const Pkgbase = &.{},
+};
 pub const Sizes = struct { vmlinuz: u64, initramfs: u64 };
-pub const Kernel = struct { version: []const u8, vmlinuz: EspFile, initramfs: ?EspFile };
+pub const Kernel = struct { version: []const u8, vmlinuz: EspFile, initramfs: ?EspFile, package: ?[]const u8 = null };
 pub const Discovery = struct { kernels: []const Kernel, skipped: []const Kernel };
 pub const KernelFiles = struct { vmlinuz: []const u8, initramfs: []const u8 };
 pub const FileRole = enum { vmlinuz, initramfs };
 pub const KernelFileName = struct { version: []const u8, role: FileRole };
 
-const Variant = enum { versioned };
-const active: Variant = .versioned;
+pub const Variant = enum { versioned, pkgbase };
+
+pub fn variant(input: Input) Variant {
+    return if (input.pkgbases.len > 0) .pkgbase else .versioned;
+}
+
+// Name shapes are the same in both variants, so only discovery depends on the input.
+const shared = versioned;
 
 fn newerFirst(_: void, a: Kernel, b: Kernel) bool {
     return version.order(a.version, b.version) == .gt;
 }
 
 pub fn discover(arena: Allocator, input: Input) Allocator.Error!Discovery {
-    const found = switch (active) {
+    const found = switch (variant(input)) {
         .versioned => try versioned.discover(arena, input),
+        .pkgbase => try pkgbase.discover(arena, input),
     };
     const kernels = try arena.dupe(Kernel, found.kernels);
     const skipped = try arena.dupe(Kernel, found.skipped);
@@ -35,33 +48,23 @@ pub fn discover(arena: Allocator, input: Input) Allocator.Error!Discovery {
 }
 
 pub fn modulesMarker(arena: Allocator, ver: []const u8) Allocator.Error![]const u8 {
-    return switch (active) {
-        .versioned => try versioned.modulesMarker(arena, ver),
-    };
+    return shared.modulesMarker(arena, ver);
 }
 
 pub fn kernelFiles(arena: Allocator, ver: []const u8) Allocator.Error!KernelFiles {
-    return switch (active) {
-        .versioned => try versioned.kernelFiles(arena, ver),
-    };
+    return shared.kernelFiles(arena, ver);
 }
 
 pub fn kernelFileName(name: []const u8) ?KernelFileName {
-    return switch (active) {
-        .versioned => versioned.kernelFileName(name),
-    };
+    return shared.kernelFileName(name);
 }
 
 pub fn largestFiles(input: Input) Sizes {
-    return switch (active) {
-        .versioned => versioned.largestFiles(input),
-    };
+    return shared.largestFiles(input);
 }
 
 pub fn hasModules(versions_with_modules: []const []const u8, ver: []const u8) bool {
-    return switch (active) {
-        .versioned => versioned.hasModules(versions_with_modules, ver),
-    };
+    return shared.hasModules(versions_with_modules, ver);
 }
 
 pub fn newestCapturable(kernels: []const Kernel, versions_with_modules: []const []const u8) ?Kernel {
@@ -165,8 +168,113 @@ test "kernel file names give their version and role" {
     }
 }
 
+fn buildPkgbaseInput(
+    arena: Allocator,
+    names: []const []const u8,
+    versions_with_modules: []const []const u8,
+    pkgbases: []const Pkgbase,
+) !Input {
+    var input = try buildInput(arena, names, versions_with_modules);
+    input.pkgbases = pkgbases;
+    return input;
+}
+
+test "kernels named after their package take the newest modules version that names them" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const input = try buildPkgbaseInput(
+        arena,
+        &.{ "vmlinuz-linux", "initramfs-linux.img", "initramfs-linux-fallback.img", "amd-ucode.img", "vmlinuz-linux-lts", "initramfs-linux-lts.img" },
+        &.{ "6.18.2-arch1-1", "6.18.3-arch1-1", "6.12.60-1-lts" },
+        &.{
+            .{ .version = "6.18.2-arch1-1", .name = "linux" },
+            .{ .version = "6.18.3-arch1-1", .name = "linux" },
+            .{ .version = "6.12.60-1-lts", .name = "linux-lts" },
+        },
+    );
+    try testing.expectEqual(Variant.pkgbase, variant(input));
+    const d = try discover(arena, input);
+    try testing.expectEqual(@as(usize, 2), d.kernels.len);
+    try testing.expectEqual(@as(usize, 0), d.skipped.len);
+    try testing.expectEqualStrings("6.18.3-arch1-1", d.kernels[0].version);
+    try testing.expectEqualStrings("linux", d.kernels[0].package.?);
+    try testing.expectEqualStrings("vmlinuz-linux", d.kernels[0].vmlinuz.name);
+    try testing.expectEqualStrings("initramfs-linux.img", d.kernels[0].initramfs.?.name);
+    try testing.expectEqualStrings("6.12.60-1-lts", d.kernels[1].version);
+    try testing.expectEqualStrings("linux-lts", d.kernels[1].package.?);
+    try testing.expectEqualStrings("initramfs-linux-lts.img", d.kernels[1].initramfs.?.name);
+}
+
+test "a vmlinuz no modules directory names is skipped" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const d = try discover(arena, try buildPkgbaseInput(
+        arena,
+        &.{ "vmlinuz-linux-zen", "vmlinuz-6.18.67_1", "vmlinuz-linux" },
+        &.{ "6.18.3-arch1-1", "6.18.67_1" },
+        &.{.{ .version = "6.18.3-arch1-1", .name = "linux" }},
+    ));
+    try testing.expectEqual(@as(usize, 1), d.kernels.len);
+    try testing.expectEqualStrings("linux", d.kernels[0].package.?);
+    try testing.expectEqual(@as(usize, 2), d.skipped.len);
+    for (d.skipped) |kernel| {
+        try testing.expectEqualStrings(kernel.package.?, kernel.version);
+        try testing.expect(std.mem.eql(u8, kernel.version, "linux-zen") or std.mem.eql(u8, kernel.version, "6.18.67_1"));
+    }
+}
+
+test "a pkgbase file without modules names nothing" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const d = try discover(arena, try buildPkgbaseInput(
+        arena,
+        &.{"vmlinuz-linux"},
+        &.{},
+        &.{.{ .version = "6.18.2-arch1-1", .name = "linux" }},
+    ));
+    try testing.expectEqual(@as(usize, 0), d.kernels.len);
+    try testing.expectEqual(@as(usize, 1), d.skipped.len);
+    try testing.expectEqualStrings("linux", d.skipped[0].version);
+}
+
+test "a package name that is no file name matches nothing" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const d = try discover(arena, try buildPkgbaseInput(
+        arena,
+        &.{"vmlinuz-linux"},
+        &.{"6.18.3-arch1-1"},
+        &.{
+            .{ .version = "6.18.3-arch1-1", .name = "../linux" },
+            .{ .version = "6.18.3-arch1-1", .name = "a/b" },
+        },
+    ));
+    try testing.expectEqual(@as(usize, 0), d.kernels.len);
+    try testing.expectEqual(@as(usize, 1), d.skipped.len);
+}
+
+test "without pkgbase files the versioned layout applies" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const input = try buildInput(
+        arena,
+        &.{ "vmlinuz-6.18.9_1", "vmlinuz-6.18.10_1", "initramfs-6.18.10_1.img" },
+        &.{ "6.18.9_1", "6.18.10_1" },
+    );
+    try testing.expectEqual(Variant.versioned, variant(input));
+    const d = try discover(arena, input);
+    try testing.expectEqual(@as(usize, 2), d.kernels.len);
+    for (d.kernels) |kernel| try testing.expect(kernel.package == null);
+}
+
 test {
     _ = versioned;
+    _ = pkgbase;
 }
 
 test "fuzz: a recognized kernel file name is the name its version and role give back" {
@@ -193,4 +301,68 @@ fn fuzzKernelFileName(_: void, smith: *testing.Smith) anyerror!void {
         .initramfs => names.initramfs,
     };
     try testing.expectEqualStrings(name, rebuilt);
+}
+
+test "fuzz: every vmlinuz is a kernel or skipped once, and a kernel's package names it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzPkgbaseDiscovery, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzPkgbaseDiscovery(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const packages = [_][]const u8{ "linux", "linux-lts", "linux-zen", "6.18.3-arch1-1", "../linux", "a/b", "" };
+    const versions = [_][]const u8{ "6.18.2-arch1-1", "6.18.3-arch1-1", "6.12.60-1-lts", "6.18.67_1", "6.19-rc1" };
+    const prefixes = [_][]const u8{ "vmlinuz-", "initramfs-" };
+    const suffixes = [_][]const u8{ "", ".img", "-fallback.img" };
+
+    var files: std.ArrayList(EspFile) = .empty;
+    for (0..smith.index(8)) |_| {
+        const name = try std.mem.concat(arena, u8, &.{
+            prefixes[smith.index(prefixes.len)],
+            packages[smith.index(packages.len)],
+            suffixes[smith.index(suffixes.len)],
+        });
+        try files.append(arena, .{ .name = name, .size = 1 });
+    }
+    var with_modules: std.ArrayList([]const u8) = .empty;
+    for (versions) |ver| {
+        if (smith.value(bool)) try with_modules.append(arena, ver);
+    }
+    var pkgbases: std.ArrayList(Pkgbase) = .empty;
+    for (0..smith.index(6)) |_| {
+        try pkgbases.append(arena, .{
+            .version = versions[smith.index(versions.len)],
+            .name = packages[smith.index(packages.len)],
+        });
+    }
+    const input: Input = .{ .esp_files = files.items, .versions_with_modules = with_modules.items, .pkgbases = pkgbases.items };
+    const d = try discover(arena, input);
+
+    var expected_total: usize = 0;
+    for (files.items) |file| {
+        if (std.mem.startsWith(u8, file.name, "vmlinuz-") and file.name.len > "vmlinuz-".len) expected_total += 1;
+    }
+    if (input.pkgbases.len == 0) return;
+    try testing.expectEqual(expected_total, d.kernels.len + d.skipped.len);
+
+    for (d.kernels, 0..) |kernel, i| {
+        const package = kernel.package.?;
+        try testing.expectEqualStrings(try std.mem.concat(arena, u8, &.{ "vmlinuz-", package }), kernel.vmlinuz.name);
+        var newest: ?[]const u8 = null;
+        for (pkgbases.items) |entry| {
+            if (!std.mem.eql(u8, entry.name, package)) continue;
+            if (!hasModules(with_modules.items, entry.version)) continue;
+            if (newest == null or version.order(entry.version, newest.?) == .gt) newest = entry.version;
+        }
+        try testing.expectEqualStrings(newest.?, kernel.version);
+        const initramfs_name = try std.mem.concat(arena, u8, &.{ "initramfs-", package, ".img" });
+        var listed = false;
+        for (files.items) |file| listed = listed or std.mem.eql(u8, file.name, initramfs_name);
+        try testing.expectEqual(listed, kernel.initramfs != null);
+        if (i > 0) try testing.expect(version.order(d.kernels[i - 1].version, kernel.version) != .lt);
+    }
 }

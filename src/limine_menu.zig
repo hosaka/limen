@@ -243,7 +243,7 @@ pub const dual_boot_conf =
 pub const nested_conf =
     \\default_entry: 3
     \\/+Other distros
-    \\//Arch
+    \\//Other
     \\    protocol: linux
     \\//Debian
     \\    protocol: linux
@@ -318,8 +318,8 @@ test "expanded directories, empty blocks and hidden entries" {
 }
 
 test "leading blanks, tabs, CRLF and capitals read as Limine reads them" {
-    try expectRows("  /+  Arch \r\n\t//sub\r\n\t\tPROTOCOL:   linux  \r\n /Win\r\n\tProtocol: efi\r\n", &.{
-        .{ .number = 1, .title = "Arch", .kind = .{ .directory = 1 }, .default = true },
+    try expectRows("  /+  Other \r\n\t//sub\r\n\t\tPROTOCOL:   linux  \r\n /Win\r\n\tProtocol: efi\r\n", &.{
+        .{ .number = 1, .title = "Other", .kind = .{ .directory = 1 }, .default = true },
         .{ .number = 3, .title = "Win", .kind = .{ .entry = "efi" } },
     });
 }

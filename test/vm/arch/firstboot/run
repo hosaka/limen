@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+exec >/dev/console 2>&1
+
+# The unit powers the VM off whether this succeeds or fails. Without the done line the build fails.
+trap 'echo "limen-firstboot: failed: $BASH_COMMAND"' ERR
+
+efibootmgr --create --disk /dev/vda --part 1 --label "Arch Linux" --loader '\EFI\limine\BOOTX64.EFI'
+pacman-key --init
+pacman-key --populate
+# The build's chroot named the VM's drivers for an initramfs built on other hardware. Here autodetect sees the VM's.
+rm /etc/mkinitcpio.conf.d/10-limen-vm.conf
+mkinitcpio -P
+# This boot has no network, like the scenarios: the local repository has to resolve and verify on its own. -y also
+# leaves its database in place for the scenarios.
+cache=$(mktemp -d)
+pacman -Syw --noconfirm --noprogressbar --config /opt/limen-test/pacman.conf --cachedir "$cache" linux linux-lts dracut
+rm -r "$cache"
+echo "limen-firstboot: done"

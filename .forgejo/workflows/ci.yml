@@ -84,6 +84,11 @@ jobs:
     runs-on: linux-amd64-privileged
     timeout-minutes: 120
     needs: unit
+    strategy:
+      # An image that fails, a mirror that is down for instance, must not cancel the other image's run.
+      fail-fast: false
+      matrix:
+        image: [void, arch]
 
     container:
       image: ghcr.io/void-linux/void-glibc-full@sha256:7e81d4d41eb8c5e98faf52cc600f4ccebb51681562898809d8ced34ec572fd5d # latest
@@ -93,6 +98,7 @@ jobs:
         FORGEJO_URL: ${{ github.server_url }}
         VM_IMAGE_OWNER: ${{ github.repository_owner }}
         XBPS_MIRROR_URL: ${{ vars.XBPS_MIRROR_URL }}
+        ARCH_MIRROR_URL: ${{ vars.ARCH_MIRROR_URL }}
         ZIG: zig0.17
         VM_IMAGE_TOKEN: ${{ secrets.VM_IMAGE_TOKEN }}
 
@@ -118,7 +124,8 @@ jobs:
           echo "repository=https://hosaka.cc/void/current" > /etc/xbps.d/20-vast-packages.conf
           mkdir -p /var/db/xbps/keys
           cp .forgejo/keys/*.plist /var/db/xbps/keys/
-          xbps-install -Sy bash zig0.17 qemu-system-amd64 qemu-img edk2-ovmf openssh curl btrfs-progs dosfstools util-linux nodejs jq
+          # the Arch image's build unpacks the bootstrap tarball with zstd and tar
+          xbps-install -Sy bash zig0.17 qemu-system-amd64 qemu-img edk2-ovmf openssh curl btrfs-progs dosfstools util-linux nodejs jq zstd tar
 
       - name: Check KVM
         run: |
@@ -131,27 +138,27 @@ jobs:
         id: image
         run: |
           status=0
-          test/vm/fetch.sh void || status=$?
+          test/vm/fetch.sh ${{ matrix.image }} || status=$?
           if [ "$status" -eq 3 ]; then
-            test/vm/void/build.sh
+            test/vm/${{ matrix.image }}/build.sh
             echo "built=true" >> "${FORGEJO_OUTPUT:-$GITHUB_OUTPUT}"
           elif [ "$status" -ne 0 ]; then
             exit "$status"
           fi
 
       - name: Run scenarios
-        run: test/vm/run.sh void
+        run: test/vm/run.sh ${{ matrix.image }}
 
       - name: Publish image
         if: success() && steps.image.outputs.built == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: test/vm/publish.sh void
+        run: test/vm/publish.sh ${{ matrix.image }}
 
       - name: Upload logs
         if: failure()
         uses: https://code.forgejo.org/actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3
         with:
-          name: vm-logs
+          name: vm-logs-${{ matrix.image }}
           path: |
             out/vm/runs/
             !out/vm/runs/**/disk.qcow2
-            out/vm/void-*.tmp/firstboot.log
+            out/vm/${{ matrix.image }}-*.tmp/firstboot.log

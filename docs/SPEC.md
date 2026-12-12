@@ -1808,9 +1808,13 @@ enough to accept for now.
   (recorded in the test).
 - **VM tests** in QEMU with UEFI (OVMF) and KVM. Each milestone's acceptance runs here, so experiments and
   reboots never happen on the target machine, which switches to limen only after the acceptance passes. limen maintains its own
-  disk images, one per distribution or configuration variant; the first is Void, laid out like the target
+  disk images, one per distribution or configuration variant. The first is Void, laid out like the target
   system (FAT ESP at `/boot`, flat btrfs subvolumes, limine), with a second kernel package in a local
-  repository inside the image so kernel installs and removals work offline. Images are built on the
+  repository inside the image so kernel installs and removals work offline. The second is Arch, built from
+  Arch's bootstrap tarball with its pacman in a chroot, with a FAT ESP at `/boot`, a btrfs root in `@`,
+  mkinitcpio and limine. It runs a `linux` from the Arch Linux Archive that is older than the mirror's, and its
+  local repository holds the mirror's `linux` for an in-place upgrade, `linux-lts`, and `dracut` with its
+  dependencies, all checked against the Arch Linux keyring. Images are built on the
   privileged CI runner (loop devices) only when their recipe changes; each test run boots one through a
   throwaway overlay and needs only QEMU. CI runs on a self-hosted Forgejo runner with nested virtualization.
   The harness is described in docs/superpowers/specs/2026-12-08-vm-test-harness-design.md.

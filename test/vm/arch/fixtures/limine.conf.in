@@ -1,0 +1,8 @@
+timeout: 3
+serial: yes
+
+/Arch Linux (hand-written)
+    protocol: linux
+    path: boot():/vmlinuz-linux
+    module_path: boot():/initramfs-linux.img
+    cmdline: root=UUID=@ROOT_UUID@ rootflags=subvol=/@ rw loglevel=4 console=ttyS0,115200

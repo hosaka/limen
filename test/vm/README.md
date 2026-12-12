@@ -6,12 +6,21 @@ Limine, the way a real install does, and each scenario drives limen and the kern
 image, with QEMU's network restricted to a forwarded SSH port on 127.0.0.1. The tests never touch the boot
 setup, the EFI variables or the disks of the machine that runs them.
 
-Only one image exists so far, `void`: a Void Linux install on btrfs with an EFI system partition, Limine, two
-kernels (one installed, one in a local package repository inside the image) and a `tester` user. snapper and dbus are installed: the config `root` for `/` (`ALLOW_USERS="tester"`) is copied
-from snapper's default template onto the existing `@snapshots` mounted at `/.snapshots`, `SNAPPER_CONFIGS="root"`
-is set in `/etc/conf.d/snapper`, and the runit service `dbus` is enabled, which starts `snapperd` on demand. A
-small empty FAT partition after the root partition, `/dev/vda3`, stands in for the ESP of another system. The
-image holds neither limen nor its dracut snippet or plugin: the scenarios install them.
+There is an image per distribution. Each has an EFI system partition mounted at `/boot`, Limine with a
+hand-written entry in `/boot/EFI/limine/limine.conf`, a btrfs root in the subvolume `@` and a `tester` user. No
+image holds limen or the files of `dist/`: the scenarios install them.
+
+- `void`: a Void Linux install with two kernels, one installed and one in a local package repository inside the
+  image. snapper and dbus are installed: the config `root` for `/` (`ALLOW_USERS="tester"`) is copied from
+  snapper's default template onto the existing `@snapshots` mounted at `/.snapshots`, `SNAPPER_CONFIGS="root"` is
+  set in `/etc/conf.d/snapper`, and the runit service `dbus` is enabled, which starts `snapperd` on demand. A small
+  empty FAT partition after the root partition, `/dev/vda3`, stands in for the ESP of another system.
+- `arch`: an Arch Linux install with mkinitcpio, systemd-networkd and no snapper. Its `linux` is the newest
+  version in the Arch Linux Archive that is older than the mirror's, so that the mirror's can upgrade it in place.
+  The package of the installed `linux` stays in pacman's cache, for a reinstall without the network. The local
+  package repository `/opt/limen-test/repo` holds the mirror's `linux`, `linux-lts`, and `dracut` with the
+  dependencies the image lacks. The scenarios install from it with `pacman --config /opt/limen-test/pacman.conf`,
+  which names that repository alone, since they have no network.
 
 The commands below run from the repository root.
 
@@ -25,14 +34,16 @@ The commands below run from the repository root.
 - bash 5.1 or later
 
 Building an image needs more, and root, which `build.sh` asks for through `sudo` or `doas`: `sfdisk`,
-`losetup`, `mkfs.vfat`, `mkfs.btrfs`, `xbps-install`, `xbps-rindex`, `ssh-keygen`, `chroot` and the other tools
-`build.sh` checks for at the start. It builds on a Void host or in a Void container.
+`losetup`, `mkfs.vfat`, `mkfs.btrfs`, `ssh-keygen`, `chroot` and the other tools `build.sh` checks for at the
+start. The Void recipe also needs `xbps-install` and `xbps-rindex`, and builds on a Void host or in a Void
+container. The Arch recipe needs `curl`, `sha256sum`, `zstd` and `tar` instead, and runs pacman from Arch's
+bootstrap tarball, so the host needs no pacman.
 
 ## Getting an image
 
-An image is named after a hash of its recipe (everything under `test/vm/void/` except `lib.sh`, the scenarios,
-dotfiles and `*~` backups), so editing a scenario does not rebuild it and editing the recipe does. It lives in
-`out/vm/void-<hash>`.
+An image is named after a hash of its recipe (everything under `test/vm/<image>/` except `lib.sh`, the
+scenarios, dotfiles and `*~` backups), so editing a scenario does not rebuild it and editing the recipe does. It
+lives in `out/vm/<image>-<hash>`.
 
 Building needs root, because it uses loop devices and a chroot. Run `build.sh` as yourself: when it is not root, it
 runs itself again through `sudo`, or through `doas` if there is no `sudo` and `/etc/doas.conf` exists, and it
@@ -40,18 +51,28 @@ fails if it finds neither. `VM_SUDO` names another command.
 
 ```
 test/vm/void/build.sh
+test/vm/arch/build.sh
 ```
 
-The build installs the base system, Limine and the kernels from the Void repository, boots the result once to
-finish the setup inside the VM, and compresses the disk. It takes several minutes. It hands the finished image
-and the output directories it created to the invoking user, so the next steps run unprivileged. A failed build
-keeps `out/vm/void-<hash>.tmp`, including `firstboot.log` if the first boot was reached. The build mounts the
-image in a mount namespace of its own, so no mount outlives it, however it ends. A second build or fetch of
-the same recipe exits at once while the first runs, because `fetch.sh` takes the same lock; the lock file
-`out/vm/void-<hash>.lock` may stay behind. A finished build removes the images of other recipes, with their
+The build installs the base system, Limine and the kernels from the distribution's repository, boots the result
+once to finish the setup inside the VM, and compresses the disk. It takes several minutes. It hands the finished
+image and the output directories it created to the invoking user, so the next steps run unprivileged. A failed
+build keeps `out/vm/<image>-<hash>.tmp`, including `firstboot.log` if the first boot was reached. The build
+mounts the image in a mount namespace of its own, so no mount outlives it, however it ends. A second build or
+fetch of the same recipe exits at once while the first runs, because `fetch.sh` takes the same lock. The lock file
+`out/vm/<image>-<hash>.lock` may stay behind. A finished build removes the images of other recipes, with their
 `.tmp` directories and lock files, so only one image per distribution is kept; `runs/` stays. A recipe that is
 being built or fetched is left alone, and a directory that cannot be removed (one left by an earlier root build,
 for instance) is reported as a warning.
+
+The Arch build downloads `archlinux-bootstrap-x86_64.tar.zst` from `<mirror>/iso/latest/`, checks it against
+`sha256sums.txt` from the same directory, unpacks it and runs its pacman in a chroot on the image, mounted at
+`/mnt`, as pacstrap does. pacman checks every package it installs against the Arch Linux keyring. The build
+checks the packages it downloads itself, the archive's `linux` and those of the local repository, with
+`pacman-key --verify` as well. In the chroot, mkinitcpio's `autodetect` sees the build host's hardware, so the
+build names the VM's drivers in `/etc/mkinitcpio.conf.d/10-limen-vm.conf`. The first boot removes that file and
+rebuilds the initramfs for the VM, initializes the image's keyring, and fetches the targets of the local
+repository with `pacman -Syw` to show that they resolve and verify without the network.
 
 Or download an image that was published for the same recipe:
 
@@ -75,6 +96,7 @@ As a normal user:
 ```
 test/vm/run.sh void                       # all scenarios
 test/vm/run.sh void first-use lock        # chosen scenarios
+test/vm/run.sh arch                       # all scenarios of the Arch image
 ```
 
 `run.sh` builds limen with `zig build -Doptimize=ReleaseSafe`, then for each scenario starts a fresh VM on a
@@ -82,7 +104,7 @@ throwaway overlay of the image, copies in the binary and `dist/`, runs the scena
 scenarios run in parallel, each in a VM with one vCPU and 2 GiB of memory, `VM_JOBS` of them at a time: by
 default as many as there are CPUs and 2.5 GiB of available memory, whichever is fewer. It reports
 `PASS <scenario>` or `FAIL <scenario>` as each one finishes, then how many failed, and exits 1 if any failed. A
-passing run leaves nothing behind. A failing one is kept in `out/vm/runs/void-<scenario>-<timestamp>-<pid>/`
+passing run leaves nothing behind. A failing one is kept in `out/vm/runs/<image>-<scenario>-<timestamp>-<pid>/`
 (with `-2`, `-3` and so on added for a scenario named more than once), with `output.log` (what the scenario
 printed), `serial.log` (the guest's console) and the `limine.conf` copies the scenario fetched. The last 40 lines
 of both logs are printed on failure. Interrupting `run.sh` stops every VM and keeps the run directories of the
@@ -104,7 +126,7 @@ is `gtk`).
 
 ## Scenarios
 
-The scenarios are in `test/vm/void/scenarios/`:
+The Void scenarios are in `test/vm/void/scenarios/`:
 
 - `first-use`: `limen sync` and `limen init` on a `limine.conf` without the block, dry runs first, then
   `init`, `sync`, a second `sync` and a second `init` that change nothing, checking the file and
@@ -164,8 +186,13 @@ The scenarios are in `test/vm/void/scenarios/`:
   the mount, the path stays in capitals and scan warns. A second entry with the same description is printed too, an
   inactive one is not, `-v` names the skipped ones, and a snapshot boot prints the same entries.
 
-A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/void/lib.sh`, which provide the helpers
-(`vm_ok`, `vm_run`, `vm_copy_out`, `vm_reboot`, the `assert_*` functions and the Void-specific ones).
+The Arch scenarios are in `test/vm/arch/scenarios/`:
+
+- `first-use`: `limen init` and `limen sync` give the expected `limine.conf`, byte for byte. With the hand-written
+  entry removed, the VM reboots into limen's entry, with the same kernel and command line.
+
+A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/<image>/lib.sh`, which provide the helpers
+(`vm_ok`, `vm_run`, `vm_copy_out`, `vm_reboot`, the `assert_*` functions and the image's own).
 
 ## Just recipes
 
@@ -209,7 +236,8 @@ registry. The colour checks in `log_test.sh` need `tput` (ncurses) and are skipp
 | `CI` | every script | none; set to anything but `false` or empty, the log messages carry no time |
 | `ZIG` | `run.sh`, `just test`, `just build`, the `zig fmt` hook of `just lint` | `zig` |
 | `VM_JOBS` | `run.sh` | the number of CPUs or of 2.5 GiB in the available memory, whichever is smaller, and at least 1; how many VMs run at once, never more than there are scenarios |
-| `XBPS_MIRROR_URL` | `build.sh` | `https://repo-default.voidlinux.org`; a repository URL with its scheme, used as given. The repository is `<mirror>/current` |
+| `XBPS_MIRROR_URL` | `void/build.sh` | `https://repo-default.voidlinux.org`; a repository URL with its scheme, used as given. The repository is `<mirror>/current` |
+| `ARCH_MIRROR_URL` | `arch/build.sh` | `https://geo.mirror.pkgbuild.com`; a mirror URL with its scheme, used as given. The bootstrap tarball is in `<mirror>/iso/latest/`, the repositories in `<mirror>/<repo>/os/x86_64/`. The older `linux` always comes from `https://archive.archlinux.org` |
 | `VM_SUDO` | `build.sh` | `sudo` if installed, else `doas`; the command that gives `build.sh` root |
 | `QEMU_DISPLAY` | `shell.sh` | `gtk` |
 | `VM_IMAGE_TOKEN` | `fetch.sh`, `publish.sh` | none; sent as an API token, required to publish |
@@ -222,14 +250,17 @@ registry. The colour checks in `log_test.sh` need `tput` (ncurses) and are skipp
 
 - `unit` installs the pinned linters with mise and runs `just lint`, then `zig build test`, builds the
   release archive with `.forgejo/scripts/package.sh` and runs `test/vm/selftest.sh`.
-- `vm` needs `unit` and a runner that exposes `/dev/kvm` to a privileged container. It runs `fetch.sh void`;
-  if no image is published for the recipe (status 3) it builds one with `build.sh`. Then it runs every scenario.
+- `vm` needs `unit` and a runner that exposes `/dev/kvm` to a privileged container. It runs once for each image,
+  `void` and `arch`, and a failure of one does not cancel the other. It runs `fetch.sh <image>`, and if no image
+  is published for the recipe (status 3) it builds one with `build.sh`. Then it runs every scenario of the image.
   On a push to `main` that built a new image, and only if the scenarios passed, it publishes the image with
-  `publish.sh`. On failure it uploads the kept run directories as an artifact.
+  `publish.sh`. On failure it uploads the kept run directories and the first-boot log of a failed build as the
+  artifact `vm-logs-<image>`.
 
 CI sets `FORGEJO_URL` and `VM_IMAGE_OWNER` from the repository it runs in. It needs one secret, `VM_IMAGE_TOKEN`
-(a token that may write packages), for fetching and publishing. The repository variable `XBPS_MIRROR_URL` is
-optional: when set, the containers and the image build use that mirror instead of the official one.
+(a token that may write packages), for fetching and publishing. The repository variables `XBPS_MIRROR_URL` and
+`ARCH_MIRROR_URL` are optional. When `XBPS_MIRROR_URL` is set, the containers and the Void image build use that
+mirror instead of the official one. When `ARCH_MIRROR_URL` is set, the Arch image build does.
 
 Both jobs install Zig 0.17 as `zig0.17` from a third-party Void package repository configured in the workflow, and
 set `ZIG` to it. Locally, any Zig 0.17.x works, on `PATH` or named by `ZIG`.

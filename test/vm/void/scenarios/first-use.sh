@@ -40,7 +40,7 @@ assert_eq 1 "$VM_STATUS" "the status of 'test -e limine.conf.old' after init --d
 vm_ok "limen init"
 assert_eq "limen: added the \${CMDLINE}= line and the limen kernels and snapshots blocks to $conf, previous version in limine.conf.old
 limen: next, run 'limen sync --dry-run' to see the entries, then 'limen sync'" "$VM_STDOUT" "the output of init"
-void_after_init "$C" <"$before" >"$after_init"
+after_init "$C" <"$before" >"$after_init"
 check_conf init "$after_init" "$before"
 
 vm_ok "limen sync"

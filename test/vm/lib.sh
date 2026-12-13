@@ -26,6 +26,23 @@ assert_files_eq() {
   diff -u "$1" "$2" >&2 || fail "$3: $2 differs from $1"
 }
 
+# after_init <cmdline>: limine.conf as limen init leaves it on an image with a /.snapshots, from stdin.
+after_init() {
+  local text before
+  read_all text || return
+  # With a newline in front, the first line too starts after a newline.
+  text=$'\n'$text
+  [[ $text == *$'\n/'* ]] || {
+    fail "no entry to insert the limen lines above"
+    return
+  }
+  before=${text%%$'\n'/*}$'\n'
+  local lead=${before#$'\n'}
+  # Like init, no blank line is added after one already there. Lines of only spaces are not counted as blank.
+  [[ $before == $'\n' || $before == *$'\n\n' ]] || lead+=$'\n'
+  printf '%s%s\n\n# BEGIN limen kernels\n# END limen kernels\n\n# BEGIN limen snapshots\n# END limen snapshots\n\n%s' "$lead" "\${CMDLINE}=$1" "${text#"$before"}"
+}
+
 # read_all <variable> [<file>]: the file or stdin with all its trailing newlines, which $(…) would drop.
 read_all() {
   local read_all_text

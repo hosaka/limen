@@ -100,23 +100,6 @@ void_strip_block() {
 }
 
 # The image has btrfs with /.snapshots, so init adds the snapshots pair too.
-# void_after_init <cmdline>
-void_after_init() {
-  local text before
-  read_all text || return
-  # With a newline in front, the first line too starts after a newline.
-  text=$'\n'$text
-  [[ $text == *$'\n/'* ]] || {
-    fail "no entry to insert the limen lines above"
-    return
-  }
-  before=${text%%$'\n'/*}$'\n'
-  local lead=${before#$'\n'}
-  # Like init, no blank line is added after one already there. Lines of only spaces are not counted as blank.
-  [[ $before == $'\n' || $before == *$'\n\n' ]] || lead+=$'\n'
-  printf '%s%s\n\n# BEGIN limen kernels\n# END limen kernels\n\n# BEGIN limen snapshots\n# END limen snapshots\n\n%s' "$lead" "\${CMDLINE}=$1" "${text#"$before"}"
-}
-
 # void_fill_block <version> [<older>...]
 void_fill_block() {
   local text before

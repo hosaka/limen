@@ -50,7 +50,7 @@ t_fails "expected block refuses no kernel" arch_expected_block
 
 plain=$'timeout: 3\n\n/Arch Linux (hand-written)\n    protocol: linux'
 inserted=$'timeout: 3\n\n${CMDLINE}=root=x rw\n\n# BEGIN limen kernels\n# END limen kernels\n\n# BEGIN limen snapshots\n# END limen snapshots\n\n'
-t_eq "$inserted"$'/Arch Linux (hand-written)\n    protocol: linux' "$(arch_after_init 'root=x rw' <<<"$plain")" \
+t_eq "$inserted"$'/Arch Linux (hand-written)\n    protocol: linux' "$(after_init 'root=x rw' <<<"$plain")" \
   "after_init inserts above the first entry"
 
 # Through files, not $(…) or <<<, which would hide a lost or added final newline.
@@ -66,13 +66,13 @@ setup=$'${CMDLINE}=root=x rw\n\n# BEGIN limen kernels\n# END limen kernels\n\n# 
 kernels_setup=$'${CMDLINE}=root=x rw\n\n# BEGIN limen kernels\n# END limen kernels\n'
 block=$(arch_expected_block linux 7.3.7-arch1-1)
 t_same_bytes "after_init keeps a trailing blank line" \
-  "timeout: 3"$'\n\n'"$setup"$'\n'"$entry"$'\n\n' "timeout: 3"$'\n\n'"$entry"$'\n\n' arch_after_init 'root=x rw'
+  "timeout: 3"$'\n\n'"$setup"$'\n'"$entry"$'\n\n' "timeout: 3"$'\n\n'"$entry"$'\n\n' after_init 'root=x rw'
 t_same_bytes "after_init adds a blank line after a line that is not blank" \
-  $'timeout: 3\n\n'"$setup"$'\n'"$entry"$'\n' $'timeout: 3\n'"$entry"$'\n' arch_after_init 'root=x rw'
+  $'timeout: 3\n\n'"$setup"$'\n'"$entry"$'\n' $'timeout: 3\n'"$entry"$'\n' after_init 'root=x rw'
 t_same_bytes "after_init adds no blank line at the start of the file" \
-  "$setup"$'\n'"$entry" "$entry" arch_after_init 'root=x rw'
+  "$setup"$'\n'"$entry" "$entry" after_init 'root=x rw'
 t_same_bytes "after_init keeps a missing final newline" \
-  "timeout: 3"$'\n\n'"$setup"$'\n'"$entry" "timeout: 3"$'\n\n'"$entry" arch_after_init 'root=x rw'
+  "timeout: 3"$'\n\n'"$setup"$'\n'"$entry" "timeout: 3"$'\n\n'"$entry" after_init 'root=x rw'
 t_same_bytes "fill_block fills the block where it is and keeps the final newline" \
   "timeout: 3"$'\n\n${CMDLINE}=root=x rw\n\n'"$block"$'\n\n'"$entry"$'\n' \
   "timeout: 3"$'\n\n'"$kernels_setup"$'\n'"$entry"$'\n' arch_fill_block linux 7.3.7-arch1-1

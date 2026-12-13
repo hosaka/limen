@@ -13,7 +13,7 @@ after_init=$RUN_DIR/expected-init.conf
 after_setup=$RUN_DIR/expected-setup.conf
 trimmed=$RUN_DIR/expected-trimmed.conf
 vm_copy_out "$conf" "$before"
-arch_after_init "$C" <"$before" >"$after_init"
+after_init "$C" <"$before" >"$after_init"
 arch_fill_block linux "$V" <"$after_init" >"$after_setup"
 sed '/^\/Arch Linux (hand-written)$/,$d' "$after_setup" >"$trimmed"
 

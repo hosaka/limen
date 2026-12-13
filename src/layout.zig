@@ -59,6 +59,14 @@ pub fn kernelFiles(arena: Allocator, ver: []const u8) Allocator.Error!KernelFile
     return shared.kernelFiles(arena, ver);
 }
 
+/// The files of the live kernel with the version `ver`, null when the ESP has none.
+pub fn liveFiles(arena: Allocator, input: Input, ver: []const u8) Allocator.Error!?KernelFiles {
+    return switch (variant(input)) {
+        .versioned => try kernelFiles(arena, ver),
+        .pkgbase => try pkgbase.liveFiles(arena, input, ver),
+    };
+}
+
 pub fn kernelFileName(name: []const u8) ?KernelFileName {
     return shared.kernelFileName(name);
 }
@@ -183,6 +191,26 @@ fn buildPkgbaseInput(
     input.pkgbases = pkgbases;
     input.vmlinuz_versions = headers;
     return input;
+}
+
+test "live files on pkgbase follow the header version" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const input = try buildPkgbaseInput(
+        arena,
+        &.{ "vmlinuz-linux", "initramfs-linux.img", "vmlinuz-linux-lts", "initramfs-linux-lts.img" },
+        &.{ "7.3.8-arch1-1", "6.18.67-1-lts" },
+        &.{ .{ .version = "7.3.8-arch1-1", .name = "linux" }, .{ .version = "6.18.67-1-lts", .name = "linux-lts" } },
+        &.{
+            .{ .name = "vmlinuz-linux", .version = "7.3.8-arch1-1" },
+            .{ .name = "vmlinuz-linux-lts", .version = "6.18.67-1-lts" },
+        },
+    );
+    const lts = (try liveFiles(arena, input, "6.18.67-1-lts")).?;
+    try testing.expectEqualStrings("vmlinuz-linux-lts", lts.vmlinuz);
+    try testing.expectEqualStrings("initramfs-linux-lts.img", lts.initramfs);
+    try testing.expect(try liveFiles(arena, input, "6.12.1-1-lts") == null);
 }
 
 test "kernels named after their package take the version of their header" {

@@ -15,7 +15,6 @@ const restore = @import("restore.zig");
 const snapshots = @import("snapshots.zig");
 const commands = @import("commands.zig");
 const limine_conf = @import("limine_conf.zig");
-const esp_files = @import("esp.zig");
 const report = @import("report.zig");
 const verify_mod = @import("verify.zig");
 const test_support = @import("test_support.zig");
@@ -58,19 +57,19 @@ fn hashSource(ctx: *const Context, target: state.Target, name: []const u8, cache
 fn findSource(
     ctx: *const Context,
     target: state.Target,
-    esp_root: []const layout.EspFile,
+    input: layout.Input,
     file: verify_mod.Named,
     cache: *SourceDigests,
     failure: *state.ReadFailure,
 ) !?verify_mod.Source {
     for (file.kernels) |kernel| {
         if (!restore.usableKernelName(kernel)) continue;
-        const names = try layout.kernelFiles(ctx.arena, kernel);
+        const names = try layout.liveFiles(ctx.arena, input, kernel) orelse continue;
         const name = switch (file.role) {
             .vmlinuz => names.vmlinuz,
             .initramfs => names.initramfs,
         };
-        const listed = findListed(esp_root, name) orelse continue;
+        const listed = findListed(input.esp_files, name) orelse continue;
         const digest = try hashSource(ctx, target, name, cache, failure) orelse continue;
         if (std.mem.eql(u8, &digest, &file.digest)) return .{ .name = name, .size = listed.size };
     }
@@ -82,7 +81,7 @@ fn checkStore(
     target: state.Target,
     named: []const verify_mod.Named,
     listing: store.Listing,
-    esp_root: []const layout.EspFile,
+    input: layout.Input,
     failure: *state.ReadFailure,
 ) ![]const verify_mod.StoreCheck {
     var store_dir: ?Dir = null;
@@ -92,7 +91,7 @@ fn checkStore(
     for (named, checks) |file, *check| {
         const listed = findStored(listing.files, file.name) orelse {
             check.* = .{ .file = file, .state = .missing, .size = 0 };
-            check.source = try findSource(ctx, target, esp_root, file, &cache, failure);
+            check.source = try findSource(ctx, target, input, file, &cache, failure);
             continue;
         };
         const path = try state.espDisplayPath(ctx.arena, target, try std.fmt.allocPrint(ctx.arena, "{s}/{s}", .{ store.store_dir, file.name }));
@@ -102,7 +101,7 @@ fn checkStore(
         else |err|
             verify_mod.readErrorState(err) orelse return fail(failure, path, err);
         check.* = .{ .file = file, .state = found, .size = listed.size };
-        if (found != .intact) check.source = try findSource(ctx, target, esp_root, file, &cache, failure);
+        if (found != .intact) check.source = try findSource(ctx, target, input, file, &cache, failure);
     }
     return checks;
 }
@@ -138,11 +137,10 @@ pub fn readFindings(ctx: *const Context, target: state.Target, conf: ?state.Conf
     const records = try state.readRecords(ctx.io, ctx.arena, target, failure);
     const listing = store.listStore(ctx.io, ctx.arena, target.esp) catch |err|
         return fail(failure, try state.espDisplayPath(ctx.arena, target, store.store_dir), err);
-    const esp_root = esp_files.listFiles(ctx.io, ctx.arena, target.esp) catch |err|
-        return fail(failure, target.esp_display, err);
+    const input = try state.readLayoutInput(ctx.io, ctx.arena, target, failure);
     const named = try verify_mod.namedFiles(ctx.arena, records.records);
-    const checks = try checkStore(ctx, target, named, listing, esp_root, failure);
-    const kernel_files = try checkKernelFiles(ctx, esp_root);
+    const checks = try checkStore(ctx, target, named, listing, input, failure);
+    const kernel_files = try checkKernelFiles(ctx, input.esp_files);
     const check_efi = env.booted == .normal and ctx.config.update_efi;
     const efi: EfiFindings = if (check_efi) if (conf) |c| try checkEfi(ctx, target, c, failure) else no_efi else no_efi;
     return .{ .store = checks, .empty = kernel_files.empty, .kernels = kernel_files.kernels, .efi = efi.checks, .efi_dir_missing = efi.missing_dir };

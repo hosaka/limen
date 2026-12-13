@@ -46,6 +46,16 @@ pub fn discover(arena: Allocator, input: layout.Input) Allocator.Error!layout.Di
     return .{ .kernels = kernels.items, .skipped = skipped.items, .unreadable = unreadable.items };
 }
 
+pub fn liveFiles(arena: Allocator, input: layout.Input, ver: []const u8) Allocator.Error!?layout.KernelFiles {
+    for (input.vmlinuz_versions) |entry| {
+        const header_version = entry.version orelse continue;
+        if (!std.mem.eql(u8, header_version, ver)) continue;
+        const package = entry.name[vmlinuz_prefix.len..];
+        return .{ .vmlinuz = entry.name, .initramfs = try versioned.initramfsName(arena, package) };
+    }
+    return null;
+}
+
 fn fixture(files: []const layout.EspFile, versions: []const layout.VmlinuzVersion, with_modules: []const []const u8, pkgbases: []const layout.Pkgbase) layout.Input {
     return .{ .esp_files = files, .versions_with_modules = with_modules, .pkgbases = pkgbases, .vmlinuz_versions = versions };
 }

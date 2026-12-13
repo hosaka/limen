@@ -1090,6 +1090,10 @@ has the record's digest, the plan restores the store file from it with a store c
 it. Plain `sync` does not hash, so it keeps trusting store files that exist and drops records whose files are
 missing without trying to restore them.
 
+The ESP file that can restore a store file is the live kernel with the record's version. On `versioned` its names follow
+from the version. On `pkgbase` they do not, so `verify` takes the `vmlinuz-<package>` whose header holds that version,
+with its `initramfs-<package>.img`. A record whose version no file on the ESP carries has no source, and its entry is dropped.
+
 A restore runs in the two phases of [section 12.1](#121-safety-invariants). The first phase writes limine.conf
 without the entries whose files are restored, along with the other drops, and deletes the damaged files, while their
 records stay. The second copies the files and writes limine.conf with those entries again. The copy then never

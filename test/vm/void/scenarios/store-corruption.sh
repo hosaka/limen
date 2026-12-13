@@ -3,7 +3,7 @@ set -euo pipefail
 
 void_install_snapshot_support
 N=$(vm_ok "snapper -c root create -p -d test")
-entry=$(void_snapshot_entry "$N")
+entry=$(snapshot_entry "$N")
 [ -n "$entry" ] || fail "snapshot $N has no entry"
 title=${entry%%$'\n'*}
 

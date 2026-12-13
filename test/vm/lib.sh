@@ -53,6 +53,29 @@ read_all() {
   printf -v "$1" '%s' "${read_all_text%.}"
 }
 
+# snapshot_entry <number>: the lines of the snapshot's entry in limine.conf, none if it has no entry.
+snapshot_entry() {
+  local text
+  text=$(vm_ok "cat /boot/EFI/limine/limine.conf") || return
+  awk -v title="//$1  " '
+    index($0, title) == 1 { found = 1; print; next }
+    found && /^(\/|# END limen snapshots$)/ { exit }
+    found { print }' <<<"$text"
+}
+
+# mount_field <mountinfo> <mount point> <field>: the field of the topmost mount at the mount point, counted from the
+# start of the line or, when negative, from the end of the line.
+mount_field() {
+  awk -v point="$2" -v field="$3" '$5 == point { line = $0; n = field > 0 ? field : NF + 1 + field }
+    END { if (line != "") { $0 = line; print $n } }' <<<"$1"
+}
+
+# The end of the guest's console as text: the firmware and Limine draw their screens with escape sequences and
+# padding, which bury their messages, such as Limine's panic on a hash mismatch.
+console_tail() {
+  sed 's/\x1b\[[0-9;?=]*[A-Za-z]//g' "$RUN_DIR/serial.log" | LC_ALL=C tr -cd '[:print:]\n' | tr -s ' ' | tail -c 1000
+}
+
 vm_image_dir() {
   local hash
   hash=$("$vm_repo/test/vm/hash.sh" "$1") || return

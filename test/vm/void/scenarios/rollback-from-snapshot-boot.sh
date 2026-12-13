@@ -31,7 +31,7 @@ assert_sync_unchanged() {
 
 boot_snapshot_entry() {
   local entry
-  entry=$(void_snapshot_entry "$N") || return
+  entry=$(snapshot_entry "$N") || return
   [ -n "$entry" ] || fail "snapshot $N has no entry" || return
   void_set_default_entry "${entry%%$'\n'*}" || return
   vm_reboot || fail "the entry of snapshot $N did not boot, the console ends with:"$'\n'"$(console_tail)" || return

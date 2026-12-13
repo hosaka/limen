@@ -8,7 +8,7 @@ marker=/root/rollback-marker
 void_install_snapshot_support
 vm_ok "echo before >$marker"
 N=$(vm_ok "snapper -c root create -p -d rollback")
-entry=$(void_snapshot_entry "$N")
+entry=$(snapshot_entry "$N")
 [ -n "$entry" ] || fail "snapshot $N has no entry"
 record=$(vm_ok "cat /boot/limen/records/$N")
 assert_contains $'\n'"$record"$'\n' $'\n'"kernel $V"$'\n' "records/$N"
@@ -17,7 +17,7 @@ old_root_id=$(vm_ok "btrfs inspect-internal rootid /")
 
 void_replace_kernel "$V" "$O"
 
-entry=$(void_snapshot_entry "$N")
+entry=$(snapshot_entry "$N")
 [ -n "$entry" ] || fail "snapshot $N has no entry after removing linux6.18"
 void_set_default_entry "${entry%%$'\n'*}"
 vm_reboot || fail "the entry of snapshot $N did not boot, the console ends with:"$'\n'"$(console_tail)"

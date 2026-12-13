@@ -136,7 +136,7 @@ assert_contains $'\n'"$VM_STDERR"$'\n' $'\n'"limen: skipped Boot$I \"Inactive En
 
 void_install_snapshot_support
 N=$(vm_ok "snapper -c root create -p -d test")
-entry=$(void_snapshot_entry "$N")
+entry=$(snapshot_entry "$N")
 [ -n "$entry" ] || fail "snapshot $N has no entry"
 void_set_default_entry "${entry%%$'\n'*}"
 vm_reboot || fail "the entry of snapshot $N did not boot, the console ends with:"$'\n'"$(console_tail)"

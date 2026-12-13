@@ -73,16 +73,6 @@ void_install_snapshot_support() {
   [ "$VM_STATUS" -eq 0 ] || fail "dracut's overlayfs module is not in /boot/initramfs-$version.img"
 }
 
-# void_snapshot_entry <number>: the lines of the snapshot's entry in limine.conf, none if it has no entry.
-void_snapshot_entry() {
-  local text
-  text=$(vm_ok "cat /boot/EFI/limine/limine.conf") || return
-  awk -v title="//$1  " '
-    index($0, title) == 1 { found = 1; print; next }
-    found && /^(\/|# END limen snapshots$)/ { exit }
-    found { print }' <<<"$text"
-}
-
 # The files limen keeps on the ESP: its records and store files.
 void_limen_files() {
   vm_ok "find /boot/limen -type f | LC_ALL=C sort"
@@ -114,13 +104,6 @@ void_fill_block() {
   printf '%s%s%s' "${before#$'\n'}" "$(void_expected_block "$@")" "${text#*$'\n# END limen kernels'}"
 }
 
-# mount_field <mountinfo> <mount point> <field>: the field of the topmost mount at the mount point, counted from the
-# start of the line or, when negative, from the end of the line.
-mount_field() {
-  awk -v point="$2" -v field="$3" '$5 == point { line = $0; n = field > 0 ? field : NF + 1 + field }
-    END { if (line != "") { $0 = line; print $n } }' <<<"$1"
-}
-
 # void_assert_snapshot_root <number>: / is the overlay over the snapshot's subvolume, as in a boot of its entry.
 void_assert_snapshot_root() {
   local mounts options lower
@@ -132,12 +115,6 @@ void_assert_snapshot_root() {
   [ -n "$lower" ] || fail "the overlay at / has no lowerdir option in a boot of snapshot $1" || return
   assert_eq "/@snapshots/$1/snapshot" "$(mount_field "$mounts" "$lower" 4)" \
     "the btrfs subvolume of the overlay's lower layer $lower in a boot of snapshot $1"
-}
-
-# The end of the guest's console as text: the firmware and Limine draw their screens with escape sequences and
-# padding, which bury their messages, such as Limine's panic on a hash mismatch.
-console_tail() {
-  sed 's/\x1b\[[0-9;?=]*[A-Za-z]//g' "$RUN_DIR/serial.log" | LC_ALL=C tr -cd '[:print:]\n' | tr -s ' ' | tail -c 1000
 }
 
 # void_set_default_path <path>: makes the entry at this Limine entry path the one Limine boots. Limine names a

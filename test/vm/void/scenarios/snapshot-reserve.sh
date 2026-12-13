@@ -56,7 +56,7 @@ lowest_free_space() {
 
 has_entry() {
   local entry
-  entry=$(void_snapshot_entry "$1") || return
+  entry=$(snapshot_entry "$1") || return
   [ -n "$entry" ]
 }
 

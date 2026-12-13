@@ -18,7 +18,7 @@ block=$(vm_ok "sed -n '/^# BEGIN limen kernels\$/,/^# END limen kernels\$/p' /bo
 assert_eq "$(void_expected_block "$V")" "$block" "the kernels block of limine.conf on the shortname=lower ESP"
 
 N=$(vm_ok "snapper -c root create -p -d test")
-entry=$(void_snapshot_entry "$N")
+entry=$(snapshot_entry "$N")
 [ -n "$entry" ] || fail "snapshot $N has no entry on the shortname=lower ESP"
 title=${entry%%$'\n'*}
 

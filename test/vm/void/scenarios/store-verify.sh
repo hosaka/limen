@@ -13,7 +13,7 @@ store_file() {
 
 void_install_snapshot_support
 N=$(vm_ok "snapper -c root create -p -d verify")
-entry=$(void_snapshot_entry "$N")
+entry=$(snapshot_entry "$N")
 [ -n "$entry" ] || fail "snapshot $N has no entry"
 title=${entry%%$'\n'*}
 vmlinuz=$(store_file path)
@@ -63,7 +63,7 @@ assert_eq "limen: booted into snapshot $N, the ESP was not changed" "$VM_STDERR"
 void_clear_default_entry
 vm_reboot || fail "the live system did not boot, the console ends with:"$'\n'"$(console_tail)"
 void_replace_kernel "$V" "$O"
-[ -n "$(void_snapshot_entry "$N")" ] || fail "snapshot $N has no entry after removing linux6.18"
+[ -n "$(snapshot_entry "$N")" ] || fail "snapshot $N has no entry after removing linux6.18"
 
 vm_ok "truncate -s 4096 $vmlinuz"
 repaired=$(vm_ok "limen verify --repair")

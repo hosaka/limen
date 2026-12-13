@@ -62,4 +62,21 @@ if [ "$(id -u)" -ne 0 ]; then
   t_ok "prune warns about a directory it cannot remove" grep -qF "could not remove $out/void-ffffffffffff" <<<"$msg"
   chmod 755 "$out/void-ffffffffffff"
 fi
+
+mountinfo='24 1 0:22 /@snapshots/5/snapshot /run/rootfsbase ro,noatime shared:1 - btrfs /dev/vda2 ro,subvol=/@snapshots/5/snapshot
+26 1 0:31 / / rw,noatime shared:2 - overlay LiveOS_rootfs rw,lowerdir=/run/rootfsbase,upperdir=/run/overlayfs/rootfs
+30 26 0:22 /@snapshots /.snapshots rw,noatime shared:3 - btrfs /dev/vda2 rw,subvol=/@snapshots'
+t_eq overlay "$(mount_field "$mountinfo" / -3)" "mount_field counts from the end of the line"
+t_eq /@snapshots/5/snapshot "$(mount_field "$mountinfo" /run/rootfsbase 4)" "mount_field counts from the start of the line"
+t_eq "" "$(mount_field "$mountinfo" /home 4)" "mount_field prints nothing for a mount point without a mount"
+t_eq /@ "$(mount_field "$mountinfo"$'\n''31 26 0:22 /@ / rw shared:4 - btrfs /dev/vda2 rw,subvol=/@' / 4)" \
+  "mount_field takes the topmost mount at the mount point"
+
+snapshots_conf=$'# BEGIN limen snapshots\n/Void Linux snapshots\n    comment: overlay\n//12  2026-12-08 20:40 UTC  twelve\n    protocol: linux\n//1  2026-12-08 20:39 UTC  one\n    protocol: linux\n# END limen snapshots\n\n/Void Linux (hand-written)\n    protocol: linux'
+vm_ok() {
+  printf '%s\n' "$snapshots_conf"
+}
+t_eq $'//12  2026-12-08 20:40 UTC  twelve\n    protocol: linux' "$(snapshot_entry 12)" "snapshot_entry ends at the next entry"
+t_eq $'//1  2026-12-08 20:39 UTC  one\n    protocol: linux' "$(snapshot_entry 1)" "snapshot_entry ends at the end of the block"
+t_eq "" "$(snapshot_entry 2)" "snapshot_entry prints nothing for a snapshot without an entry"
 t_done

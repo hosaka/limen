@@ -195,7 +195,14 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
         const what = report.writeFailure(failure);
         if (!failure.renamed) return swapped.fail(&.{}, "could not {f}: {s}", .{ what, reason(failure.err) });
         return swapped.stand(&.{}, &.{}, "could not {f}: {s}", .{ what, reason(failure.err) });
-    };
+    } else {
+        // Check 5 refuses while a rollback is in progress, so a marker found now is left over and lists files that
+        // no rollback can put back. A run that keeps files replaces it, and this one has nothing to replace it with.
+        execute.deleteMarker(io, ctx.arena, target, &failure) catch {
+            const action = if (failure.syncing) "sync" else "delete";
+            return swapped.fail(&.{}, "could not {s} {s}: {s}", .{ action, failure.path, reason(failure.err) });
+        };
+    }
     execute.keepReplaced(io, ctx.arena, target, store_dir, planned.keeps, &failure) catch {
         const what: report.FileFailure = .{ .path = failure.path, .verb = .keep, .renamed = failure.renamed };
         return swapped.stand(planned.keeps[0..failure.kept], &.{}, "could not {f} in the store: {s}", .{ what, reason(failure.err) });
@@ -1291,6 +1298,31 @@ test "a rollback whose marker cannot be written puts the old root back" {
     try testing.expectEqualStrings("rebuilt", try tmp.dir.readFile(io, "vmlinuz-6.18.60_1", &buf));
     try testing.expectEqualStrings("old\n", try tmp.dir.readFile(io, "limine.conf", &buf));
     try testing.expectEqual(0, (try store.listStore(io, arena, tmp.dir)).temporary.len);
+}
+
+test "a rollback that keeps nothing and cannot delete a leftover marker puts the old root back" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try makeScriptedEsp(tmp.dir);
+    try tmp.dir.createDirPath(io, rollback_marker.path ++ "/in-the-way");
+
+    var top_level: ScriptedTopLevel = .{};
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{}, &.{});
+    try testing.expectEqual(Exit.failure, run.exit);
+    try testing.expectEqualStrings(
+        "limen: could not delete /boot/limen/rollback: is a directory, /boot/EFI/limine/limine.conf is unchanged and " ++
+            "/@ is the old root again\n",
+        run.err,
+    );
+    try testing.expectEqualStrings("", run.out);
+    try testing.expectEqual(2, top_level.exchanges);
+    try testing.expect(top_level.destroyed);
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("old\n", try tmp.dir.readFile(io, "limine.conf", &buf));
 }
 
 test "a rollback that cannot keep a replaced file keeps the exchange and names both ways on" {

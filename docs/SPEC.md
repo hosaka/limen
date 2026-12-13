@@ -1255,21 +1255,25 @@ in a warning: `/@/var/lib/machines is a subvolume, which snapshot 4 does not con
    synced, renamed to `<esp>/limen/rollback`, and synced again with both directories. Then each replaced file is
    renamed into the store under its digest, after which the ESP root, the file and the store directory are synced.
    A file whose digest the store holds already stays, and the rename in step 5 replaces it. A run that replaces no
-   file skips this step and writes no marker.
+   file writes no marker. It deletes a marker left over from an earlier rollback instead, if there is one, and
+   syncs `<esp>/limen/`.
 5. Rename the staged files into the ESP root and write limine.conf, as `restore-kernels` does. The kernels block is
    rendered against N's modules, and the snapshots block stays as it is.
 
 Without step 4, the rollback would overwrite the old root's kernel files, often its initramfs of a kernel version
 that both roots have, and `rollback --undo` could not boot the old root with them again. Renaming them instead of
-copying them keeps the space a rollback needs at N's two files. A marker left over from an earlier rollback is
-replaced: check 5 refuses while `<P>.old` exists, so no other rollback can still be undone.
+copying them keeps the space a rollback needs at N's two files. A marker found at step 4 is left over from an
+earlier rollback, for example one whose `<P>.old` was deleted by hand: check 5 refuses while `<P>.old` exists, so no
+other rollback can still be undone. A run that keeps files replaces it, and a run that keeps none deletes it, so the
+marker never lists files of another rollback for `--undo` to put back or for the store to keep. The marker of the
+rollback in progress is deleted only by `rollback --undo` and `rollback --finish`.
 
 The copy is made under the name `<P>.old` and then exchanged with P, so P names a subvolume at every moment, and
 no power cut leaves the normal entry without a root to mount. A failure in steps 1 to 3 deletes what the run made,
-the staged files and the copy, and nothing is changed. A failure to write the marker, or in step 5 of a run that
-keeps no file, before the new limine.conf is renamed into place exchanges the names back, syncs, deletes the copy
-and the staged files not yet renamed, and names the kernel files it restored already, as `restore-kernels` does.
-limine.conf is then unchanged. If putting the old root back fails, the message says where everything is:
+the staged files and the copy, and nothing is changed. A failure to write or delete the marker, or in step 5 of a
+run that keeps no file, before the new limine.conf is renamed into place exchanges the names back, syncs, deletes
+the copy and the staged files not yet renamed, and names the kernel files it restored already, as `restore-kernels`
+does. limine.conf is then unchanged. If putting the old root back fails, the message says where everything is:
 `could not restore /boot/vmlinuz-6.18.60_1: <reason>, and could not put the old root back: <reason>, /@ is a copy of snapshot 4 and /@.old is the old root, boot snapshot 4's entry and run 'limen restore-kernels --force 4'`.
 
 Once the marker is in place, the rollback stands. The marker is the one record of the files that move, so the run

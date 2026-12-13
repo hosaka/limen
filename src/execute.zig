@@ -231,6 +231,23 @@ pub fn writeMarker(io: Io, arena: Allocator, target: state.Target, store_dir: Io
     };
 }
 
+/// Deletes the rollback marker and syncs its directory. An absent marker changes nothing. When it fails,
+/// `failure.syncing` tells whether only the sync after the deletion failed.
+pub fn deleteMarker(io: Io, arena: Allocator, target: state.Target, failure: *Failure) error{Failed}!void {
+    failure.syncing = false;
+    const dir_path = std.fs.path.dirname(rollback_marker.path).?;
+    // A directory fsync needs a real handle, which on this platform means opening it with iterate.
+    var dir = target.esp.openDir(io, dir_path, .{ .iterate = true }) catch |err| return failAt(failure, arena, target, dir_path, err);
+    defer dir.close(io);
+    dir.deleteFile(io, std.fs.path.basename(rollback_marker.path)) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return failAt(failure, arena, target, rollback_marker.path, err),
+    };
+    failure.syncing = true;
+    esp.syncDir(io, dir) catch |err| return failAt(failure, arena, target, dir_path, err);
+    failure.syncing = false;
+}
+
 /// Moves each kept file that the store lacks into the store. One the store holds already stays for the copy over
 /// it to replace.
 pub fn keepReplaced(io: Io, arena: Allocator, target: state.Target, store_dir: Io.Dir, keeps: []const restore.Kept, failure: *Failure) error{Failed}!void {
@@ -706,6 +723,20 @@ test "restoreFiles names a damaged store file" {
     try testing.expectEqual(error.StoreFileDamaged, failure.err);
     try testing.expect(std.mem.endsWith(u8, failure.path, "/initramfs-6.18.60_1.img"));
     try testing.expectEqual(1, failure.restored);
+}
+
+test "deleting the rollback marker accepts an absent one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.createDirPath(io, "limen");
+    var failure: Failure = undefined;
+    try deleteMarker(io, arena_state.allocator(), testTarget(&tmp), &failure);
+    try tmp.dir.writeFile(io, .{ .sub_path = rollback_marker.path, .data = "limen rollback 1\n" });
+    try deleteMarker(io, arena_state.allocator(), testTarget(&tmp), &failure);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, rollback_marker.path, .{}));
 }
 
 test "restores are staged together and published together" {

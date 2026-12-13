@@ -1519,12 +1519,15 @@ Operation = Install
 Operation = Upgrade
 Operation = Remove
 Target = usr/lib/modules/*/vmlinuz
+Target = usr/share/limine/BOOT*.EFI
 
 [Action]
-Description = Updating limen's kernel entries...
+Description = Updating limen's boot entries...
 When = PostTransaction
 Exec = /bin/sh -c 'for limen in /usr/local/bin/limen /usr/bin/limen; do [ -x "$limen" ] && exec "$limen" kernel-hook; done; exit 0'
 ```
+
+The second target makes a limine upgrade run `sync`, which copies the new `BOOT*.EFI` to the ESP (§6.4).
 
 pacman runs `Exec` without a shell, so the loop is wrapped in `/bin/sh -c`. It runs hooks inside the target root,
 so no `--root` is passed. The `95-` prefix orders it after the `90-` install hooks of mkinitcpio and dracut, which
@@ -1543,6 +1546,7 @@ Operation = Install
 Operation = Upgrade
 Operation = Remove
 Target = usr/lib/modules/*/vmlinuz
+Target = usr/share/limine/BOOT*.EFI
 
 [Action]
 Description = Checking that the kernel packages may change...

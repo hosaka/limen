@@ -203,6 +203,8 @@ The Arch scenarios are in `test/vm/arch/scenarios/`:
   reboot boots with dracut's initramfs.
 - `kernel-hook`: a kernel transaction without `limine.conf`, or without the limen binary, leaves the ESP and
   `limine.conf` as they were and the hook reports no failure.
+- `limine-upgrade`: reinstalling `limine` runs the hook, which copies `BOOTX64.EFI` over the ESP's differing one.
+  A second reinstall leaves the ESP's file and `limine.conf` as they were, and the VM reboots.
 - `snapshot-boot`: with limen's mkinitcpio hook and drop-in, a snapper snapshot gets an entry and the VM reboots
   into it. `/` is systemd's volatile overlay over the snapshot's files, the system is `running`, a write to `/`
   works and `limen list` names the booted snapshot. mountinfo does not show the snapshot's btrfs mount under that

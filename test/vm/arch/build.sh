@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Bump to rebuild the image with newer packages: the recipe hash covers this file.
-revision=2
+revision=3
 
 recipe=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=test/vm/lib.sh
@@ -308,6 +308,12 @@ mkdir -p "$mnt/var/lib/pacman" "$mnt/var/cache/pacman/pkg" "$mnt/var/log"
 step "installing the base system"
 # snap-pac's post hook runs in the transaction that installs it, before any snapper config exists.
 SNAP_PAC_SKIP=y bootstrap_pacman -Sy base mkinitcpio limine btrfs-progs openssh efibootmgr dosfstools snapper snap-pac
+# pacman --root keeps its downloads in the bootstrap's cache, and the limine-upgrade scenario reinstalls limine
+# without the network.
+limine_packages=("$bootstrap"/var/cache/pacman/pkg/limine-*.pkg.tar.zst)
+[ "${#limine_packages[@]}" -eq 1 ] && [ -f "${limine_packages[0]}" ] ||
+  error "expected one limine package in the bootstrap's cache, found: ${limine_packages[*]}"
+cp "${limine_packages[0]}" "$mnt/var/cache/pacman/pkg/"
 
 step "configuring snapper"
 # create-config refuses the /.snapshots that already is the @snapshots subvolume, so the config comes from the template.

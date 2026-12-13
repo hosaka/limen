@@ -4,8 +4,9 @@ Operation = Install
 Operation = Upgrade
 Operation = Remove
 Target = usr/lib/modules/*/vmlinuz
+Target = usr/share/limine/BOOT*.EFI
 
 [Action]
-Description = Updating limen's kernel entries...
+Description = Updating limen's boot entries...
 When = PostTransaction
 Exec = /bin/sh -c 'for limen in /usr/local/bin/limen /usr/bin/limen; do [ -x "$limen" ] && exec "$limen" kernel-hook; done; exit 0'

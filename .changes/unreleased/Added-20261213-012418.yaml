@@ -1,3 +1,3 @@
 kind: Added
-body: 'Arch support for kernel entries: limen finds kernels named after their package (`/boot/vmlinuz-linux`), with mkinitcpio or dracut, and `dist/arch/hooks/95-limen.hook` keeps them current.'
+body: 'Arch support for kernel entries: limen finds kernels named after their package (`/boot/vmlinuz-linux`), with mkinitcpio or dracut, and `dist/arch/hooks/95-limen.hook` keeps the kernels and the ESP''s `BOOTX64.EFI` current.'
 time: 2026-12-13T01:24:18.221677594+09:00

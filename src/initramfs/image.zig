@@ -346,6 +346,36 @@ test "NUL padding between parts is skipped" {
     try testing.expectEqualDeep(scanFound(true, true), try scanBytes(arena, image));
 }
 
+test "a reader with the smallest buffer finds what a fixed reader finds" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var filler: std.ArrayList([]const u8) = .empty;
+    for (0..100) |i| try filler.append(arena, try std.fmt.allocPrint(arena, "usr/share/filler/{d}", .{i}));
+    const main_members = try std.mem.concat(arena, []const u8, &.{ filler.items, &.{ unit_path, module_path } });
+    const early = try test_support.initramfsImage(arena, &.{.{ .compression = .none, .members = filler.items }});
+    const nuls: [min_reader_buffer_len + 1000]u8 = @splat(0);
+
+    for ([_]test_support.Compression{ .none, .gzip, .zstd }) |compression| {
+        const main = try test_support.initramfsImage(arena, &.{.{ .compression = compression, .members = main_members }});
+        // The padding is at least a buffer long, so skipping it refills the buffer. Reads of 7 bytes split every
+        // part's head, and each further NUL moves the head one byte against them.
+        for (min_reader_buffer_len..min_reader_buffer_len + 7) |padding_len| {
+            const image = try std.mem.concat(arena, u8, &.{ early, nuls[0..padding_len], main, &nuls });
+            const cut = image[0 .. early.len + padding_len + main.len / 2];
+            try testing.expectEqualDeep(scanFound(true, true), try scanBytes(arena, image));
+            for ([_][]const u8{ image, cut }) |bytes| {
+                for ([_]std.Io.Limit{ .unlimited, .limited(7) }) |read_len| {
+                    var buffer: [min_reader_buffer_len]u8 = undefined;
+                    var reader: testing.Reader = .init(&buffer, &.{.{ .buffer = bytes }});
+                    reader.artificial_limit = read_len;
+                    try testing.expectEqualDeep(try scanBytes(arena, bytes), try scan(arena, &reader.interface, version));
+                }
+            }
+        }
+    }
+}
+
 test "the first compressed part ends the walk" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();

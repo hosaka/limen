@@ -849,3 +849,177 @@ fn fuzzRollback(_: void, smith: *testing.Smith) anyerror!void {
         try testing.expect(entryAt(top, found.old) == .subvolume);
     }
 }
+
+const put_back_names = [_][]const u8{
+    "vmlinuz-linux",
+    "initramfs-linux.img",
+    "vmlinuz-6.18.60_1",
+    "initramfs-6.18.60_1.img",
+    "vmlinuz-6.18.67_1",
+    "initramfs-6.18.67_1.img",
+};
+const put_back_digests = [_]record.Digest{ @splat('a'), @splat('b'), @splat('c'), @splat('d') };
+const header_versions = [_][]const u8{ "7.3.8-arch1-1", "7.3.7-arch1-1", "6.18.60_1" };
+
+fn drawHeaderVersion(smith: *testing.Smith) ?[]const u8 {
+    return if (smith.value(bool)) header_versions[smith.index(header_versions.len)] else null;
+}
+
+/// The one item of `items` named `name`.
+fn onlyNamed(comptime T: type, items: []const T, name: []const u8) !T {
+    var found: ?T = null;
+    for (items) |item| {
+        if (!std.mem.eql(u8, item.name, name)) continue;
+        if (found != null) return error.NameTwice;
+        found = item;
+    }
+    return found orelse error.NameMissing;
+}
+
+fn countNamed(comptime T: type, items: []const T, name: []const u8) usize {
+    var count: usize = 0;
+    for (items) |item| count += @intFromBool(std.mem.eql(u8, item.name, name));
+    return count;
+}
+
+fn expectVersion(expected: ?[]const u8, actual: ?[]const u8) !void {
+    if (expected) |version| {
+        try testing.expectEqualStrings(version, actual orelse return error.VersionMissing);
+    } else {
+        try testing.expect(actual == null);
+    }
+}
+
+test "fuzz: put back copies each listed file once within the free space, and the kernels see the copies" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzPutBack, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+fn fuzzPutBack(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var store_files: std.ArrayList(store.StoreFile) = .empty;
+    for (&put_back_digests) |*digest| {
+        if (smith.value(bool)) try store_files.append(arena, .{ .name = digest[0..store.name_len], .size = smith.value(u32) });
+    }
+    // The marker lists each name once, and an undo lists only the files that the ESP root lacks or holds with another
+    // digest. A store copy is hashed only when the store has a file of its name.
+    var listed: std.ArrayList(Listed) = .empty;
+    for (put_back_names) |name| {
+        if (!smith.value(bool)) continue;
+        const kept = smith.index(put_back_digests.len);
+        const other = (kept + 1 + smith.index(put_back_digests.len - 1)) % put_back_digests.len;
+        const digest = put_back_digests[kept];
+        const in_store = restore.storeFileSize(store_files.items, digest[0..store.name_len]) != null;
+        try listed.append(arena, .{
+            .entry = .{ .name = name, .digest = digest },
+            .esp_digest = if (smith.value(bool)) put_back_digests[other] else null,
+            .store_digest = if (!in_store) null else if (smith.value(bool)) digest else put_back_digests[smith.index(put_back_digests.len)],
+        });
+    }
+    const free: u64 = if (store_files.items.len > 0 and smith.value(bool))
+        store_files.items[smith.index(store_files.items.len)].size -| @as(u64, smith.index(2))
+    else
+        smith.value(u32);
+
+    var largest: u64 = 0;
+    for (listed.items) |file| {
+        largest = @max(largest, restore.storeFileSize(store_files.items, file.entry.digest[0..store.name_len]) orelse 0);
+    }
+    const copies = switch (try planPutBack(arena, listed.items, store_files.items, free)) {
+        .copies => |copies| copies,
+        .problem => |problem| {
+            const unsound = for (listed.items) |file| {
+                const found = file.store_digest orelse break file;
+                if (!std.mem.eql(u8, &found, &file.entry.digest)) break file;
+            } else null;
+            switch (problem) {
+                .store_copy_missing, .store_copy_damaged => |name| {
+                    const first = unsound orelse return error.SoundCopiesRefused;
+                    try testing.expectEqualStrings(first.entry.name, name);
+                    try testing.expectEqual(first.store_digest == null, problem == .store_copy_missing);
+                },
+                .no_space => |space| {
+                    try testing.expect(unsound == null);
+                    try testing.expectEqual(free, space.free);
+                    try testing.expectEqual(largest, space.needed);
+                    try testing.expect(space.needed > space.free);
+                    const named = for (listed.items) |file| {
+                        if (std.mem.eql(u8, file.entry.name, space.name)) break file;
+                    } else return error.NameMissing;
+                    try testing.expectEqual(largest, restore.storeFileSize(store_files.items, named.entry.digest[0..store.name_len]).?);
+                },
+            }
+            return;
+        },
+    };
+    try testing.expectEqual(listed.items.len, copies.len);
+    for (listed.items, copies) |file, copy| {
+        try testing.expectEqualStrings(file.entry.name, copy.name);
+        try testing.expectEqualSlices(u8, &file.entry.digest, &copy.digest);
+        try testing.expectEqualSlices(u8, &file.entry.digest, &file.store_digest.?);
+        try testing.expectEqual(restore.storeFileSize(store_files.items, copy.digest[0..store.name_len]).?, copy.size);
+        if (file.esp_digest) |esp_digest| {
+            try testing.expectEqualSlices(u8, &esp_digest, &copy.replaced.?);
+        } else {
+            try testing.expect(copy.replaced == null);
+        }
+    }
+    try testing.expect(largest <= free);
+
+    // The names of the ESP root are unique, as in a directory listing.
+    var esp_files: std.ArrayList(layout.EspFile) = .empty;
+    for (put_back_names ++ [_][]const u8{"limine.conf"}) |name| {
+        if (smith.value(bool)) try esp_files.append(arena, .{ .name = name, .size = smith.value(u32) });
+    }
+    var versions: std.ArrayList(layout.VmlinuzVersion) = .empty;
+    for (esp_files.items) |file| {
+        if (std.mem.startsWith(u8, file.name, "vmlinuz-") and smith.value(bool)) {
+            try versions.append(arena, .{ .name = file.name, .version = drawHeaderVersion(smith) });
+        }
+    }
+    var headers: std.ArrayList(layout.VmlinuzVersion) = .empty;
+    for (copies) |copy| {
+        if (std.mem.startsWith(u8, copy.name, "vmlinuz-") and smith.value(bool)) {
+            try headers.append(arena, .{ .name = copy.name, .version = drawHeaderVersion(smith) });
+        }
+    }
+    const esp_before = try arena.dupe(layout.EspFile, esp_files.items);
+    const versions_before = try arena.dupe(layout.VmlinuzVersion, versions.items);
+    const input: restore.KernelsInput = .{
+        .conf_text = "",
+        .macro_name = "CMDLINE",
+        .title = "Linux",
+        .esp_files = esp_files.items,
+        .versions_with_modules = &.{},
+        .vmlinuz_versions = versions.items,
+    };
+    const after = try afterPutBack(arena, input, copies, headers.items);
+    try testing.expectEqualDeep(esp_before, esp_files.items);
+    try testing.expectEqualDeep(versions_before, versions.items);
+
+    var added_files: usize = 0;
+    for (copies) |copy| {
+        try testing.expectEqual(copy.size, (try onlyNamed(layout.EspFile, after.esp_files, copy.name)).size);
+        added_files += @intFromBool(countNamed(layout.EspFile, esp_before, copy.name) == 0);
+    }
+    for (esp_before) |file| {
+        if (countNamed(restore.Copy, copies, file.name) > 0) continue;
+        try testing.expectEqual(file.size, (try onlyNamed(layout.EspFile, after.esp_files, file.name)).size);
+    }
+    try testing.expectEqual(esp_before.len + added_files, after.esp_files.len);
+
+    var added_versions: usize = 0;
+    for (headers.items) |header| {
+        try expectVersion(header.version, (try onlyNamed(layout.VmlinuzVersion, after.vmlinuz_versions, header.name)).version);
+        added_versions += @intFromBool(countNamed(layout.VmlinuzVersion, versions_before, header.name) == 0);
+    }
+    for (versions_before) |entry| {
+        if (countNamed(layout.VmlinuzVersion, headers.items, entry.name) > 0) continue;
+        try expectVersion(entry.version, (try onlyNamed(layout.VmlinuzVersion, after.vmlinuz_versions, entry.name)).version);
+    }
+    try testing.expectEqual(versions_before.len + added_versions, after.vmlinuz_versions.len);
+}

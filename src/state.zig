@@ -822,7 +822,7 @@ test "an info.xml that is a directory or larger than 64 KiB is ignored with a wa
     try tmp.dir.createDirPath(testing.io, ".snapshots/4/info.xml");
     try test_support.writeFile(tmp.dir, ".snapshots/5/info.xml", try arena.alloc(u8, 64 * 1024 + 1));
     try test_support.writeFile(tmp.dir, ".snapshots/6/info.xml", "<snapshot><type>single</type><num>6</num><date>2026-12-08 11:37:00</date></snapshot>");
-    const exact = try arena.alloc(u8, @max(64 * 1024, initramfs_image.min_reader_buffer_len));
+    const exact = try arena.alloc(u8, 64 * 1024);
     @memset(exact, '\n');
     const head = "<snapshot><type>single</type><num>7</num><date>2026-12-08 11:37:00</date></snapshot>";
     @memcpy(exact[0..head.len], head);

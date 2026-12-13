@@ -987,17 +987,19 @@ hook again.
 `restore-kernels N` is the recovery step for a rollback to snapshot N, where `/` will contain N's modules but
 the ESP has newer kernels. It takes exactly one snapshot number, because a rollback is to one snapshot.
 
-On the layout that names kernels after their package it refuses with `restore-kernels does not support kernels named after their package yet, nothing was changed`.
-
-It runs in any boot: in a snapshot boot of N, which is where it is normally run (see
-[appendix 17.5](#175-manual-rollback-replace-method)), in a snapshot boot of another snapshot, in a normal boot,
-and with `--root`, for example from a rescue system with the snapshots subvolume mounted under the root. It acts
-on N's files, not on the booted system. After a run in a normal boot, the next kernel hook or `sync` renders the
-kernels block against the live root's modules again.
+It runs in a snapshot boot, which is where it is normally run (see
+[appendix 17.5](#175-manual-rollback-replace-method)), after a rollback's swap before the reboot (the booted root
+is then the replaced one), and with `--root`, for example from a rescue system with the snapshots subvolume mounted
+under the root. In a normal boot of the running system it refuses with `restore-kernels runs in a snapshot boot, to
+roll back from this boot run 'limen rollback N', nothing was changed`, because it would overwrite the kernel that
+the normal entry boots. It acts on N's files, not on the booted system.
 
 Under the lock it reads limine.conf, `records/N`, the store listing, N's kernel versions with modules, the ESP
-root listing, the BLAKE2b-512 digests of the record kernel's `<esp>/vmlinuz-<ver>` and
-`<esp>/initramfs-<ver>.img` where they exist, and the ESP's free space. N's versions come from
+root listing, the BLAKE2b-512 digests of the record kernel's two ESP files where they exist, and the ESP's free
+space. On the layout named after packages it also reads N's `pkgbase` files and the boot header versions of the ESP's
+`vmlinuz-*` files. The ESP files of the record's kernel are `<esp>/vmlinuz-<ver>` and `<esp>/initramfs-<ver>.img`,
+or on that layout `<esp>/vmlinuz-<p>` and `<esp>/initramfs-<p>.img` with `<p>` the first line of
+`<snapshots_dir>/N/snapshot/usr/lib/modules/<ver>/pkgbase`. N's versions come from
 `<snapshots_dir>/N/snapshot/usr/lib/modules`, with `modules.builtin` as the marker, as capture reads them. When
 that directory cannot be read, the run fails and names it. That is the case with the nested layout in a snapshot
 boot, where `/.snapshots` lies inside the overlay, so the rollback needs the snapshots in their own subvolume
@@ -1016,9 +1018,11 @@ Then it checks, in this order, and the first check that fails ends the run with 
 3. `records/N` exists (`snapshot N has no stored kernel, <esp>/limen/records/N does not exist`), and its kernel
    is a plain file name, so that its files stay in the ESP root.
 4. N has modules for the record's kernel. Otherwise the record belongs to an older snapshot whose number snapper
-   reused ([section 8.5](#85-space-guard-and-pruning)).
+   reused ([section 8.5](#85-space-guard-and-pruning)). On the layout named after packages, N's modules for that
+   kernel also name a package (`snapshot N names no package for its stored kernel <ver> in
+   <snapshots_dir>/N/snapshot/usr/lib/modules/<ver>/pkgbase`).
 5. Both store files of the record exist.
-6. For `<esp>/vmlinuz-<ver>` and `<esp>/initramfs-<ver>.img` each: an absent file is copied, a file whose digest
+6. For each of the two ESP files: an absent file is copied, a file whose digest
    equals the record's is left as it is, and a different file fails the run
    (`<esp>/initramfs-<ver>.img differs from snapshot N's, re-run with --force to replace it`) unless `--force`
    is given, which copies over it. When the snapshot's kernel version is still on the ESP, its initramfs has
@@ -1028,7 +1032,8 @@ Then it checks, in this order, and the first check that fails ends the run with 
    and in a snapshot boot limen could not free space anyway. An overwrite with `--force` still needs room for the
    new file, because the old one is only replaced by the final rename.
 
-The kernels block is rendered from the ESP root as it will be after the copies and from N's versions instead of
+The kernels block is rendered from the ESP root as it will be after the copies, with a copied vmlinuz taking the
+record's kernel as its header version, and from N's versions and packages instead of
 the live root's, so the default entry boots a kernel that the rolled-back root has modules for: the newest kernel
 on the ESP that N has modules for, normally N's own. The others that N has modules for stay in the other kernels directory, the
 rest are skipped with a warning. The snapshots block, everything outside the blocks, the EFI binary, the records

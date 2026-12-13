@@ -27,6 +27,10 @@ pub const Input = struct {
     existing: Existing,
     free: u64,
     force: bool,
+    /// The packages of the modules in snapshot `num`.
+    pkgbases: []const layout.Pkgbase = &.{},
+    /// The ESP's `vmlinuz-*` files with their boot header version, read when `pkgbases` is not empty.
+    vmlinuz_versions: []const layout.VmlinuzVersion = &.{},
 };
 
 /// `name` is the file's name in the ESP root; the source is the store file `digest[0..store.name_len]`.
@@ -55,6 +59,8 @@ pub const Problem = union(enum) {
     no_record,
     unusable_kernel_name: []const u8,
     no_modules: []const u8,
+    /// The record's kernel, which no `pkgbase` file of the snapshot's modules names a package for.
+    no_package: []const u8,
     /// The store file's name, relative to the store directory.
     store_file_missing: []const u8,
     /// The ESP root name.
@@ -91,6 +97,9 @@ pub const KernelsInput = struct {
     title: []const u8,
     esp_files: []const layout.EspFile,
     versions_with_modules: []const []const u8,
+    /// The packages of the modules of the root being planned for.
+    pkgbases: []const layout.Pkgbase = &.{},
+    vmlinuz_versions: []const layout.VmlinuzVersion = &.{},
 };
 
 pub const Kernels = struct { sync_input: plan_mod.SyncInput, plan: plan_mod.Plan };
@@ -104,6 +113,8 @@ pub fn planKernels(arena: Allocator, input: KernelsInput) Allocator.Error!?Kerne
         .discovery = try layout.discover(arena, .{
             .esp_files = input.esp_files,
             .versions_with_modules = input.versions_with_modules,
+            .pkgbases = input.pkgbases,
+            .vmlinuz_versions = input.vmlinuz_versions,
         }),
         .efi = &.{},
         // The restore runs in a snapshot boot too, and it leaves the snapshots block, the records and the store as
@@ -130,7 +141,8 @@ pub fn planRestore(arena: Allocator, input: Input) Allocator.Error!Result {
     if (!usableKernelName(stored.kernel)) return .{ .problem = .{ .unusable_kernel_name = stored.kernel } };
     if (!layout.hasModules(input.versions_with_modules, stored.kernel)) return .{ .problem = .{ .no_modules = stored.kernel } };
 
-    const names = try layout.kernelFiles(arena, stored.kernel);
+    const names = try layout.targetFiles(arena, layoutInput(input), stored.kernel) orelse
+        return .{ .problem = .{ .no_package = stored.kernel } };
     const files = [_]KernelFile{
         .{ .name = names.vmlinuz, .digest = stored.vmlinuz, .existing = input.existing.vmlinuz },
         .{ .name = names.initramfs, .digest = stored.initramfs, .existing = input.existing.initramfs },
@@ -160,12 +172,15 @@ pub fn planRestore(arena: Allocator, input: Input) Allocator.Error!Result {
     for (copies.items) |copy| needed += copy.size;
     if (needed > input.free) return .{ .problem = .{ .no_space = .{ .needed = needed, .free = input.free } } };
 
+    const after = try filesAfterCopies(arena, input, copies.items, names.vmlinuz, stored.kernel);
     const kernels = try planKernels(arena, .{
         .conf_text = input.conf_text,
         .macro_name = input.macro_name,
         .title = input.title,
-        .esp_files = try filesAfterCopies(arena, input.esp_files, copies.items),
+        .esp_files = after.esp_files,
         .versions_with_modules = input.versions_with_modules,
+        .pkgbases = input.pkgbases,
+        .vmlinuz_versions = after.vmlinuz_versions,
     }) orelse return .{ .problem = .no_kernels };
     return .{ .ok = .{
         .copies = copies.items,
@@ -183,10 +198,25 @@ fn storeFileSize(files: []const store.StoreFile, name: []const u8) ?u64 {
     return null;
 }
 
-fn filesAfterCopies(arena: Allocator, esp_files: []const layout.EspFile, copies: []const Copy) Allocator.Error![]const layout.EspFile {
+fn layoutInput(input: Input) layout.Input {
+    return .{
+        .esp_files = input.esp_files,
+        .versions_with_modules = input.versions_with_modules,
+        .pkgbases = input.pkgbases,
+        .vmlinuz_versions = input.vmlinuz_versions,
+    };
+}
+
+const AfterCopies = struct { esp_files: []const layout.EspFile, vmlinuz_versions: []const layout.VmlinuzVersion };
+
+// A copied vmlinuz carries the record's kernel in its header.
+fn filesAfterCopies(arena: Allocator, input: Input, copies: []const Copy, vmlinuz_name: []const u8, kernel: []const u8) Allocator.Error!AfterCopies {
     var files: std.ArrayList(layout.EspFile) = .empty;
-    try files.appendSlice(arena, esp_files);
+    try files.appendSlice(arena, input.esp_files);
+    var headers: std.ArrayList(layout.VmlinuzVersion) = .empty;
+    try headers.appendSlice(arena, input.vmlinuz_versions);
     next_copy: for (copies) |copy| {
+        if (input.pkgbases.len > 0 and std.mem.eql(u8, copy.name, vmlinuz_name)) try setHeaderVersion(arena, &headers, copy.name, kernel);
         for (files.items) |*file| {
             if (std.mem.eql(u8, file.name, copy.name)) {
                 file.size = copy.size;
@@ -195,7 +225,17 @@ fn filesAfterCopies(arena: Allocator, esp_files: []const layout.EspFile, copies:
         }
         try files.append(arena, .{ .name = copy.name, .size = copy.size });
     }
-    return files.items;
+    return .{ .esp_files = files.items, .vmlinuz_versions = headers.items };
+}
+
+fn setHeaderVersion(arena: Allocator, headers: *std.ArrayList(layout.VmlinuzVersion), name: []const u8, ver: []const u8) Allocator.Error!void {
+    for (headers.items) |*header| {
+        if (std.mem.eql(u8, header.name, name)) {
+            header.version = ver;
+            return;
+        }
+    }
+    try headers.append(arena, .{ .name = name, .version = ver });
 }
 
 const digest_vmlinuz: record.Digest = @splat('a');
@@ -369,6 +409,15 @@ test "refusals come in order" {
     try testing.expectEqualStrings("vmlinuz-6.18.60_1", (try planRestore(arena, input)).problem.differs);
     input.force = true;
     try testing.expectEqual(15, (try planRestore(arena, input)).problem.no_space.needed);
+}
+
+test "a pkgbase record without a package fails with no_package" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var input = testInput();
+    input.pkgbases = &.{.{ .version = "6.18.67_1", .name = "linux" }};
+    const result = try planRestore(arena_state.allocator(), input);
+    try testing.expectEqualStrings("6.18.60_1", result.problem.no_package);
 }
 
 test "copies that fill the free space exactly fit" {

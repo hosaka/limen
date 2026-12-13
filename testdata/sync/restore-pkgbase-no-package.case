@@ -1,0 +1,49 @@
+--- tree
+boot/initramfs-linux.img <<< initramfs 7.3.8-arch1-1
+usr/lib/modules/7.3.7-arch1-1/modules.builtin
+run/
+var/log/
+boot/limen/store/35df6fe448fda07c4b24d651098d03e1 <<< initramfs 7.3.7-arch1-1
+.snapshots/12/info.xml <<< <?xml version="1.0"?><snapshot><type>single</type><num>12</num><date>2026-12-01 09:00:00</date><description>before update</description><cleanup>number</cleanup></snapshot>
+.snapshots/12/snapshot/usr/lib/modules/7.3.7-arch1-1/modules.builtin
+.snapshots/12/snapshot/usr/lib/modules/7.3.6-arch1-1/modules.builtin
+.snapshots/12/snapshot/usr/lib/modules/7.3.6-arch1-1/pkgbase <<< linux
+--- file boot/limen/records/12
+limen 1
+kernel 7.3.7-arch1-1
+vmlinuz d3ecdcff92a1b0d7a279d35a8b938a558fe1caed6f81ccf7a99948395c944136a948c5d7a07b1fc0953511312f14b4f12156a99bd2aed253359e4f257601a655
+initramfs 35df6fe448fda07c4b24d651098d03e168840f3659b32988e6af1a10e389fac99d4952537529e61ad78dd929402819c0f41a71113d86c4037b927c39329cc4e8
+--- mountinfo
+28 1 0:50 / / rw,relatime - overlay overlay rw,lowerdir=/run/rootfsbase,upperdir=/run/overlayfs,workdir=/run/ovlwork
+33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
+35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=259,subvol=/@snapshots
+--- cmdline
+root=UUID=abc rootflags=subvol=/@snapshots/12/snapshot rw quiet rd.overlay=1
+--- command
+restore-kernels 12
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 7.3.8-arch1-1 (linux)
+    protocol: linux
+    path: boot():/vmlinuz-linux
+    module_path: boot():/initramfs-linux.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+# BEGIN limen snapshots
+# END limen snapshots
+
+/Windows
+    protocol: efi
+--- bzimage boot/limen/store/d3ecdcff92a1b0d7a279d35a8b938a55
+7.3.7-arch1-1
+--- bzimage boot/vmlinuz-linux
+7.3.8-arch1-1
+--- error
+limen: snapshot 12 names no package for its stored kernel 7.3.7-arch1-1 in /.snapshots/12/snapshot/usr/lib/modules/7.3.7-arch1-1/pkgbase, nothing was changed
+--- log
+restore-kernels: error: snapshot 12 names no package for its stored kernel 7.3.7-arch1-1 in /.snapshots/12/snapshot/usr/lib/modules/7.3.7-arch1-1/pkgbase, nothing was changed

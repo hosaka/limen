@@ -14,11 +14,11 @@ kernel 6.18.60_1
 vmlinuz f69997d628e7fd613d62a7a2f9503c8a68d5e5ca9571ae18cef450237a6fffafec17f59e0fb135a5106ba3d3d179ff9c83dcdec7dc39c5dba2e7701b34b0722a
 initramfs 7b240eedc600957ebeb0e2b9b1c8b57a77267143a90e44e43842991414f0b2e42878083176310a96f632b47fa0a45a715e26e26b446a20f0422921b85ea2a63f
 --- mountinfo
-28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@
+28 1 0:50 / / rw,relatime - overlay overlay rw,lowerdir=/run/rootfsbase,upperdir=/run/overlayfs,workdir=/run/ovlwork
 33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
 35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=259,subvol=/@snapshots
 --- cmdline
-root=UUID=abc rootflags=subvol=/@,subvolid=256 rw quiet
+root=UUID=abc rootflags=subvol=/@snapshots/12/snapshot rw quiet rd.overlay=1
 --- command
 restore-kernels 12
 --- limine.conf
@@ -48,6 +48,6 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@,subvolid=256 rw quiet
 /Windows
     protocol: efi
 --- error
-limen: ${CMDLINE} in /boot/EFI/limine/limine.conf names the root subvolume by its id, which a rollback changes, use rootflags=subvol=/@ instead of subvolid=, nothing was changed
+limen: ${CMDLINE} in /boot/EFI/limine/limine.conf names the root subvolume by its id, which a rollback changes, use rootflags=subvol=<root subvolume> instead of subvolid=, nothing was changed
 --- log
-restore-kernels: error: ${CMDLINE} in /boot/EFI/limine/limine.conf names the root subvolume by its id, which a rollback changes, use rootflags=subvol=/@ instead of subvolid=, nothing was changed
+restore-kernels: error: ${CMDLINE} in /boot/EFI/limine/limine.conf names the root subvolume by its id, which a rollback changes, use rootflags=subvol=<root subvolume> instead of subvolid=, nothing was changed

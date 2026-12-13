@@ -499,14 +499,24 @@ fn hashIfPresent(io: Io, arena: Allocator, target: Target, name: []const u8, fai
 
 // A kernel name that is no plain file name would point the hashing outside the ESP root. The planner refuses such a
 // record, so its files are not opened.
-fn readExisting(io: Io, arena: Allocator, target: Target, stored: ?record.Record, failure: *ReadFailure) !restore.Existing {
+fn readExisting(io: Io, arena: Allocator, target: Target, stored: ?record.Record, input: layout.Input, failure: *ReadFailure) !restore.Existing {
     const kernel = (stored orelse return .{}).kernel;
     if (!restore.usableKernelName(kernel)) return .{};
-    const names = try layout.kernelFiles(arena, kernel);
+    const names = try layout.targetFiles(arena, input, kernel) orelse return .{};
     return .{
         .vmlinuz = try hashIfPresent(io, arena, target, names.vmlinuz, failure),
         .initramfs = try hashIfPresent(io, arena, target, names.initramfs, failure),
     };
+}
+
+fn readSnapshotPkgbases(io: Io, arena: Allocator, target: Target, config: Config, num: u32, versions: []const []const u8, failure: *ReadFailure) ![]const layout.Pkgbase {
+    const snapshots_dir = std.mem.trimEnd(u8, relative(config.snapshots_dir), "/");
+    const snapshot_path = try std.fmt.allocPrint(arena, "{s}/{d}/{s}", .{ snapshots_dir, num, snapshots.snapshot_leaf });
+    const snapshot_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ target.root_display, snapshot_path });
+    const snapshot_root = target.root.openDir(io, snapshot_path, .{}) catch |err|
+        return noteFailure(failure, arena, &.{snapshot_display}, err);
+    defer snapshot_root.close(io);
+    return readPkgbases(io, arena, snapshot_root, snapshot_display, versions, failure);
 }
 
 /// Reads what restoring snapshot `num`'s kernel plans from, with `force` off.
@@ -527,7 +537,14 @@ pub fn readRestoreInput(
         return noteFailure(failure, arena, &.{try espDisplayPath(arena, target, store.store_dir)}, err);
     const versions = try listVersionsInSnapshot(io, arena, target, config, num, failure);
     const esp_root = try listFiles(io, arena, target.esp, target.esp_display, failure);
-    const existing = try readExisting(io, arena, target, stored, failure);
+    const pkgbases = try readSnapshotPkgbases(io, arena, target, config, num, versions, failure);
+    const headers = if (pkgbases.len > 0) try readVmlinuzVersions(io, arena, target, esp_root, failure) else &.{};
+    const existing = try readExisting(io, arena, target, stored, .{
+        .esp_files = esp_root,
+        .versions_with_modules = versions,
+        .pkgbases = pkgbases,
+        .vmlinuz_versions = headers,
+    }, failure);
     const space = space_override orelse esp_files.space(target.esp) catch |err|
         return noteFailure(failure, arena, &.{target.esp_display}, err);
     return .{
@@ -542,6 +559,8 @@ pub fn readRestoreInput(
         .existing = existing,
         .free = space.free,
         .force = false,
+        .pkgbases = pkgbases,
+        .vmlinuz_versions = headers,
     };
 }
 
@@ -556,12 +575,18 @@ pub fn readKernelsInput(
     system_display: []const u8,
     failure: *ReadFailure,
 ) !restore.KernelsInput {
+    const title = try readTitle(io, arena, target.root, target.root_display, config, failure);
+    const files = try listFiles(io, arena, target.esp, target.esp_display, failure);
+    const versions = try readVersionsWithModules(io, arena, system, system_display, failure);
+    const pkgbases = try readPkgbases(io, arena, system, system_display, versions, failure);
     return .{
         .conf_text = conf_text,
         .macro_name = config.cmdline_macro,
-        .title = try readTitle(io, arena, target.root, target.root_display, config, failure),
-        .esp_files = try listFiles(io, arena, target.esp, target.esp_display, failure),
-        .versions_with_modules = try readVersionsWithModules(io, arena, system, system_display, failure),
+        .title = title,
+        .esp_files = files,
+        .versions_with_modules = versions,
+        .pkgbases = pkgbases,
+        .vmlinuz_versions = if (pkgbases.len > 0) try readVmlinuzVersions(io, arena, target, files, failure) else &.{},
     };
 }
 

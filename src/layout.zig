@@ -67,6 +67,14 @@ pub fn liveFiles(arena: Allocator, input: Input, ver: []const u8) Allocator.Erro
     };
 }
 
+/// The names kernel `ver` gets under the layout of `input`'s root, null when the root names no package for it.
+pub fn targetFiles(arena: Allocator, input: Input, ver: []const u8) Allocator.Error!?KernelFiles {
+    return switch (variant(input)) {
+        .versioned => try kernelFiles(arena, ver),
+        .pkgbase => try pkgbase.targetFiles(arena, input, ver),
+    };
+}
+
 pub fn kernelFileName(name: []const u8) ?KernelFileName {
     return shared.kernelFileName(name);
 }
@@ -211,6 +219,32 @@ test "live files on pkgbase follow the header version" {
     try testing.expectEqualStrings("vmlinuz-linux-lts", lts.vmlinuz);
     try testing.expectEqualStrings("initramfs-linux-lts.img", lts.initramfs);
     try testing.expect(try liveFiles(arena, input, "6.12.1-1-lts") == null);
+}
+
+test "targets on pkgbase take the package of the snapshot's modules" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const input = try buildPkgbaseInput(
+        arena,
+        &.{},
+        &.{ "7.3.7-arch1-1", "6.18.67-1-lts" },
+        &.{ .{ .version = "7.3.7-arch1-1", .name = "linux" }, .{ .version = "6.18.67-1-lts", .name = "linux-lts" } },
+        &.{},
+    );
+    const lts = (try targetFiles(arena, input, "6.18.67-1-lts")).?;
+    try testing.expectEqualStrings("vmlinuz-linux-lts", lts.vmlinuz);
+    try testing.expectEqualStrings("initramfs-linux-lts.img", lts.initramfs);
+    try testing.expect(try targetFiles(arena, input, "6.12.1-1-lts") == null);
+}
+
+test "targets on versioned take the version" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const files = (try targetFiles(arena, try buildInput(arena, &.{}, &.{}), "6.18.67_1")).?;
+    try testing.expectEqualStrings("vmlinuz-6.18.67_1", files.vmlinuz);
+    try testing.expectEqualStrings("initramfs-6.18.67_1.img", files.initramfs);
 }
 
 test "kernels named after their package take the version of their header" {

@@ -56,6 +56,17 @@ pub fn liveFiles(arena: Allocator, input: layout.Input, ver: []const u8) Allocat
     return null;
 }
 
+pub fn targetFiles(arena: Allocator, input: layout.Input, ver: []const u8) Allocator.Error!?layout.KernelFiles {
+    for (input.pkgbases) |entry| {
+        if (!std.mem.eql(u8, entry.version, ver)) continue;
+        return .{
+            .vmlinuz = try std.fmt.allocPrint(arena, "{s}{s}", .{ vmlinuz_prefix, entry.name }),
+            .initramfs = try versioned.initramfsName(arena, entry.name),
+        };
+    }
+    return null;
+}
+
 fn fixture(files: []const layout.EspFile, versions: []const layout.VmlinuzVersion, with_modules: []const []const u8, pkgbases: []const layout.Pkgbase) layout.Input {
     return .{ .esp_files = files, .versions_with_modules = with_modules, .pkgbases = pkgbases, .vmlinuz_versions = versions };
 }

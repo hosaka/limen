@@ -26,7 +26,9 @@ const RestoreJob = struct {
     force: bool,
 
     pub fn run(self: RestoreJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
-        if (refusesPackageNamedKernels(ctx, target, "restore-kernels", outcome)) return .failure;
+        if (env.booted == .normal and ctx.live != null) {
+            return outcome.refuse(ctx, .interactive, "restore-kernels runs in a snapshot boot, to roll back from this boot run 'limen rollback {d}', nothing was changed", .{self.num});
+        }
         const planned = readAndPlanRestore(ctx, target, conf, env, self.num, self.force, outcome) orelse return .failure;
         const preface = restorePreface(ctx.arena, target, self.num, planned) catch return report.failOutOfMemory(ctx, outcome);
 
@@ -157,6 +159,11 @@ pub fn describeProblem(
             arena,
             "snapshot {d} has no modules for its stored kernel {s}, the record belongs to an older snapshot with the same number",
             .{ num, kernel },
+        ),
+        .no_package => |kernel| std.fmt.allocPrint(
+            arena,
+            "snapshot {d} names no package for its stored kernel {s} in {s}/{d}/{s}/{s}/{s}/pkgbase",
+            .{ num, kernel, std.mem.trimEnd(u8, ctx.config.snapshots_dir, "/"), num, snapshots.snapshot_leaf, layout.modules_dir, kernel },
         ),
         .store_file_missing => |name| std.fmt.allocPrint(arena, "the store file {s} of snapshot {d} is missing", .{
             try state.espDisplayPath(arena, target, try std.fmt.allocPrint(arena, "{s}/{s}", .{ store.store_dir, name })),

@@ -225,8 +225,10 @@ The Arch scenarios are in `test/vm/arch/scenarios/`:
   `rollback --undo` puts the upgraded files back and the next reboot boots them. A second rollback is refused until
   `--finish` deletes the copy the undo left in `/@.old`. After it and its reboot, `--finish` deletes the marker and
   the old root.
-- `rollback-other-kernels`: with `linux-lts` installed after a snapshot, the rollback to it drops the `linux-lts`
-  entry, the reboot boots the snapshot's files, and `--finish` deletes `linux-lts`'s files from the ESP.
+- `rollback-other-kernels`: after the README's step that replaces systemd's two subvolumes with directories, and
+  with `linux-lts` installed after a snapshot, the rollback to it warns about no nested subvolume and drops the
+  `linux-lts` entry, the reboot boots the snapshot's files without making the subvolumes again, and `--finish`
+  deletes `linux-lts`'s files from the ESP with nothing moved.
 - `restore-kernels`: after a `linux` upgrade, `limen restore-kernels` refuses in a normal boot. In a boot of the
   snapshot's entry it refuses because the ESP's files differ from the snapshot's, and with `--force` writes the
   snapshot's files and makes its kernel the default.

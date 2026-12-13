@@ -254,6 +254,18 @@ arch_move_nested_subvolumes() {
   vm_ok "umount /mnt"
 }
 
+# arch_replace_nested_subvolumes: the README's step before a first rollback, plain directories in place of the
+# subvolumes systemd made.
+arch_replace_nested_subvolumes() {
+  vm_ok "btrfs subvolume delete /var/lib/machines /var/lib/portables && mkdir -m 0700 /var/lib/machines /var/lib/portables"
+}
+
+# arch_assert_no_nested_subvolumes <when>
+arch_assert_no_nested_subvolumes() {
+  vm_ok "btrfs subvolume list -o /" || return
+  assert_eq "" "$VM_STDOUT" "the subvolumes nested in the root $1"
+}
+
 # arch_assert_old_root_gone <when>
 arch_assert_old_root_gone() {
   arch_mount_top_level || return

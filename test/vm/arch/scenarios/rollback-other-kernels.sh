@@ -7,6 +7,7 @@ conf=/boot/EFI/limine/limine.conf
 with_lts=$RUN_DIR/with-lts.conf
 expected=$RUN_DIR/expected-rolled-back.conf
 
+arch_replace_nested_subvolumes
 arch_install_snapshot_support
 N=$(arch_create_snapshot other-kernels)
 arch_install_local linux-lts
@@ -24,8 +25,7 @@ limen: $conf updated, previous version in limine.conf.old
 limen: reboot into the Arch Linux entry now, changes made before the reboot stay in /@.old
 limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back" \
   "$VM_STDOUT" "the output of limen rollback $N"
-assert_eq "$(arch_nested_warnings "$N")
-limen: warning: skipped /boot/vmlinuz-linux-lts: no modules for $L" "$VM_STDERR" "the errors of limen rollback $N"
+assert_eq "limen: warning: skipped /boot/vmlinuz-linux-lts: no modules for $L" "$VM_STDERR" "the errors of limen rollback $N"
 vm_copy_out "$conf" "$RUN_DIR/rolled-back.conf"
 assert_files_eq "$expected" "$RUN_DIR/rolled-back.conf" "limine.conf after limen rollback $N"
 
@@ -37,8 +37,8 @@ marker=$(vm_ok "cat $arch_snapshot_marker")
 assert_eq "$expected_marker" "$marker" "$arch_snapshot_marker after the rollback"
 vm_run "pacman -Q linux-lts"
 assert_eq 1 "$VM_STATUS" "the status of 'pacman -Q linux-lts' after the rollback"
+arch_assert_no_nested_subvolumes "after the rollback's boot"
 
-arch_move_nested_subvolumes
 finished=$(vm_ok "limen rollback --finish --yes")
 assert_eq "limen: deleted /boot/vmlinuz-linux-lts and /boot/initramfs-linux-lts.img (no modules for $L)
 limen: deleted the old root /@.old" "$(sed -n 1,2p <<<"$finished")" "the first lines of limen rollback --finish"

@@ -1,0 +1,85 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+boot/vmlinuz-6.18.60_1 <<< vmlinuz 6.18.60_1
+boot/initramfs-6.18.60_1.img <<< initramfs 6.18.60_1
+usr/lib/modules/6.18.60_1/modules.builtin
+run/
+boot/limen/store/894e2a8dce880e6ebac13976b2f909e4 <<< initramfs 6.18.60_1 rebuilt
+var/log/
+.snapshots/
+top/@/etc/marker <<< copy of 12
+top/@/usr/lib/modules/6.18.60_1/modules.builtin
+top/@.old/etc/marker <<< old root
+top/@.old/usr/lib/modules/6.18.67_1/modules.builtin
+top/@.old/usr/lib/modules/6.18.60_1/modules.builtin
+--- file boot/limen/rollback
+limen rollback 1
+replaced initramfs-6.18.60_1.img 894e2a8dce880e6ebac13976b2f909e4f7f6895eccaf8dfcaacc6ce50f915bab1b2936dffd7e7202f29a151152cd6f5aacc9562c478d6adcd8c4b8bdf4985a1d
+--- top level
+subvolume /@ 262
+subvolume /@.old 256
+--- mountinfo
+28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=262,subvol=/@
+33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
+35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=259,subvol=/@snapshots
+--- cmdline
+root=UUID=abc rootflags=subvol=/@ rw quiet
+--- command
+--dry-run rollback --undo
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.60_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.60_1
+    module_path: boot():/initramfs-6.18.60_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- expected
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.60_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.60_1
+    module_path: boot():/initramfs-6.18.60_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- stdout
+limen: would put /@.old back as /@ and keep the current /@ as /@.old
+limen: would put back /boot/initramfs-6.18.60_1.img from the store
+limen: kernel 6.18.67_1 is the default, other: 6.18.60_1
+limen: /boot/EFI/limine/limine.conf would change to:
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+/Linux (other kernels)
+//6.18.60_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.60_1
+    module_path: boot():/initramfs-6.18.60_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- stderr

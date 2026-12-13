@@ -157,16 +157,17 @@ pub fn writeFailure(failure: execute_mod.Failure) FileFailure {
 
 pub const FileFailure = struct {
     path: []const u8,
-    verb: enum { write, restore, keep },
+    verb: enum { write, restore, keep, put_back },
     renamed: bool,
 
     pub fn format(self: FileFailure, w: *Io.Writer) Io.Writer.Error!void {
-        const base, const gerund = switch (self.verb) {
-            .write => .{ "write", "writing" },
-            .restore => .{ "restore", "restoring" },
-            .keep => .{ "keep", "keeping" },
+        const base, const done_by = switch (self.verb) {
+            .write => .{ "write", "writing it" },
+            .restore => .{ "restore", "restoring it" },
+            .keep => .{ "keep", "keeping it" },
+            .put_back => .{ "put back", "putting it back" },
         };
-        if (self.renamed) return w.print("sync {s} after {s} it", .{ self.path, gerund });
+        if (self.renamed) return w.print("sync {s} after {s}", .{ self.path, done_by });
         return w.print("{s} {s}", .{ base, self.path });
     }
 };
@@ -180,6 +181,8 @@ test "a file failure reads as a sync only once the rename landed" {
         .{ .{ .path = "/boot/b", .verb = .restore, .renamed = true }, "sync /boot/b after restoring it" },
         .{ .{ .path = "/boot/c", .verb = .keep, .renamed = false }, "keep /boot/c" },
         .{ .{ .path = "/boot/c", .verb = .keep, .renamed = true }, "sync /boot/c after keeping it" },
+        .{ .{ .path = "/boot/d", .verb = .put_back, .renamed = false }, "put back /boot/d" },
+        .{ .{ .path = "/boot/d", .verb = .put_back, .renamed = true }, "sync /boot/d after putting it back" },
     };
     for (cases) |case| {
         try testing.expectEqualStrings(case[1], try std.fmt.bufPrint(&buf, "{f}", .{case[0]}));

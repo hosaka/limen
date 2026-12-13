@@ -49,16 +49,23 @@ pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf,
     failure.kept = 0;
     failure.keeping = false;
     failure.renamed = false;
-    if (p.interim_conf) |interim| return executeFreeingFirst(io, arena, target, conf, p, interim, failure);
-
-    // limine.conf may only name files that exist (invariant 12.1.3): what it will name lands first, what it
-    // no longer names goes last.
-    // A replaced file must be gone before its restore is copied, which only the two-phase order does.
-    std.debug.assert(p.store_replaces.len == 0);
-    try writeStore(io, arena, target, p, failure);
-    try writeEfi(io, arena, conf, p, failure);
-    if (p.new_conf) |new_conf| try replaceConf(io, arena, conf, p.current_conf, new_conf, true, failure);
-    try deleteUnreferenced(io, arena, target, p, failure);
+    if (p.interim_conf) |interim| {
+        try executeFreeingFirst(io, arena, target, conf, p, interim, failure);
+    } else {
+        // limine.conf may only name files that exist (invariant 12.1.3): what it will name lands first, what it
+        // no longer names goes last.
+        // A replaced file must be gone before its restore is copied, which only the two-phase order does.
+        std.debug.assert(p.store_replaces.len == 0);
+        try writeStore(io, arena, target, p, failure);
+        try writeEfi(io, arena, conf, p, failure);
+        if (p.new_conf) |new_conf| try replaceConf(io, arena, conf, p.current_conf, new_conf, true, failure);
+        try deleteUnreferenced(io, arena, target, p, failure);
+    }
+    // The marker records the rollback until the run that ends it has done everything else.
+    if (p.delete_marker) {
+        failure.deleting = true;
+        try deleteMarker(io, arena, target, failure);
+    }
 }
 
 // Copying the new store files before deleting the freed ones would let free space dip below the reserve by up to
@@ -231,13 +238,16 @@ pub fn writeMarker(io: Io, arena: Allocator, target: state.Target, store_dir: Io
     };
 }
 
-/// Deletes the rollback marker and syncs its directory. An absent marker changes nothing. When it fails,
-/// `failure.syncing` tells whether only the sync after the deletion failed.
+/// Deletes the rollback marker and syncs its directory. An absent marker, or an absent `limen/`, changes nothing. When
+/// it fails, `failure.syncing` tells whether only the sync after the deletion failed.
 pub fn deleteMarker(io: Io, arena: Allocator, target: state.Target, failure: *Failure) error{Failed}!void {
     failure.syncing = false;
     const dir_path = std.fs.path.dirname(rollback_marker.path).?;
     // A directory fsync needs a real handle, which on this platform means opening it with iterate.
-    var dir = target.esp.openDir(io, dir_path, .{ .iterate = true }) catch |err| return failAt(failure, arena, target, dir_path, err);
+    var dir = target.esp.openDir(io, dir_path, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return failAt(failure, arena, target, dir_path, err),
+    };
     defer dir.close(io);
     dir.deleteFile(io, std.fs.path.basename(rollback_marker.path)) catch |err| switch (err) {
         error.FileNotFound => return,
@@ -731,12 +741,42 @@ test "deleting the rollback marker accepts an absent one" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const io = testing.io;
-    try tmp.dir.createDirPath(io, "limen");
     var failure: Failure = undefined;
+    try deleteMarker(io, arena_state.allocator(), testTarget(&tmp), &failure);
+    try tmp.dir.createDirPath(io, "limen");
     try deleteMarker(io, arena_state.allocator(), testTarget(&tmp), &failure);
     try tmp.dir.writeFile(io, .{ .sub_path = rollback_marker.path, .data = "limen rollback 1\n" });
     try deleteMarker(io, arena_state.allocator(), testTarget(&tmp), &failure);
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, rollback_marker.path, .{}));
+}
+
+test "a plan that deletes the rollback marker deletes it after limine.conf and the unreferenced files" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try populateLimen(tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = rollback_marker.path, .data = "limen rollback 1\n" });
+    const target = testTarget(&tmp);
+    var p = record_3;
+    p.store_deletes = &.{&unreferenced_name};
+    p.delete_marker = true;
+    var failure: Failure = undefined;
+    try execute(io, arena, target, target.conf.?, p, &failure);
+    try testing.expect(!try exists(tmp.dir, rollback_marker.path));
+    try testing.expect(!try exists(tmp.dir, store.store_dir ++ "/" ++ &unreferenced_name));
+
+    // A marker that cannot be deleted fails the run after everything else is done.
+    try populateLimen(tmp.dir);
+    try tmp.dir.createDirPath(io, rollback_marker.path ++ "/in-the-way");
+    try testing.expectError(error.Failed, execute(io, arena, target, target.conf.?, p, &failure));
+    try testing.expect(failure.deleting);
+    try testing.expect(failure.conf_replaced);
+    try testing.expect(!failure.syncing);
+    try testing.expectEqualStrings("/boot/limen/rollback", failure.path);
+    try testing.expect(!try exists(tmp.dir, store.store_dir ++ "/" ++ &unreferenced_name));
 }
 
 test "restores are staged together and published together" {

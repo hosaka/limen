@@ -5,6 +5,10 @@ const cmdline = @import("cmdline.zig");
 const fuzz_support = @import("fuzz_support.zig");
 const layout = @import("layout.zig");
 const mountinfo = @import("mountinfo.zig");
+const record = @import("record.zig");
+const restore = @import("restore.zig");
+const rollback_marker = @import("rollback_marker.zig");
+const store = @import("store.zig");
 
 const old_suffix = ".old";
 
@@ -246,6 +250,79 @@ fn isListed(list: []const []const u8, name: []const u8) bool {
     return false;
 }
 
+/// A file that the rollback marker lists and the ESP root lacks or holds with another digest, as `rollback --undo`
+/// found it.
+pub const Listed = struct {
+    entry: rollback_marker.Entry,
+    /// The digest of the ESP root's file of the entry's name, null when there is none.
+    esp_digest: ?record.Digest,
+    /// The digest of the store file named after the entry's digest, null when the store has none.
+    store_digest: ?record.Digest,
+};
+
+/// Why an undo cannot put the listed files back. The names are ESP root names.
+pub const PutBackProblem = union(enum) {
+    store_copy_missing: []const u8,
+    store_copy_damaged: []const u8,
+    no_space: struct { name: []const u8, needed: u64, free: u64 },
+};
+
+pub const PutBackPlan = union(enum) { copies: []const restore.Copy, problem: PutBackProblem };
+
+/// The copies from the store that put the listed files back, in the marker's order, or why the undo cannot make
+/// them. Each copy is staged in full before it replaces the file of its name, so the ESP needs room for the
+/// largest one.
+pub fn planPutBack(arena: Allocator, listed: []const Listed, store_files: []const store.StoreFile, free: u64) Allocator.Error!PutBackPlan {
+    const copies = try arena.alloc(restore.Copy, listed.len);
+    for (listed, copies) |file, *copy| {
+        const name = file.entry.name;
+        const found = file.store_digest orelse return .{ .problem = .{ .store_copy_missing = name } };
+        if (!std.mem.eql(u8, &found, &file.entry.digest)) return .{ .problem = .{ .store_copy_damaged = name } };
+        const size = restore.storeFileSize(store_files, found[0..store.name_len]) orelse 0;
+        copy.* = .{ .name = name, .digest = found, .size = size, .replaced = file.esp_digest };
+    }
+    var largest: ?restore.Copy = null;
+    for (copies) |copy| {
+        if (largest == null or copy.size > largest.?.size) largest = copy;
+    }
+    if (largest) |copy| {
+        if (copy.size > free) return .{ .problem = .{ .no_space = .{ .name = copy.name, .needed = copy.size, .free = free } } };
+    }
+    return .{ .copies = copies };
+}
+
+/// The kernels input as the ESP root will be once `copies` are in it: each copy's name with its size and, for a
+/// vmlinuz file whose header `headers` gives, that header's version.
+pub fn afterPutBack(
+    arena: Allocator,
+    input: restore.KernelsInput,
+    copies: []const restore.Copy,
+    headers: []const layout.VmlinuzVersion,
+) Allocator.Error!restore.KernelsInput {
+    const files = try arena.alloc(layout.EspFile, copies.len);
+    for (copies, files) |copy, *file| file.* = .{ .name = copy.name, .size = copy.size };
+    var after = input;
+    after.esp_files = try replacedByName(layout.EspFile, arena, input.esp_files, files);
+    after.vmlinuz_versions = try replacedByName(layout.VmlinuzVersion, arena, input.vmlinuz_versions, headers);
+    return after;
+}
+
+/// `items` with each of `replacements` in place of the item of its name, or after them when there is none.
+fn replacedByName(comptime T: type, arena: Allocator, items: []const T, replacements: []const T) Allocator.Error![]const T {
+    var result: std.ArrayList(T) = .empty;
+    try result.appendSlice(arena, items);
+    next: for (replacements) |replacement| {
+        for (result.items) |*item| {
+            if (std.mem.eql(u8, item.name, replacement.name)) {
+                item.* = replacement;
+                continue :next;
+            }
+        }
+        try result.append(arena, replacement);
+    }
+    return result.items;
+}
+
 /// Whether an answer to a [y/N] question is yes: "y" or "yes" in any case, around ASCII whitespace.
 pub fn isYes(answer: []const u8) bool {
     const word = std.mem.trim(u8, answer, &std.ascii.whitespace);
@@ -463,6 +540,82 @@ test "the deleted files count as freed and leave the largest" {
     try testing.expectEqual(50, space.freed);
     try testing.expectEqual(10, space.largest.vmlinuz);
     try testing.expectEqual(40, space.largest.initramfs);
+}
+
+const digest_kept: record.Digest = @splat('a');
+const digest_snapshot: record.Digest = @splat('b');
+const digest_other: record.Digest = @splat('c');
+
+fn listedFile(name: []const u8, esp_digest: ?record.Digest, store_digest: ?record.Digest) Listed {
+    return .{ .entry = .{ .name = name, .digest = digest_kept }, .esp_digest = esp_digest, .store_digest = store_digest };
+}
+
+const kept_store = [_]store.StoreFile{.{ .name = digest_kept[0..store.name_len], .size = 40 }};
+
+test "a listed file goes back from the store over the file in its name, or into an empty name" {
+    var state: std.heap.ArenaAllocator = undefined;
+    const arena = arenaFor(&state);
+    defer state.deinit();
+
+    const files = [_]Listed{ listedFile("initramfs-a.img", digest_snapshot, digest_kept), listedFile("vmlinuz-a", null, digest_kept) };
+    const copies = (try planPutBack(arena, &files, &kept_store, 40)).copies;
+    try testing.expectEqual(2, copies.len);
+    try testing.expectEqualStrings("initramfs-a.img", copies[0].name);
+    try testing.expectEqualSlices(u8, &digest_kept, &copies[0].digest);
+    try testing.expectEqual(40, copies[0].size);
+    try testing.expectEqualSlices(u8, &digest_snapshot, &copies[0].replaced.?);
+    try testing.expectEqualStrings("vmlinuz-a", copies[1].name);
+    try testing.expect(copies[1].replaced == null);
+    try testing.expectEqual(0, (try planPutBack(arena, &.{}, &.{}, 0)).copies.len);
+}
+
+test "an undo refuses a missing or damaged store copy, then a store copy that does not fit" {
+    var state: std.heap.ArenaAllocator = undefined;
+    const arena = arenaFor(&state);
+    defer state.deinit();
+
+    const missing = [_]Listed{ listedFile("vmlinuz-a", digest_snapshot, digest_kept), listedFile("initramfs-a.img", digest_snapshot, null) };
+    try testing.expectEqualStrings("initramfs-a.img", (try planPutBack(arena, &missing, &kept_store, 0)).problem.store_copy_missing);
+    const damaged = [_]Listed{ listedFile("initramfs-a.img", digest_snapshot, digest_other), listedFile("vmlinuz-a", digest_snapshot, null) };
+    try testing.expectEqualStrings("initramfs-a.img", (try planPutBack(arena, &damaged, &kept_store, 0)).problem.store_copy_damaged);
+
+    const fits = [_]Listed{listedFile("initramfs-a.img", digest_snapshot, digest_kept)};
+    const short = (try planPutBack(arena, &fits, &kept_store, 39)).problem.no_space;
+    try testing.expectEqualStrings("initramfs-a.img", short.name);
+    try testing.expectEqual(40, short.needed);
+    try testing.expectEqual(39, short.free);
+}
+
+test "the kernels after a put-back see each copy's size and header version" {
+    var state: std.heap.ArenaAllocator = undefined;
+    const arena = arenaFor(&state);
+    defer state.deinit();
+
+    const input: restore.KernelsInput = .{
+        .conf_text = "",
+        .macro_name = "CMDLINE",
+        .title = "Linux",
+        .esp_files = &.{ .{ .name = "vmlinuz-linux", .size = 10 }, .{ .name = "initramfs-linux.img", .size = 20 } },
+        .versions_with_modules = &.{"7.3.8-arch1-1"},
+        .vmlinuz_versions = &.{.{ .name = "vmlinuz-linux", .version = "7.3.7-arch1-1" }},
+    };
+    const copies = [_]restore.Copy{
+        .{ .name = "vmlinuz-linux", .digest = digest_kept, .size = 11, .replaced = digest_snapshot },
+        .{ .name = "vmlinuz-linux-lts", .digest = digest_other, .size = 12, .replaced = null },
+    };
+    const headers = [_]layout.VmlinuzVersion{
+        .{ .name = "vmlinuz-linux", .version = "7.3.8-arch1-1" },
+        .{ .name = "vmlinuz-linux-lts", .version = null },
+    };
+    const after = try afterPutBack(arena, input, &copies, &headers);
+    try testing.expectEqual(3, after.esp_files.len);
+    try testing.expectEqual(11, after.esp_files[0].size);
+    try testing.expectEqual(20, after.esp_files[1].size);
+    try testing.expectEqualStrings("vmlinuz-linux-lts", after.esp_files[2].name);
+    try testing.expectEqual(2, after.vmlinuz_versions.len);
+    try testing.expectEqualStrings("7.3.8-arch1-1", after.vmlinuz_versions[0].version.?);
+    try testing.expect(after.vmlinuz_versions[1].version == null);
+    try testing.expectEqual(10, input.esp_files[0].size);
 }
 
 test "isYes: y or yes in any case, around ASCII whitespace" {

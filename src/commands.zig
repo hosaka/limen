@@ -229,6 +229,9 @@ pub const Amend = struct {
     repair: ?verify_mod.Repair = null,
     /// Deletes the files of the kernels the sync skips and counts their space as free, for rollback --finish.
     delete_skipped: bool = false,
+    /// Lets the garbage collection delete the store files that only the rollback marker names, and deletes the marker
+    /// last, for rollback --finish.
+    drop_marker: bool = false,
 };
 
 pub const Planned = struct {
@@ -303,9 +306,11 @@ pub fn readAndPlan(
 /// automatic reserve is computed from.
 fn amendInput(ctx: *const Context, input: *plan_mod.SyncInput, snapshot_read: *SnapshotRead, amend: Amend) Allocator.Error!layout.Sizes {
     if (amend.delete_skipped) input.esp_deletes = try rollback.skippedFiles(ctx.arena, input.discovery.skipped);
+    input.delete_marker = amend.drop_marker;
     switch (snapshot_read.snapshots) {
         .copy, .empty => {},
         .active => |*active| {
+            if (amend.drop_marker) active.marker_digests = &.{};
             if (amend.repair) |repair| {
                 active.damaged = repair.damaged;
                 active.restorable = repair.restorable;

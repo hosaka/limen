@@ -149,11 +149,29 @@ fn readVmlinuzVersions(io: Io, arena: Allocator, target: Target, files: []const 
     for (files) |entry| {
         if (!std.mem.startsWith(u8, entry.name, vmlinuz_prefix)) continue;
         const display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ target.esp_display, entry.name });
-        const read_len = readHead(io, target.esp, entry.name, head) catch |err| return noteFailure(failure, arena, &.{display}, err);
-        const found = bzimage.kernelVersion(head[0..read_len]);
-        try versions.append(arena, .{ .name = entry.name, .version = if (found) |ver| try arena.dupe(u8, ver) else null });
+        try versions.append(arena, .{ .name = entry.name, .version = try readHeaderVersion(io, arena, target, entry.name, display, head, failure) });
     }
     return versions.items;
+}
+
+/// The header versions that the vmlinuz files among `copies` will have once they are copied from the store into the
+/// ESP root, read from their store files as `readVmlinuzVersions` reads the ESP root's.
+pub fn readCopiedVmlinuzVersions(io: Io, arena: Allocator, target: Target, copies: []const restore.Copy, failure: *ReadFailure) ![]const layout.VmlinuzVersion {
+    var versions: std.ArrayList(layout.VmlinuzVersion) = .empty;
+    const head = try arena.alloc(u8, bzimage.head_len);
+    for (copies) |copy| {
+        if (!std.mem.startsWith(u8, copy.name, vmlinuz_prefix)) continue;
+        const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ store.store_dir, copy.digest[0..store.name_len] });
+        const display = try espDisplayPath(arena, target, path);
+        try versions.append(arena, .{ .name = copy.name, .version = try readHeaderVersion(io, arena, target, path, display, head, failure) });
+    }
+    return versions.items;
+}
+
+fn readHeaderVersion(io: Io, arena: Allocator, target: Target, path: []const u8, display: []const u8, head: []u8, failure: *ReadFailure) !?[]const u8 {
+    const read_len = readHead(io, target.esp, path, head) catch |err| return noteFailure(failure, arena, &.{display}, err);
+    const found = bzimage.kernelVersion(head[0..read_len]) orelse return null;
+    return try arena.dupe(u8, found);
 }
 
 fn readHead(io: Io, dir: Dir, name: []const u8, buffer: []u8) !usize {
@@ -506,7 +524,8 @@ pub fn checkOverlay(io: Io, arena: Allocator, target: Target, config: Config, nu
     return initramfs.judge(scanned, builtin);
 }
 
-fn hashIfPresent(io: Io, arena: Allocator, target: Target, name: []const u8, failure: *ReadFailure) !?record.Digest {
+/// The digest of the file at `name`, relative to the ESP, null when there is none.
+pub fn hashIfPresent(io: Io, arena: Allocator, target: Target, name: []const u8, failure: *ReadFailure) !?record.Digest {
     return store.hashFile(io, target.esp, name) catch |err| switch (err) {
         error.FileNotFound => null,
         else => return noteFailure(failure, arena, &.{try espDisplayPath(arena, target, name)}, err),
@@ -1036,4 +1055,34 @@ test "pkgbase files name the package, trimmed, and only with modules" {
         try testing.expectEqualStrings(expected, entry.name);
         try testing.expect(std.mem.eql(u8, entry.version, "6.18.3-arch1-1") or std.mem.eql(u8, entry.version, "6.12.60-1-lts"));
     }
+}
+
+test "copied vmlinuz files take the header version of their store file" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    const target: Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = null };
+    const kernel = try test_support.writeStoreFile(tmp.dir, try test_support.bzImage(arena, "7.3.8-arch1-1"));
+    const not_a_kernel = try test_support.writeStoreFile(tmp.dir, "not a boot image");
+    const initramfs_digest = try test_support.writeStoreFile(tmp.dir, "initramfs");
+    const copies = [_]restore.Copy{
+        .{ .name = "vmlinuz-linux", .digest = kernel, .size = 0x600, .replaced = null },
+        .{ .name = "initramfs-linux.img", .digest = initramfs_digest, .size = 9, .replaced = null },
+        .{ .name = "vmlinuz-linux-zen", .digest = not_a_kernel, .size = 16, .replaced = null },
+    };
+    var failure: ReadFailure = undefined;
+    const versions = try readCopiedVmlinuzVersions(io, arena, target, &copies, &failure);
+    try testing.expectEqual(2, versions.len);
+    try testing.expectEqualStrings("vmlinuz-linux", versions[0].name);
+    try testing.expectEqualStrings("7.3.8-arch1-1", versions[0].version.?);
+    try testing.expectEqualStrings("vmlinuz-linux-zen", versions[1].name);
+    try testing.expect(versions[1].version == null);
+
+    const missing: record.Digest = @splat('0');
+    const gone = [_]restore.Copy{.{ .name = "vmlinuz-linux", .digest = missing, .size = 1, .replaced = null }};
+    try testing.expectError(error.FileNotFound, readCopiedVmlinuzVersions(io, arena, target, &gone, &failure));
+    try testing.expectEqualStrings("/boot/limen/store/00000000000000000000000000000000", failure.path);
 }

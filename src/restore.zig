@@ -255,7 +255,7 @@ fn espFileSize(files: []const layout.EspFile, name: []const u8) u64 {
     return 0;
 }
 
-fn storeFileSize(files: []const store.StoreFile, name: []const u8) ?u64 {
+pub fn storeFileSize(files: []const store.StoreFile, name: []const u8) ?u64 {
     for (files) |file| {
         if (std.mem.eql(u8, file.name, name)) return file.size;
     }

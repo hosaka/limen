@@ -311,8 +311,8 @@ root privileges or real ESP needed.
 ### 5.3 State on the ESP
 
 limen owns `<esp>/limen/` and nothing else on the ESP, apart from the marker blocks in limine.conf,
-`BOOT*.EFI` next to limine.conf, and (only in `restore-kernels`, `rollback` and `rollback --finish`) kernel files in
-the ESP root.
+`BOOT*.EFI` next to limine.conf, and (only in `restore-kernels` and the three forms of `rollback`) kernel files in the
+ESP root.
 
 ```
 /boot/limen/
@@ -350,7 +350,9 @@ the ESP root.
   `limen rollback 1` is a format version. Each name is a plain file name in the ESP root, listed once, and the
   marker lists at most 16 files. A marker that breaks any of this is malformed, with the same consequences as a
   malformed record. A store file whose digest the marker lists is in use
-  ([section 8.5](#85-space-guard-and-pruning)).
+  ([section 8.5](#85-space-guard-and-pruning)). `rollback` writes the marker before the first file moves, and only
+  `rollback --undo` and `rollback --finish` delete it, after everything else they change on the ESP. A rollback that
+  replaces no file deletes a marker left over from an earlier one.
 
 There is no JSON manifest, no machine-id directory and no cache: the record directory is the manifest, and
 anything else is derived.
@@ -892,7 +894,8 @@ Planning, in this order:
 
 A store file is referenced while a record or the rollback marker ([section 5.3](#53-state-on-the-esp)) names its
 digest. The files the marker lists wait in the store for `rollback --undo`, so they are never deleted as
-unreferenced, and step 5 never counts their bytes as freed.
+unreferenced, and step 5 never counts their bytes as freed. `rollback --finish` plans as if there were no marker,
+which it deletes, so the store files that only the marker names go in the same run.
 
 A record whose snapshot has an invalid `info.xml` stays, without an entry and with a warning, until the snapshot
 is deleted or pruning drops it. A malformed record fails the run ([section 5.3](#53-state-on-the-esp)), and so does a
@@ -1381,9 +1384,12 @@ It plans:
   entries.
 - everything `sync` does. The deleted kernel files count as freed bytes in step 5 of planning
   ([section 8.5](#85-space-guard-and-pruning)), and `reserve = auto` is computed without them.
+- deleting the rollback marker ([section 5.3](#53-state-on-the-esp)), if there is one. Once the rollback is
+  finished, nothing puts the files it lists back, so the garbage collection of the same run deletes the store files
+  that no record uses.
 
 limine.conf is written first, and its kernels block names none of those files. Then the kernel files and whatever
-`sync` deletes go, and `<P>.old` goes last. Output is `deleted /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)`,
+`sync` deletes go, then the marker, and `<P>.old` goes last. Output is `deleted /boot/vmlinuz-6.18.67_1 and /boot/initramfs-6.18.67_1.img (no modules for 6.18.67_1)`,
 then `deleted the old root /@.old`, then the lines of `sync`. Before it deletes anything, it asks
 `finish the rollback? [y/N]`, as described under **Asking first.** With nothing to delete, it neither asks nor needs
 `--yes`, says `nothing to finish` before the lines of `sync`, and exits 0. If deleting `<P>.old` fails, limen prints what it
@@ -1392,12 +1398,12 @@ deleted and the lines of `sync`, then fails with
 behaves as for `rollback`. `list` run as root in a normal boot shows a rollback line while `<P>.old` exists
 ([section 10](#10-command-line-interface)).
 
-**`rollback --undo`** is the way back when the rolled-back system does not work. It exchanges `<P>` and `<P>.old`
-again and renders the kernels block for the modules of the root that ends up as P. Until `--finish` has run, the old
-root's kernel files are still in the ESP root, so the old root boots its own kernels again. `<P>.old` then holds
-the copy of N, which `--finish` deletes after the reboot, together with the kernel files that the old root has no
-modules for. A rollback to another snapshot is possible again after that. `--undo` keeps nothing about the rollback
-it undoes: it swaps the two names and renders for the result.
+**`rollback --undo`** is the way back when the rolled-back system does not work. It puts the kernel files that the
+rollback replaced back from the store, exchanges `<P>` and `<P>.old` again, and renders the kernels block for the
+modules of the root that ends up as P. Until `--finish` has run, the old root's other kernel files are still in the
+ESP root, so the old root boots its own kernels again. `<P>.old` then holds the copy of N, which `--finish` deletes
+after the reboot, together with the kernel files that the old root has no modules for. A rollback to another
+snapshot is possible again after that.
 
 It needs root and the lock, and runs in a snapshot boot, in the rolled-back system, and in the replaced-root state,
 where it is how to take back a rollback before the reboot. It checks, before any change:
@@ -1407,15 +1413,26 @@ where it is how to take back a rollback before the reboot. It checks, before any
 2. In a normal boot, `/` is P and the last `rootflags` of `/proc/cmdline` names P, as in check 4 of `rollback`, or,
    in the replaced-root state, `/` is `<P>.old`.
 3. On the top level, P and `<P>.old` are both subvolumes: `no rollback to undo, /@.old does not exist`.
-4. A kernel in the ESP root has modules in `<P>.old`, read through the top-level mount:
-   `no kernel in /boot has modules in /@.old`.
+4. The rollback marker, if there is one, parses ([section 5.3](#53-state-on-the-esp)). Each file it lists whose
+   name in the ESP root holds another digest, or nothing, has a copy in the store under the listed digest, which
+   limen hashes: `cannot undo, the store copy of /boot/initramfs-6.18.60_1.img is missing` (or `is damaged`). The
+   ESP has room for the largest of these copies:
+   `not enough space on /boot to put back /boot/initramfs-6.18.60_1.img: 1 MiB short`. A file whose name holds the
+   listed digest already is back, and needs nothing from the store.
+5. A kernel in the ESP root, as it is once those files are back, has modules in `<P>.old`, read through the
+   top-level mount: `no kernel in /boot has modules in /@.old`.
 
-Then it exchanges the names, syncs the btrfs file system, and writes limine.conf with the kernels block rendered for
-the new P's modules. It copies no files. Like `restore-kernels`, it leaves the snapshots block, the EFI binary, the
-records and the store alone. A failure before the new limine.conf is renamed into place exchanges the names back. A
-later failure keeps the exchange, prints the lines of a run that succeeded and fails with
-`/@ and /@.old are exchanged, but <what failed>`. A rollback can have replaced the initramfs of a kernel version
-that both roots have modules for. That file stays snapshot N's copy, which boots.
+Then it copies each of those files from the store back to its name in the ESP root, as `restore-kernels` copies: a
+temporary file in the store, verified, then renamed over the name, with its syncs. Then it exchanges the names,
+syncs the btrfs file system, writes limine.conf with the kernels block rendered for the new P's modules, and deletes
+the marker last, syncing `<esp>/limen/`. Like `restore-kernels`, it leaves the snapshots block, the EFI binary, the
+records and the store alone, so the store copies stay until a later run's garbage collection finds them unused. A
+failure while copying stops the run before the exchange: the roots are as they were, and the message names the files
+put back already. A failure after the copies and before the new limine.conf is renamed into place exchanges the
+names back. A later failure keeps the exchange, prints the lines of a run that succeeded and fails with
+`/@ and /@.old are exchanged, but <what failed>`. Without a marker, after a rollback by an older limen or by hand,
+there is nothing to put back. A file such a rollback replaced, often the initramfs of a kernel version that both
+roots have modules for, then stays snapshot N's copy, which boots.
 
 ```
 $ doas limen rollback --undo
@@ -1425,11 +1442,17 @@ limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 limen: reboot into the Linux entry, then run 'limen rollback --finish' to delete /@.old
 ```
 
+A run that puts files back says so after its first line, `limen: put back /boot/initramfs-6.18.60_1.img from the
+store`, and its dry run with `would put back`. The log line counts them, as in
+`exchanged /@ and /@.old, put back 1 file`.
+
 In the replaced-root state, the old root is the running one, so the exchange ends that state, and the closing line
-leaves out the reboot, as in `limen: run 'limen rollback --finish' to delete /@.old`. A power cut between the exchange
-and the new limine.conf leaves P and the kernel entries out of step. Each `--undo` swaps and then renders for the root
-that ends up as P, so two more runs from a snapshot boot end where the interrupted one would have. `--dry-run` behaves
-as for `rollback`.
+leaves out the reboot, as in `limen: run 'limen rollback --finish' to delete /@.old`. The files go back before the
+exchange and the marker goes last, so a run that stops before the exchange, run again, finds the files back already
+and ends where it would have ended. A power cut between the exchange and the new limine.conf leaves P and the kernel
+entries out of step. Each `--undo` swaps and then renders for the root that ends up as P, so two more runs from a
+snapshot boot end where the interrupted one would have: the first exchanges back and deletes the marker, and the
+second exchanges again without one. `--dry-run` behaves as for `rollback`.
 
 The README's [Rolling back to a snapshot](../README.md#rolling-back-to-a-snapshot) describes `limen rollback` and
 `--finish`, with their requirements and caveats. The commands of the manual procedure leave the README, and
@@ -1834,7 +1857,8 @@ The executor must preserve these. Tests should assert them.
 9. limen only writes under `<esp>/limen/`, the two marker blocks of limine.conf (and, for `init`, the
    `${<cmdline_macro>}=` line and the kernels and snapshots marker lines), `limine.conf.old`,
    `BOOT*.EFI` next to limine.conf, `<esp>/vmlinuz-*` and `<esp>/initramfs-*.img` (written by `restore-kernels`
-   and `rollback`, which also move the files they replace into the store, deleted by `rollback --finish`), `/var/log/limen.log` (with `log = syslog` it sends the line to `/dev/log` instead, and writes the file only
+   and `rollback`, which also move the files they replace into the store, put back by `rollback --undo`, deleted by
+   `rollback --finish`), `/var/log/limen.log` (with `log = syslog` it sends the line to `/dev/log` instead, and writes the file only
    when that fails) and the lock file. On btrfs it only creates `<root>.old` and exchanges it with the root
    subvolume (`rollback`, and `rollback --undo` exchanges them back), and deletes `<root>.old` (`rollback --finish`). It never writes EFI variables.
 10. Leftover temporary files in `<esp>/limen/` from an interrupted run are deleted by the next mutating run

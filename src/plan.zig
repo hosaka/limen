@@ -29,6 +29,8 @@ pub const SyncInput = struct {
     temporary_files: []const []const u8 = &.{},
     /// Names in the ESP root of files that no entry names, which the run deletes.
     esp_deletes: []const []const u8 = &.{},
+    /// Deletes the rollback marker, for rollback --finish.
+    delete_marker: bool = false,
 };
 
 /// `source` is the file's name in the ESP root.
@@ -64,6 +66,8 @@ pub const Plan = struct {
     drops: []const snapshots.Drop = &.{},
     /// Set when the snapshots block was planned.
     snapshot_entries: ?SnapshotEntries = null,
+    /// Deletes the rollback marker after everything else.
+    delete_marker: bool = false,
 };
 
 pub const CaptureRefused = @FieldType(snapshots.Outcome, "capture_refused");
@@ -98,6 +102,7 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
         .kernels = input.discovery.kernels,
         .skipped = input.discovery.skipped,
         .esp_deletes = input.esp_deletes,
+        .delete_marker = input.delete_marker,
     };
 
     var snapshot_entries: ?[]const u8 = null;

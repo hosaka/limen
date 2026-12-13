@@ -1528,7 +1528,7 @@ When = PostTransaction
 Exec = /bin/sh -c 'for limen in /usr/local/bin/limen /usr/bin/limen; do [ -x "$limen" ] && exec "$limen" kernel-hook; done; exit 0'
 ```
 
-The second target makes a limine upgrade run `sync`, which copies the new `BOOT*.EFI` to the ESP (§6.4).
+The second target makes a limine upgrade run `sync`, which copies the new `BOOT*.EFI` to the ESP ([section 6.4](#64-efi-binary)).
 
 pacman runs `Exec` without a shell, so the loop is wrapped in `/bin/sh -c`. It runs hooks inside the target root,
 so no `--root` is passed. The `95-` prefix orders it after the `90-` install hooks of mkinitcpio and dracut, which

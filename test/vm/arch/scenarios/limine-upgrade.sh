@@ -7,7 +7,7 @@ package_efi=/usr/share/limine/BOOTX64.EFI
 
 arch_setup
 
-vm_ok "cp $package_efi /root/BOOTX64.EFI && printf x >>/root/BOOTX64.EFI && install /root/BOOTX64.EFI $esp_efi"
+vm_ok "cp $package_efi /root/BOOTX64.EFI && printf x >>/root/BOOTX64.EFI && cp /root/BOOTX64.EFI $esp_efi"
 vm_run "cmp $esp_efi $package_efi"
 assert_eq 1 "$VM_STATUS" "the status of cmp on the ESP's BOOTX64.EFI before the upgrade"
 

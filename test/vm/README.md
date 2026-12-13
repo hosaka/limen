@@ -21,7 +21,7 @@ image holds limen or the files of `dist/`: the scenarios install them.
   until `/etc/snap-pac.ini` sets `snapshot = True` for `root`, which `arch_snap_pac_on` does. The image's `linux` is
   the newest version in the Arch Linux Archive that is older than the mirror's, so that the mirror's can upgrade it in
   place.
-  The package of the installed `linux` stays in pacman's cache, for a reinstall without the network. The local
+  The packages of the installed `linux` and `limine` stay in pacman's cache, for a reinstall without the network. The local
   package repository `/opt/limen-test/repo` holds the mirror's `linux`, `linux-lts`, `dracut` and `tree` with the
   dependencies the image lacks. The scenarios install from it with `pacman --config /opt/limen-test/pacman.conf`,
   which names that repository alone, since they have no network.

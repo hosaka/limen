@@ -43,6 +43,7 @@ limen finds the kernels Arch's mkinitcpio and dracut put on the ESP, `vmlinuz-<p
 3. Mount the ESP at `/boot`. Limine reads only FAT, so the kernels must be on it. A kernel installed before the ESP was at `/boot` needs installing again (`sudo pacman -S linux`), so that its hook writes `vmlinuz-linux` and `initramfs-linux.img` to the ESP.
 4. Follow [Setting up limine.conf](#setting-up-limineconf).
 5. For [snapshot entries](#snapshot-entries), copy `/usr/local/share/limen/arch/initcpio/install/limen-overlay` to `/etc/initcpio/install/` and `/usr/local/share/limen/arch/mkinitcpio.conf.d/limen.conf` to `/etc/mkinitcpio.conf.d/`, then run `sudo mkinitcpio -P`. With dracut, install `dist/dracut/limen.conf` instead, as described in [Snapshot entries](#snapshot-entries). Then install the snapper plugin `dist/snapper/plugins/50-limen` as `/usr/lib/snapper/plugins/50-limen`.
+6. Before the first [rollback](#rolling-back-to-a-snapshot), replace the two subvolumes systemd makes in `/var/lib` with plain directories, as described there.
 
 Microcode comes from the initramfs (mkinitcpio's `microcode` hook, dracut's default), so limen adds no microcode lines.
 
@@ -315,6 +316,13 @@ It needs:
 
 - `${CMDLINE}` naming the root subvolume by its own path, for example `rootflags=subvol=/@`, not through a symlink. The copy of the snapshot is a new subvolume with a new id, and the snapshot's initramfs may have the old root's id built in, which only a path on the command line overrides. `rollback` refuses without it, and `sync` warns about it.
 - The snapshots in a subvolume of their own outside the root, such as `@snapshots` mounted at `/.snapshots` next to `@`, as in the example under [Snapshot entries](#snapshot-entries). With snapper's default layout, `/.snapshots` is nested in the root subvolume, and the swap would move every snapshot into `@.old` with the old root.
+- On a system with systemd, plain directories at `/var/lib/machines` and `/var/lib/portables`. At its first boot systemd makes both as subvolumes nested in the root. A snapshot does not contain them, so a rollback leaves them in `@.old`, and `--finish` refuses to delete `@.old` until they are moved. Unless you keep `systemd-nspawn` containers or portable services in them, both are empty. Replace them once, and systemd leaves the directories alone:
+
+  ```sh
+  sudo btrfs subvolume delete /var/lib/machines /var/lib/portables
+  sudo mkdir -m 0700 /var/lib/machines /var/lib/portables
+  ```
+
 - Active snapshot support, the same as for snapshot entries.
 
 From a normal boot, name the snapshot:

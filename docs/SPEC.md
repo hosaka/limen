@@ -1258,6 +1258,9 @@ Subvolumes nested in P, for example container storage, are not part of any snaps
 new root has an empty directory in place of each one that existed when N was taken, and nothing in place of one made
 later ([appendix 17.8](#178-step-0-exchanging-the-root-subvolume-verified)). That is no reason to refuse. The run and the dry run name each one
 in a warning: `/@/var/lib/machines is a subvolume, which snapshot 4 does not contain, it stays in /@.old`.
+systemd makes `/var/lib/machines` and `/var/lib/portables` as such subvolumes at its first boot. They are empty
+unless they hold `systemd-nspawn` containers or portable services, and the README has them replaced by plain
+directories before the first rollback, which systemd leaves alone.
 
 **The run**, after the checks:
 
@@ -2177,8 +2180,10 @@ the refusal of `restore-kernels` in a normal boot:
 - in a snapshot boot, installing a kernel package fails in the guard and changes nothing, a transaction without a
   kernel package goes through, and the guard lets a kernel package change when it cannot read limen's config;
 - `rollback` makes the snapshot the root, restores its kernel, keeps the kernels it has no modules for out of
-  limine.conf, and `--finish` deletes their files and the old root. `restore-kernels` refuses in a normal boot and
-  without `--force` replaces nothing, and `verify --repair` restores a damaged store kernel from the ESP.
+  limine.conf, and `--finish` deletes their files and the old root. With systemd's two subvolumes replaced by
+  directories as the README says, the rollback warns about no nested subvolume, the boot after it makes none, and
+  `--finish` needs nothing moved. `restore-kernels` refuses in a normal boot and without `--force` replaces nothing,
+  and `verify --repair` restores a damaged store kernel from the ESP.
 
 ## 15. Later
 

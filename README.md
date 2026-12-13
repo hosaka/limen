@@ -45,7 +45,7 @@ limen finds the kernels Arch's mkinitcpio and dracut put on the ESP, `vmlinuz-<p
 
 Microcode comes from the initramfs (mkinitcpio's `microcode` hook, dracut's default), so limen adds no microcode lines. `rollback` and `restore-kernels` are not supported on Arch yet.
 
-`limen init` adds the snapshots block when `/.snapshots` exists, as it does with snapper. Snapshot entries add `rd.overlay=1` to the command line, which only the overlay of dracut's `overlayfs` module acts on, and limen sets that module up for dracut only. With mkinitcpio, Arch's default, a snapshot entry boots without the overlay.
+Snapshot entries rely on dracut's `overlayfs` module for their RAM overlay (see [Snapshot entries](#snapshot-entries)). With mkinitcpio, Arch's default, a snapshot entry boots without the overlay.
 
 limine-entry-tool and limine-snapper-sync are not compatible with limen and must not be used together.
 

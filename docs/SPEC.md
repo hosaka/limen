@@ -415,12 +415,11 @@ distribution only reads the seam file and writes a new variant file.
 | Seam | What it answers | MVP variant | Natural next variants |
 |---|---|---|---|
 | Kernel layout (`src/layout.zig`) | From the list of file names in the ESP root and a way to ask whether a root has a module directory: which kernels are installed, with each one's version, vmlinuz name and initramfs name (optional), and whether a given root (live or snapshot) has its modules. | `versioned` (`src/layout/versioned.zig`): `vmlinuz-<ver>`, `initramfs-<ver>.img`, `<root>/usr/lib/modules/<ver>/modules.builtin`. Void and Fedora name their files this way. `pkgbase` (`src/layout/pkgbase.zig`): `vmlinuz-<pkgbase>`, `initramfs-<pkgbase>.img`, the version from the modules directory whose `pkgbase` file names the package. Arch, and derivatives that keep its file names, name their files this way. | Debian (`initrd.img-<ver>`). |
-| Initramfs generator (`src/initramfs.zig`) | The kernel parameters that make the initramfs mount the snapshot root read-only with a RAM overlay (appended to snapshot entries, [section 8.6](#86-snapshot-command-line)). | `dracut` (`src/initramfs/dracut.zig`): `rd.overlay=1`. | mkinitcpio (needs an overlay hook; the next one to add). |
+| Initramfs generator (`src/initramfs.zig`) | The kernel parameters that make the initramfs mount the snapshot root read-only with a RAM overlay (appended to snapshot entries, [section 8.6](#86-snapshot-command-line)). | `dracut` (`src/initramfs/dracut.zig`): `rd.overlay=1`. `systemd` (`src/initramfs/systemd.zig`): `systemd.volatile=overlay` and `systemd.mask=systemd-remount-fs.service`, for a root that has `usr/lib/systemd/systemd-volatile-root`. It works under mkinitcpio and under dracut. | |
 
 Variants are pure: they get file names and lookups from the readers and return plain data, so each has its
 own unit tests. The kernel layout is picked at run time by detection, in the seam file: `pkgbase` when at least
-one `<root>/usr/lib/modules/<ver>/` has both `modules.builtin` and a `pkgbase` file with a non-empty first line, else `versioned`. The initramfs generator has a single
-variant, selected in its seam file, and no config key chooses either one. A new variant adds its detection to
+one `<root>/usr/lib/modules/<ver>/` has both `modules.builtin` and a `pkgbase` file with a non-empty first line, else `versioned`. The initramfs variant follows the root and not the generator: `systemd` when the root has `usr/lib/systemd/systemd-volatile-root`, else `dracut`. No config key chooses either one. A new variant adds its detection to
 the seam file, not to the core.
 
 Integration files in `dist/` are grouped the same way: by distribution or tool, never mixed (see
@@ -826,7 +825,7 @@ created N, so a record N that exists belongs to an older snapshot whose number s
 N as with `--force`, and when the capture is refused, it still removes that record before it fails.
 
 The initramfs comes from the ESP, not from the snapshot, so it must contain the overlay module: limen ships a
-dracut snippet that adds it (`dist/dracut/limen.conf`, see [section 9.4](#94-installation)).
+dracut snippet that adds it (`dist/dracut/limen.conf`, see [section 9.4](#94-installation)), and a mkinitcpio hook for the same.
 
 `eliminate N…` removes `records/N` and with it N's entry; store files that no remaining record uses are
 deleted, and the snapshot itself is kept. It needs the same as `capture`. Every N must have a record:
@@ -886,7 +885,7 @@ literally. Start from the value of the `${CMDLINE}` macro and:
    option and append `subvol=<snapshot N path>`, keeping the other options. A quoted value (`rootflags="…"`) or
    parameter (`"rootflags=…"`) is rewritten inside its quotes. Without a `rootflags` parameter, append
    `rootflags=subvol=<snapshot N path>`,
-3. append the initramfs generator's overlay parameters (dracut: `rd.overlay=1`, see
+3. append the overlay parameters of the root's initramfs variant (`rd.overlay=1`, or `systemd.volatile=overlay systemd.mask=systemd-remount-fs.service` when the root has systemd's volatile root, see
    [section 5.5](#55-distribution-specific-parts)), then each token of `snapshot_cmdline_append` (default
    empty), skipping tokens that are already present. `snapshot_cmdline_append` may not set `rootflags`: dracut
    reads the last one, which would replace the snapshot's.
@@ -904,6 +903,10 @@ with `subvol=` pointing at a snapshot, it would mismatch and the mount would fai
 read-only snapshot at `/run/rootfsbase` and mount an overlay with a tmpfs upper layer as `/`. Without the
 module in the initramfs, the argument is ignored and the system boots with a read-only root where most
 services fail.
+
+The `systemd` variant does the same through `systemd-volatile-root.service`, which needs the overlay module and that
+binary in the initramfs (mkinitcpio's `systemd` hook plus limen's `limen-overlay` hook). The `systemd.mask` parameter
+keeps `systemd-remount-fs.service` from remounting the overlay root read-write.
 
 ### 8.7 Rendering the snapshots block
 
@@ -938,8 +941,8 @@ after the capture stops the boot with a panic about the hash mismatch, which
 
 limen is in **snapshot mode** when the `subvol=` in the last `rootflags` parameter of `/proc/cmdline` (leading `/`
 normalized) matches `<snapshot subvolume prefix>/<N>/snapshot`. As a second signal, `/` is an `overlay` mount
-in mountinfo and `/proc/cmdline` carries every overlay parameter of the initramfs generator (dracut:
-`rd.overlay=1`, [section 8.6](#86-snapshot-command-line)); then N is unknown. An overlay root without them is a
+in mountinfo and `/proc/cmdline` carries the first overlay parameter of either initramfs variant (`rd.overlay=1` or
+`systemd.volatile=overlay`, [section 8.6](#86-snapshot-command-line)); then N is unknown. An overlay root without them is a
 normal boot, so a system that runs from an overlay root for another reason keeps its kernel entries.
 
 In snapshot mode, the ESP and limine.conf belong to the live system, and `/` is a temporary copy of an old
@@ -1500,17 +1503,23 @@ dist/void/kernel.d/post-remove/60-limen -> ../post-install/60-limen
 dist/arch/hooks/95-limen.hook                  → /etc/pacman.d/hooks/95-limen.hook
 dist/snapper/plugins/50-limen                  → /usr/lib/snapper/plugins/50-limen
 dist/dracut/limen.conf                         → /etc/dracut.conf.d/limen.conf
+dist/arch/initcpio/install/limen-overlay       → /etc/initcpio/install/limen-overlay
+dist/arch/mkinitcpio.conf.d/limen.conf         → /etc/mkinitcpio.conf.d/limen.conf
 dist/limen.conf                                → /etc/limen.conf (all keys commented out, with defaults)
 ```
 
 All of them ship in the repository and in the release archive (under `share/limen/`). The snapper plugin and
-the dracut snippet are only needed for snapshot entries.
+the dracut snippet and the two mkinitcpio files are only needed for snapshot entries.
 
 `dist/dracut/limen.conf` is `add_dracutmodules+=" overlayfs "`. dracut's `overlayfs` module returns
 255 from `check()`, so it is only included when requested, and it does nothing unless `rd.overlay` is on the
 command line. With `rd.overlay=1` it puts the overlay over an ordinary block-device root, which is what a
 snapshot entry boots ([section 8.6](#86-snapshot-command-line)). The snippet takes effect when the initramfs is
 next generated, and a capture copies the initramfs that is on the ESP at that moment.
+
+With mkinitcpio, `dist/arch/mkinitcpio.conf.d/limen.conf` appends the `limen-overlay` hook to `HOOKS`. The hook adds the
+`overlay` module, `systemd-volatile-root.service` and its binary, and fails the build when `HOOKS` lacks `systemd`, since
+the unit only runs in a systemd initramfs. Run `mkinitcpio -P` afterwards.
 
 snapper's package on Void does not create `/usr/lib/snapper/plugins/`, so installing the plugin may need a
 `mkdir -p` first ([appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)).

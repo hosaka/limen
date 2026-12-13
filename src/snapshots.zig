@@ -65,7 +65,7 @@ pub fn environment(arena: Allocator, config: Config, live: ?Live, snapshots_dir_
     // An overlay root alone is no snapshot boot: some systems run from one. A snapshot entry also adds the overlay
     // parameters.
     const overlay_root = if (root_mount) |m| std.mem.eql(u8, m.fstype, "overlay") else false;
-    const overlay = overlay_root and cmdline.hasTokens(system.cmdline, initramfs.overlayParams());
+    const overlay = overlay_root and initramfs.isOverlayCmdline(system.cmdline);
     const booted: Booted = if (from_cmdline) |n|
         .{ .snapshot = n }
     else if (overlay)
@@ -104,6 +104,7 @@ pub const Input = struct {
     macro_value: []const u8,
     subvol_prefix: []const u8,
     overlay: []const []const u8,
+    initramfs: initramfs.Variant = .dracut,
     append: []const u8,
     tz: ?*const std.tz.Tz,
     /// Records removed by hand; the files only they use become unreferenced.
@@ -1207,6 +1208,14 @@ test "environment detects a snapshot boot" {
     try testing.expectEqual(Booted{ .snapshot = 4 }, booted.booted);
     const unknown = try environment(arena, .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = "root=UUID=x rw rd.overlay=1\n" }, true);
     try testing.expectEqual(Booted{ .snapshot = null }, unknown.booted);
+}
+
+test "an overlay root with systemd.volatile is a snapshot boot" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const cmd = "root=UUID=x rootflags=subvol=/@ rw systemd.volatile=overlay\n";
+    const env = try environment(arena_state.allocator(), .{}, .{ .mountinfo = overlay_mountinfo, .cmdline = cmd }, true);
+    try testing.expectEqual(Booted{ .snapshot = null }, env.booted);
 }
 
 test "an overlay root counts as a snapshot boot only with the overlay parameters" {

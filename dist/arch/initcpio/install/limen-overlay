@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+
+build() {
+  if [[ " ${HOOKS[*]} " != *" systemd "* ]]; then
+    error "limen-overlay needs the systemd hook in HOOKS"
+    return 1
+  fi
+  add_module overlay
+  add_systemd_unit systemd-volatile-root.service
+  add_binary /usr/lib/systemd/systemd-volatile-root
+}
+
+help() {
+  cat <<HELP
+Adds systemd's volatile root, so that systemd.volatile=overlay boots a read-only snapshot with a RAM overlay.
+HELP
+}

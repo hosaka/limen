@@ -8,6 +8,7 @@ const Config = config_file.Config;
 const layout = @import("layout.zig");
 const bzimage = @import("layout/bzimage.zig");
 const esp_files = @import("esp.zig");
+const initramfs = @import("initramfs.zig");
 const os_release = @import("os_release.zig");
 const plan = @import("plan.zig");
 const record = @import("record.zig");
@@ -366,6 +367,7 @@ pub const SnapshotState = struct {
     esp_files: []const layout.EspFile,
     largest: layout.Sizes,
     tz: ?*const std.tz.Tz,
+    initramfs: initramfs.Variant,
 };
 
 fn lessThan(_: void, a: []const u8, b: []const u8) bool {
@@ -439,6 +441,7 @@ pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Confi
         .esp_files = esp_root_files,
         .largest = layout.largestFiles(.{ .esp_files = esp_root_files, .versions_with_modules = &.{} }),
         .tz = tz,
+        .initramfs = initramfs.variant(exists(io, target.root, initramfs.volatile_root)),
     };
 }
 

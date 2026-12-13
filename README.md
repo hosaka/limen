@@ -21,7 +21,7 @@ With snapper, limen can also give snapshots their own boot entries, which boot a
 - On btrfs, a `rootflags=subvol=` on the kernel command line that names the root subvolume by its own path, not through a symlink. Through a symlink, limen takes every boot for the time between a [rollback](#rolling-back-to-a-snapshot) and its reboot, in which `sync` refuses. limen could only see the symlink by mounting the top level of the file system on every run.
 - Zig 0.17.1 to build.
 
-Snapshot entries need btrfs, snapper and dracut on top. See [Snapshot entries](#snapshot-entries).
+Snapshot entries need btrfs, snapper and an initramfs from dracut, or from mkinitcpio with limen's hook, on top. See [Snapshot entries](#snapshot-entries).
 
 ## Building and installing
 
@@ -39,13 +39,12 @@ Each release on the releases page has an archive, `limen-<version>-x86_64-linux.
 limen finds the kernels Arch's mkinitcpio and dracut put on the ESP, `vmlinuz-<pkgbase>` and `initramfs-<pkgbase>.img` (for example `vmlinuz-linux`). The newest kernel by version becomes the top-level entry and the other kernels go into an "other kernels" directory.
 
 1. Install limen from the release archive as described above.
-2. Copy the hook from `/usr/local/share/limen/arch/hooks/95-limen.hook` to `/etc/pacman.d/hooks/`, for example `sudo install -D -m 644 /usr/local/share/limen/arch/hooks/95-limen.hook /etc/pacman.d/hooks/95-limen.hook`.
+2. Copy the two hooks from `/usr/local/share/limen/arch/hooks/` to `/etc/pacman.d/hooks/`, for example `sudo install -D -m 644 /usr/local/share/limen/arch/hooks/95-limen.hook /etc/pacman.d/hooks/95-limen.hook` and the same for `00-limen-guard.hook`.
 3. Mount the ESP at `/boot`. Limine reads only FAT, so the kernels must be on it. A kernel installed before the ESP was at `/boot` needs installing again (`sudo pacman -S linux`), so that its hook writes `vmlinuz-linux` and `initramfs-linux.img` to the ESP.
 4. Follow [Setting up limine.conf](#setting-up-limineconf).
+5. For [snapshot entries](#snapshot-entries), copy `/usr/local/share/limen/arch/initcpio/install/limen-overlay` to `/etc/initcpio/install/` and `/usr/local/share/limen/arch/mkinitcpio.conf.d/limen.conf` to `/etc/mkinitcpio.conf.d/`, then run `sudo mkinitcpio -P`. With dracut, install `dracut/limen.conf` as described there instead. Then install the snapper plugin.
 
 Microcode comes from the initramfs (mkinitcpio's `microcode` hook, dracut's default), so limen adds no microcode lines.
-
-Snapshot entries rely on dracut's `overlayfs` module for their RAM overlay (see [Snapshot entries](#snapshot-entries)). With mkinitcpio, Arch's default, a snapshot entry boots without the overlay.
 
 limine-entry-tool and limine-snapper-sync are not compatible with limen and must not be used together.
 
@@ -57,12 +56,15 @@ The build does not install anything outside the binary. Deploy these files yours
 | ------------------------------------------------- | ---------------------------------------------- |
 | `dist/void/kernel.d/post-install/60-limen`        | `/etc/kernel.d/post-install/60-limen`          |
 | `dist/void/kernel.d/post-remove/60-limen`         | `/etc/kernel.d/post-remove/60-limen`           |
+| `dist/arch/hooks/00-limen-guard.hook`             | `/etc/pacman.d/hooks/00-limen-guard.hook`      |
 | `dist/arch/hooks/95-limen.hook`                   | `/etc/pacman.d/hooks/95-limen.hook`            |
 | `dist/snapper/plugins/50-limen`                   | `/usr/lib/snapper/plugins/50-limen`            |
 | `dist/dracut/limen.conf`                          | `/etc/dracut.conf.d/limen.conf`                |
+| `dist/arch/initcpio/install/limen-overlay`        | `/etc/initcpio/install/limen-overlay`          |
+| `dist/arch/mkinitcpio.conf.d/limen.conf`          | `/etc/mkinitcpio.conf.d/limen.conf`            |
 | `dist/limen.conf`                                 | `/etc/limen.conf`                              |
 
-`dist/void/` holds the kernel hook for Void Linux's xbps. It is a thin shim that runs `limen kernel-hook` from `/usr/local/bin`, or from `/usr/bin` when there is none there, and does nothing while limen is not installed. The `post-remove` entry is a symlink to the `post-install` script, so keep it a symlink when copying. On Void, kernel packages are preserved, so `xbps-remove` leaves a kernel's files in place and limen keeps its entry, without the deleted initramfs, until `vkpurge rm <version>` removes them. `dist/arch/hooks/95-limen.hook` is the pacman hook for Arch. After a kernel is installed, upgraded or removed it runs `limen kernel-hook` the same way, from `/usr/local/bin` or `/usr/bin`, and does nothing while limen is not installed. Its `95-` prefix makes it run after the `90-` hooks of mkinitcpio and dracut that put the kernel and initramfs on the ESP. `dist/snapper/plugins/50-limen` is a snapper plugin, a shim of the same kind that runs `limen snapper-plugin`: it gives a new snapshot its entry and removes the entry of a deleted one. `dist/dracut/limen.conf` adds dracut's `overlayfs` module to the initramfs, which snapshot entries need. Both are only needed for [snapshot entries](#snapshot-entries). `dist/limen.conf` lists every setting, commented out with its default. Limen runs without the file.
+`dist/void/` holds the kernel hook for Void Linux's xbps. It is a thin shim that runs `limen kernel-hook` from `/usr/local/bin`, or from `/usr/bin` when there is none there, and does nothing while limen is not installed. The `post-remove` entry is a symlink to the `post-install` script, so keep it a symlink when copying. On Void, kernel packages are preserved, so `xbps-remove` leaves a kernel's files in place and limen keeps its entry, without the deleted initramfs, until `vkpurge rm <version>` removes them. `dist/arch/hooks/95-limen.hook` is the pacman hook for Arch. After a kernel is installed, upgraded or removed it runs `limen kernel-hook` the same way, from `/usr/local/bin` or `/usr/bin`, and does nothing while limen is not installed. Its `95-` prefix makes it run after the `90-` hooks of mkinitcpio and dracut that put the kernel and initramfs on the ESP. `dist/snapper/plugins/50-limen` is a snapper plugin, a shim of the same kind that runs `limen snapper-plugin`: it gives a new snapshot its entry and removes the entry of a deleted one. `dist/arch/hooks/00-limen-guard.hook` runs `limen kernel-guard` before a kernel package changes. `dist/dracut/limen.conf` adds dracut's `overlayfs` module to the initramfs, which snapshot entries need. With mkinitcpio, `dist/arch/initcpio/install/limen-overlay` is the hook that adds the overlay to the initramfs and `dist/arch/mkinitcpio.conf.d/limen.conf` puts it in `HOOKS`. The snapper plugin and the dracut or mkinitcpio files are only needed for [snapshot entries](#snapshot-entries). `dist/limen.conf` lists every setting, commented out with its default. Limen runs without the file.
 
 On distributions other than Void and Arch, have the package manager run `limen kernel-hook` after a kernel or its initramfs is installed or removed. It does what `sync` does, but exits quietly when there is no ESP or no limine.conf (unless `limine_conf` names one), so a system that boots another way is left alone. It also keeps the kernel entries current, with a warning, when it cannot read the snapshot data.
 
@@ -84,6 +86,7 @@ limen [options] <command>
 | `rollback [<N>]`              | Make snapshot N the root subvolume again, keep the old root as `<root>.old` and restore N's kernels, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
 | `scan`                        | Print a Limine entry for each other system in the firmware's boot menu, to paste into limine.conf, see [Dual boot](#dual-boot). |
 | `kernel-hook [<argument>...]` | Entry point for kernel hook scripts, not meant to be typed.          |
+| `kernel-guard [<argument>...]` | Entry point for the pacman guard hook, not meant to be typed.       |
 | `snapper-plugin <action> <subvolume> <fstype> <number>` | Entry point for the snapper plugin, not meant to be typed. |
 
 | Option                | Purpose                                                                 |
@@ -216,7 +219,7 @@ A snapshot entry boots a snapper snapshot of `/` read-only, with a RAM overlay o
 Snapshot entries are optional. They need:
 
 - `/` on btrfs, with snapper's snapshots in `/.snapshots` on the same btrfs file system, made by a snapper config for `/`. Set `snapshots_dir` and `snapper_subvolume` for other paths. limen reads the snapshots' subvolume paths from the mount table instead of assuming a layout.
-- An initramfs built by dracut that contains dracut's `overlayfs` module, which puts the overlay over the read-only root. Install `dist/dracut/limen.conf` as `/etc/dracut.conf.d/limen.conf` and regenerate the initramfs. An entry boots the initramfs that was on the ESP when its snapshot was captured, so a snapshot captured before this step boots without the overlay until it is captured again (`limen capture --force <N>`).
+- An initramfs with an overlay for the read-only root. With dracut, install `dist/dracut/limen.conf` as `/etc/dracut.conf.d/limen.conf`, which adds dracut's `overlayfs` module, and regenerate the initramfs. On Arch with mkinitcpio, install `dist/arch/initcpio/install/limen-overlay` and `dist/arch/mkinitcpio.conf.d/limen.conf` (the `systemd` hook must be in `HOOKS`) and run `mkinitcpio -P`. An entry boots the initramfs that was on the ESP when its snapshot was captured, so a snapshot captured before this step boots without the overlay until it is captured again (`limen capture --force <N>`).
 - The snapper plugin: install `dist/snapper/plugins/50-limen` as `/usr/lib/snapper/plugins/50-limen`, and create the directory first if snapper's package did not. snapper runs it as root for every snapshot it creates, changes or deletes. limen is tested with snapper 0.13.1.
 - The snapshots block in limine.conf, two marker lines like the kernels block's:
 
@@ -244,7 +247,7 @@ With the limine.conf from above and snapper's snapshots in an `@snapshots` subvo
 # END limen snapshots
 ```
 
-Entries are listed newest first, with the snapshot's number, local time and description. The command line is the macro's value with the snapshot's subvolume in `rootflags=` and with `rd.overlay=1`, which tells dracut to set up the overlay, `snapshot_cmdline_append` in `/etc/limen.conf` adds more parameters, but may not set `rootflags`, which limen sets itself.
+Entries are listed newest first, with the snapshot's number, local time and description. The command line is the macro's value with the snapshot's subvolume in `rootflags=` and with `rd.overlay=1`, which tells dracut to set up the overlay (on a root with systemd's volatile root, `systemd.volatile=overlay systemd.mask=systemd-remount-fs.service` instead), `snapshot_cmdline_append` in `/etc/limen.conf` adds more parameters, but may not set `rootflags`, which limen sets itself.
 
 Three settings in `/etc/limen.conf` decide which snapshots keep an entry:
 

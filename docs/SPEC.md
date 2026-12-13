@@ -394,8 +394,12 @@ src/kernels.zig       kernel block rendering from a list of kernels (pure)
 src/version.zig       version ordering equivalent to sort -V (pure)
 src/layout.zig        kernel layout seam: the interface and the variant switch (section 5.5)
 src/layout/versioned.zig   vmlinuz-<ver> / initramfs-<ver>.img / modules/<ver> (pure)
+src/layout/bzimage.zig     the kernel version from a vmlinuz header, for kernels named after their package (pure)
 src/initramfs.zig     initramfs generator seam: the interface and the variant switch (section 5.5)
 src/initramfs/dracut.zig   overlay kernel parameters for dracut (pure)
+src/initramfs/systemd.zig  overlay kernel parameters for systemd's volatile root (pure)
+src/initramfs/image.zig    reading an initramfs for the files a volatile root needs (pure, on a reader)
+src/rollback_marker.zig    the rollback marker: the kernel files a rollback replaced (pure)
 src/os_release.zig    the entry title from os-release (pure)
 src/cmdline.zig       kernel command line tokenizing and rootflags rewriting (pure)
 src/mountinfo.zig     /proc/self/mountinfo parsing and snapshot subvolume paths (pure)
@@ -414,7 +418,7 @@ src/reason.zig        error names as words for messages (pure)
 src/join.zig          joining names into one list, as in "A, B and C" (pure)
 src/sync_cases_test.zig   the golden case runner (section 13)
 assets/               limen's icon and logo (pixel-art SVGs)
-dist/                 hook scripts, snapper plugin, example config, dracut snippet (section 9.4)
+dist/                 hook scripts, snapper plugin, example config, dracut and mkinitcpio files (section 9.4)
 testdata/             fixtures and golden files
 test/vm/              the VM test harness and its scenarios (section 13)
 test/fuzz/            the fuzzer's run script and saved inputs (section 13)
@@ -1975,8 +1979,9 @@ enough to accept for now.
   system (FAT ESP at `/boot`, flat btrfs subvolumes, limine), with a second kernel package in a local
   repository inside the image so kernel installs and removals work offline. The second is Arch, built from
   Arch's bootstrap tarball with its pacman in a chroot, with a FAT ESP at `/boot`, a btrfs root in `@`,
-  mkinitcpio and limine. It runs a `linux` from the Arch Linux Archive that is older than the mirror's, and its
-  local repository holds the mirror's `linux` for an in-place upgrade, `linux-lts`, and `dracut` with its
+  mkinitcpio, limine, snapper and snap-pac. snapper's config `root` for `/` sits on an `@snapshots` subvolume mounted
+  at `/.snapshots`, and snap-pac takes no snapshot until a scenario turns it on. It runs a `linux` from the Arch Linux Archive that is older than the mirror's, and its
+  local repository holds the mirror's `linux` for an in-place upgrade, `linux-lts`, `dracut` and `tree` with their
   dependencies, all checked against the Arch Linux keyring. Images are built on the
   privileged CI runner (loop devices) only when their recipe changes; each test run boots one through a
   throwaway overlay and needs only QEMU. CI runs on a self-hosted Forgejo runner with nested virtualization.
@@ -2130,6 +2135,28 @@ so `rollback` and `restore-kernels` refuse on this layout. Acceptance, in the Ar
   to the ESP. With the limen binary moved away, a kernel transaction ends without the hook reporting a failure and
   limine.conf does not change.
 
+**M8: snapshot entries on Arch.** The snapshot features on the `pkgbase` layout. A root with systemd's volatile root
+boots its snapshot entries with `systemd.volatile=overlay` and `systemd.mask=systemd-remount-fs.service`
+([section 8.6](#86-snapshot-command-line)), through mkinitcpio with limen's `limen-overlay` hook or through dracut.
+`capture` refuses an initramfs without the overlay. `rollback`, `restore-kernels` and `verify --repair` work on
+kernels named after their package, a rollback keeps the kernel files it replaces in a rollback marker, and the pacman
+hook `dist/arch/hooks/00-limen-guard.hook` runs `limen kernel-guard` ([section 9.1](#91-kernel-hook)). Acceptance, in
+the Arch test VM, with the scenarios `snapshot-boot`, `snapshot-boot-dracut`, `snapshot-without-overlay`, `snap-pac`,
+`kernel-guard`, `rollback`, `rollback-other-kernels`, `restore-kernels` and `verify-repair`, and on the Void image
+the refusal of `restore-kernels` in a normal boot:
+
+- a snapshot of the image's `linux` boots through its entry with a read-only snapshot root under an overlay, with
+  mkinitcpio and with dracut in its place;
+- with an initramfs without the overlay, `capture` and the snapper plugin refuse and change nothing, while snapper
+  creates the snapshot all the same;
+- snap-pac's pre and post snapshots of an upgrade of `linux` both get entries, each with the kernel it was taken
+  with;
+- in a snapshot boot, installing a kernel package fails in the guard and changes nothing, a transaction without a
+  kernel package goes through, and the guard lets a kernel package change when it cannot read limen's config;
+- `rollback` makes the snapshot the root, restores its kernel, keeps the kernels it has no modules for out of
+  limine.conf, and `--finish` deletes their files and the old root. `restore-kernels` refuses in a normal boot and
+  without `--force` replaces nothing, and `verify --repair` restores a damaged store kernel from the ESP.
+
 ## 15. Later
 
 Ideas that fit the design; none is part of the MVP.
@@ -2144,7 +2171,6 @@ Ideas that fit the design; none is part of the MVP.
 - The AUR package, built from source and never as a `-bin` package.
 - The fallback image (`initramfs-<pkgbase>-fallback.img`) on Arch.
 - Unified kernel images and `kernel-install`.
-- The snapshot features on Arch, with mkinitcpio's overlay hook.
 - Excluding snapshots by description (types are covered by `skip_types`), for timeline snapshots, which are
   `single` like hand-made ones.
 - Caching digests by path, size and mtime, so that an hourly capture with an unchanged kernel doesn't re-hash

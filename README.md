@@ -43,7 +43,7 @@ limen finds the kernels Arch's mkinitcpio and dracut put on the ESP, `vmlinuz-<p
 3. Mount the ESP at `/boot`. Limine reads only FAT, so the kernels must be on it. A kernel installed before the ESP was at `/boot` needs installing again (`sudo pacman -S linux`), so that its hook writes `vmlinuz-linux` and `initramfs-linux.img` to the ESP.
 4. Follow [Setting up limine.conf](#setting-up-limineconf).
 
-Microcode comes from the initramfs (mkinitcpio's `microcode` hook, dracut's default), so limen adds no microcode lines. `rollback` and `restore-kernels` are not supported on Arch yet.
+Microcode comes from the initramfs (mkinitcpio's `microcode` hook, dracut's default), so limen adds no microcode lines.
 
 Snapshot entries rely on dracut's `overlayfs` module for their RAM overlay (see [Snapshot entries](#snapshot-entries)). With mkinitcpio, Arch's default, a snapshot entry boots without the overlay.
 

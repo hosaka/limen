@@ -351,8 +351,8 @@ ESP root.
   marker lists at most 16 files. A marker that breaks any of this is malformed, with the same consequences as a
   malformed record. A store file whose digest the marker lists is in use
   ([section 8.5](#85-space-guard-and-pruning)). `rollback` writes the marker before the first file moves, and only
-  `rollback --undo` and `rollback --finish` delete it, after everything else they change on the ESP. A rollback that
-  replaces no file deletes a marker left over from an earlier one.
+  `rollback --undo` and `rollback --finish` delete the marker of the rollback in progress, after everything else they
+  change on the ESP. A rollback that replaces no file deletes a marker left over from an earlier one.
 
 There is no JSON manifest, no machine-id directory and no cache: the record directory is the manifest, and
 anything else is derived.
@@ -1207,8 +1207,6 @@ of N, keeps the old root next to it as `<root>.old`, and does on the ESP what `r
 `rollback --finish` deletes the old root and the kernel files the rolled-back root has no modules for. When the
 rolled-back system does not work, `rollback --undo` puts the old root back instead.
 
-On the layout that names kernels after their package, `rollback` in all three modes refuses with `rollback does not support kernels named after their package yet, nothing was changed`.
-
 **Which snapshot.** `limen rollback N` works in a normal boot and in a snapshot boot of any snapshot. `limen rollback`
 without a number rolls back to the booted snapshot, so it needs a snapshot boot whose N is known
 ([section 8.8](#88-booted-into-a-snapshot)). In a normal boot it fails with
@@ -1428,7 +1426,8 @@ syncs the btrfs file system, writes limine.conf with the kernels block rendered 
 the marker last, syncing `<esp>/limen/`. Like `restore-kernels`, it leaves the snapshots block, the EFI binary, the
 records and the store alone, so the store copies stay until a later run's garbage collection finds them unused. A
 failure while copying stops the run before the exchange: the roots are as they were, and the message names the files
-put back already. A failure after the copies and before the new limine.conf is renamed into place exchanges the
+put back already and ends with `run 'limen rollback --undo' again`. That run completes the undo, because the files
+already back are skipped, and until then the ESP can hold files of both roots. A failure after the copies and before the new limine.conf is renamed into place exchanges the
 names back. A later failure keeps the exchange, prints the lines of a run that succeeded and fails with
 `/@ and /@.old are exchanged, but <what failed>`. Without a marker, after a rollback by an older limen or by hand,
 there is nothing to put back. A file such a rollback replaced, often the initramfs of a kernel version that both
@@ -2110,8 +2109,7 @@ Ideas that fit the design; none is part of the MVP.
 - The AUR package, built from source and never as a `-bin` package.
 - The fallback image (`initramfs-<pkgbase>-fallback.img`) on Arch.
 - Unified kernel images and `kernel-install`.
-- The snapshot features on Arch, with mkinitcpio's overlay hook. `rollback` and `restore-kernels` refuse there until
-  kernels named after their package are supported.
+- The snapshot features on Arch, with mkinitcpio's overlay hook.
 - Excluding snapshots by description (types are covered by `skip_types`), for timeline snapshots, which are
   `single` like hand-made ones.
 - Caching digests by path, size and mtime, so that an hourly capture with an unchanged kernel doesn't re-hash

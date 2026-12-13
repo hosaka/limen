@@ -44,19 +44,6 @@ const RestoreJob = struct {
     }
 };
 
-/// Whether the kernels are named after their package, which `command` cannot restore yet, after failing the run when
-/// they are or when the layout cannot be read.
-pub fn refusesPackageNamedKernels(ctx: *const Context, target: state.Target, command: []const u8, outcome: *Outcome) bool {
-    var read_failure: state.ReadFailure = undefined;
-    const input = state.readLayoutInput(ctx.io, ctx.arena, target, &read_failure) catch |err| {
-        _ = report.failRead(ctx, outcome, err, read_failure);
-        return true;
-    };
-    if (layout.variant(input) != .pkgbase) return false;
-    _ = outcome.refuse(ctx, .interactive, "{s} does not support kernels named after their package yet, nothing was changed", .{command});
-    return true;
-}
-
 /// Reads what restoring snapshot `num` needs and plans it, after failing the run when it cannot. The rollback marker
 /// is read only for `keep = .listed`.
 pub fn readAndPlanRestore(

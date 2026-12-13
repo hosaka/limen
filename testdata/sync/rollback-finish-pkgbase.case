@@ -1,0 +1,78 @@
+--- tree
+boot/initramfs-linux.img <<< initramfs 7.3.7-arch1-1
+boot/initramfs-linux-lts.img <<< initramfs 6.18.67-1-lts
+boot/initramfs-linux-zen.img <<< initramfs zen
+boot/vmlinuz-linux-zen <<< not a boot image
+usr/lib/modules/7.3.7-arch1-1/modules.builtin
+usr/lib/modules/7.3.7-arch1-1/pkgbase <<< linux
+usr/lib/modules/6.18.60-1-lts/modules.builtin
+usr/lib/modules/6.18.60-1-lts/pkgbase <<< linux-lts
+run/
+var/log/
+.snapshots/
+top/@/etc/marker <<< rolled back root
+top/@.old/etc/marker <<< old root
+--- top level
+subvolume /@ 262
+subvolume /@.old 256
+--- mountinfo
+28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=262,subvol=/@
+33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
+35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=259,subvol=/@snapshots
+--- cmdline
+root=UUID=abc rootflags=subvol=/@ rw quiet
+--- command
+rollback --finish --yes
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 7.3.7-arch1-1 (linux)
+    protocol: linux
+    path: boot():/vmlinuz-linux
+    module_path: boot():/initramfs-linux.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- bzimage boot/vmlinuz-linux
+7.3.7-arch1-1
+--- bzimage boot/vmlinuz-linux-lts
+6.18.67-1-lts
+--- expected
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 7.3.7-arch1-1 (linux)
+    protocol: linux
+    path: boot():/vmlinuz-linux
+    module_path: boot():/initramfs-linux.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- stdout
+limen: deleted /boot/vmlinuz-linux-lts and /boot/initramfs-linux-lts.img (no modules for 6.18.67-1-lts)
+limen: deleted the old root /@.old
+limen: kernel 7.3.7-arch1-1 is the default, no other kernels
+limen: /boot/EFI/limine/limine.conf unchanged
+--- stderr
+limen: warning: skipped /boot/vmlinuz-linux-zen: cannot read its kernel version
+--- log
+rollback --finish: deleted vmlinuz-linux-lts, initramfs-linux-lts.img and the old root /@.old, default 7.3.7-arch1-1, 0 other, 0 EFI updated, limine.conf unchanged
+--- absent
+boot/vmlinuz-linux-lts
+boot/initramfs-linux-lts.img
+top/@.old
+--- expected top/@/etc/marker
+rolled back root
+--- expected boot/initramfs-linux-zen.img
+initramfs zen
+--- expected boot/vmlinuz-linux-zen
+not a boot image

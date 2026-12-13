@@ -80,7 +80,6 @@ const RollbackJob = struct {
     num: u32,
 
     pub fn run(self: RollbackJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
-        if (restore_command.refusesPackageNamedKernels(ctx, target, "rollback", outcome)) return .failure;
         const subvol_prefix = supportPrefix(ctx, env, outcome) orelse return .failure;
 
         // Rolling back is the deliberate act, so it replaces a kernel file that differs from the snapshot's, as --force does.
@@ -497,7 +496,6 @@ pub fn finish(ctx: *const Context) Exit {
 
 const FinishJob = struct {
     pub fn run(_: FinishJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
-        if (restore_command.refusesPackageNamedKernels(ctx, target, "rollback", outcome)) return .failure;
         if (supportPrefix(ctx, env, outcome) == null) return .failure;
         const root_names = (readConfRoot(ctx, target, conf, env, outcome) orelse return .failure).names;
         // A boot of the old root by hand, to recover a file from it, must never delete the root it runs from.
@@ -615,7 +613,6 @@ pub fn undo(ctx: *const Context) Exit {
 
 const UndoJob = struct {
     pub fn run(_: UndoJob, ctx: *const Context, target: state.Target, conf: state.Conf, env: snapshots.Environment, outcome: *Outcome) Exit {
-        if (restore_command.refusesPackageNamedKernels(ctx, target, "rollback", outcome)) return .failure;
         const subvol_prefix = supportPrefix(ctx, env, outcome) orelse return .failure;
         const conf_root = readConfRoot(ctx, target, conf, env, outcome) orelse return .failure;
         const root_names = conf_root.names;
@@ -930,12 +927,13 @@ fn afterUndoFailure(
     names: rollback_mod.Names,
     back: ?anyerror,
 ) Allocator.Error![]const u8 {
-    const err = back orelse return std.fmt.allocPrint(arena, "{s}{s}, {s} is unchanged and {s} and {s} are as they were", .{
+    const err = back orelse return std.fmt.allocPrint(arena, "{s}{s}, {s} is unchanged and {s} and {s} are as they were{s}", .{
         cause,
         already,
         conf_display,
         names.root,
         names.old,
+        if (already.len == 0) "" else ", run 'limen rollback --undo' again",
     });
     // Each run exchanges the names and renders for the root that ends up as P: the first run gets back to the state
     // this one started from, and the second does what this one meant to.
@@ -1860,7 +1858,8 @@ test "an undo that cannot put a file back stops before the exchange and names th
     try testing.expectEqual(Exit.failure, second_fails.exit);
     try testing.expectEqualStrings(
         "limen: could not put back /boot/initramfs-6.18.67_1.img from the store: is a directory, put back " ++
-            "/boot/vmlinuz-6.18.67_1 already, /boot/EFI/limine/limine.conf is unchanged and /@ and /@.old are as they were\n",
+            "/boot/vmlinuz-6.18.67_1 already, /boot/EFI/limine/limine.conf is unchanged and /@ and /@.old are as they were, " ++
+            "run 'limen rollback --undo' again\n",
         second_fails.err,
     );
     try testing.expectEqualStrings("", second_fails.out);
@@ -1893,7 +1892,8 @@ test "an undo whose exchange fails after putting files back says so" {
     try testing.expectEqual(Exit.failure, run.exit);
     try testing.expectEqualStrings(
         "limen: could not exchange /@ and /@.old: in use, put back /boot/vmlinuz-6.18.67_1 and " ++
-            "/boot/initramfs-6.18.67_1.img already, /boot/EFI/limine/limine.conf is unchanged and /@ and /@.old are as they were\n",
+            "/boot/initramfs-6.18.67_1.img already, /boot/EFI/limine/limine.conf is unchanged and /@ and /@.old are as they were, " ++
+            "run 'limen rollback --undo' again\n",
         run.err,
     );
     var buf: [16]u8 = undefined;

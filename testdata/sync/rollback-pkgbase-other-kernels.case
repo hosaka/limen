@@ -1,0 +1,105 @@
+--- tree
+boot/initramfs-linux.img <<< initramfs 7.3.8-arch1-1
+boot/initramfs-linux-lts.img <<< initramfs 6.18.67-1-lts
+usr/lib/modules/6.18.67-1-lts/modules.builtin
+usr/lib/modules/6.18.67-1-lts/pkgbase <<< linux-lts
+usr/lib/modules/7.3.8-arch1-1/modules.builtin
+usr/lib/modules/7.3.8-arch1-1/pkgbase <<< linux
+run/
+var/log/
+boot/limen/store/35df6fe448fda07c4b24d651098d03e1 <<< initramfs 7.3.7-arch1-1
+.snapshots/12/info.xml <<< <?xml version="1.0"?><snapshot><type>single</type><num>12</num><date>2026-12-01 09:00:00</date><description>before update</description><cleanup>number</cleanup></snapshot>
+.snapshots/12/snapshot/usr/lib/modules/7.3.7-arch1-1/modules.builtin
+.snapshots/12/snapshot/usr/lib/modules/7.3.7-arch1-1/pkgbase <<< linux
+.snapshots/12/snapshot/usr/lib/modules/6.18.60-1-lts/modules.builtin
+.snapshots/12/snapshot/usr/lib/modules/6.18.60-1-lts/pkgbase <<< linux-lts
+top/@/etc/marker <<< old root
+top/@snapshots/12/snapshot/
+--- file boot/limen/records/12
+limen 1
+kernel 7.3.7-arch1-1
+vmlinuz d3ecdcff92a1b0d7a279d35a8b938a558fe1caed6f81ccf7a99948395c944136a948c5d7a07b1fc0953511312f14b4f12156a99bd2aed253359e4f257601a655
+initramfs 35df6fe448fda07c4b24d651098d03e168840f3659b32988e6af1a10e389fac99d4952537529e61ad78dd929402819c0f41a71113d86c4037b927c39329cc4e8
+--- top level
+subvolume /@ 256
+subvolume /@snapshots/12/snapshot 260
+--- mountinfo
+28 1 0:26 /@ / rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=256,subvol=/@
+33 28 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0022,dmask=0022
+35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/vda3 rw,space_cache=v2,subvolid=259,subvol=/@snapshots
+--- cmdline
+root=UUID=abc rootflags=subvol=/@ rw quiet
+--- command
+rollback --yes 12
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 7.3.8-arch1-1 (linux)
+    protocol: linux
+    path: boot():/vmlinuz-linux
+    module_path: boot():/initramfs-linux.img
+    cmdline: ${CMDLINE}
+/Linux (other kernels)
+//linux-lts
+    comment: kernel 6.18.67-1-lts
+    protocol: linux
+    path: boot():/vmlinuz-linux-lts
+    module_path: boot():/initramfs-linux-lts.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- expected
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 7.3.7-arch1-1 (linux)
+    protocol: linux
+    path: boot():/vmlinuz-linux
+    module_path: boot():/initramfs-linux.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- bzimage boot/limen/store/d3ecdcff92a1b0d7a279d35a8b938a55
+7.3.7-arch1-1
+--- bzimage boot/vmlinuz-linux-lts
+6.18.67-1-lts
+--- bzimage boot/vmlinuz-linux
+7.3.8-arch1-1
+--- stdout
+limen: snapshot 12 is the root now, the old root is /@.old
+limen: kept /boot/vmlinuz-linux and /boot/initramfs-linux.img in the store for rollback --undo
+limen: restored /boot/vmlinuz-linux and /boot/initramfs-linux.img from snapshot 12
+limen: kernel 7.3.7-arch1-1 is the default, no other kernels
+limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
+limen: reboot into the Linux entry now, changes made before the reboot stay in /@.old
+limen: once you have checked the rolled-back system, run 'limen rollback --finish' to delete /@.old, or 'limen rollback --undo' to put it back
+--- stderr
+limen: warning: skipped /boot/vmlinuz-linux-lts: no modules for 6.18.67-1-lts
+--- log
+rollback: rolled back to 12, the old root is /@.old, restored vmlinuz-linux and initramfs-linux.img, kept 2 files, default 7.3.7-arch1-1, 0 other, 0 EFI updated, limine.conf updated
+--- expected top/@.old/etc/marker
+old root
+--- absent
+top/@/etc/marker
+--- expected boot/initramfs-linux.img
+initramfs 7.3.7-arch1-1
+--- remaining
+boot/limen/records/12
+boot/limen/rollback
+boot/limen/store/35df6fe448fda07c4b24d651098d03e1
+boot/limen/store/5d126b9c1852816c73b91c9ded6b425c
+boot/limen/store/97dcadf7d9a02d10bebc5542f94ed5aa
+boot/limen/store/d3ecdcff92a1b0d7a279d35a8b938a55
+--- expected boot/limen/rollback
+limen rollback 1
+replaced vmlinuz-linux 97dcadf7d9a02d10bebc5542f94ed5aab283204fe4e0dfc0f0c75a480ca6bd21f4d611733ab29a14a43c7e180a1a8be5dae8bf2809a193940e302f9723052242
+replaced initramfs-linux.img 5d126b9c1852816c73b91c9ded6b425c91de95de5f87d1fb27301561c760a8010826880e3b7644da0af390743edf3d1eca5d015ee5ef28de0edda74fb1b01c31

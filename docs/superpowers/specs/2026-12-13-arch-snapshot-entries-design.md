@@ -130,8 +130,9 @@ The file test is distribution-neutral: it names the tool the overlay needs, whic
 initramfs. (my call) The reader goes through `--root` like the others.
 
 SPEC §8.6 step 3 appends the variant's parameters. Detecting a snapshot boot (SPEC §8.8, `src/snapshots.zig`)
-accepts an overlay root with either variant's parameters on `/proc/cmdline`, so a snapshot boot is recognized
-whichever variant rendered its entry.
+accepts an overlay root whose `/proc/cmdline` has either variant's first parameter, `rd.overlay=1` or
+`systemd.volatile=overlay`, the one that makes the overlay. So a snapshot boot is recognized whichever variant
+rendered its entry, and an entry written by hand without the mask counts too. (my call)
 
 The `rootflags` rules of §8.6 stay. The spikes booted the snapshot named by `rootflags=subvol=` under mkinitcpio,
 which bakes no `rootflags` into its image. The scenarios assert that the booted root is the snapshot, as
@@ -179,7 +180,9 @@ Discovery on `pkgbase` then works per `vmlinuz-<pkgbase>`:
   directory's `pkgbase` names the package. Otherwise it is skipped with the warning that exists today, with the
   header's version: `limen: warning: skipped /boot/vmlinuz-linux-lts: no modules for 6.18.67-1-lts`.
 - A header that cannot be read skips the file: `limen: warning: skipped /boot/vmlinuz-linux: cannot read its kernel version`.
-  (my call: Arch is x86_64, so this only happens to a damaged file.)
+  (my call: Arch is x86_64, so this only happens to a damaged file.) Such a file is kept apart from the kernels
+  skipped for missing modules, and `rollback --finish` never deletes it, so a header parser bug cannot cost a
+  kernel. (my call)
 
 The `versioned` layout keeps reading the version from the name. (my call)
 
@@ -191,7 +194,7 @@ trees need vmlinuz files with real headers, which the test support builds.
 - **Where it runs, on both layouts.** In a snapshot boot (of N or of any other snapshot), in the replaced-root state
   between `rollback` and its reboot, and with `--root` naming another root (a rescue system). In a normal boot it
   refuses before reading anything else and changes nothing. A `--root` that resolves to `/` counts as the running
-  system. Proposed message, exit 2 like `rollback`'s boot refusals (my call):
+  system. Proposed message, exit 1 like the other boot refusals (my call):
   `restore-kernels runs in a snapshot boot, to roll back from this boot run 'limen rollback 4', nothing was changed`.
 - **On `pkgbase`.** It writes N's stored files under the names of N's package: the package is the first line of
   N's `usr/lib/modules/<ver>/pkgbase` for the record's kernel `<ver>`. No record format change. A missing or empty

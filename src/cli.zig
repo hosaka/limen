@@ -3,7 +3,7 @@ const testing = std.testing;
 const fuzz_support = @import("fuzz_support.zig");
 const scan = @import("scan.zig");
 
-pub const Command = enum { sync, list, init, capture, eliminate, restore_kernels, verify, rollback, scan, kernel_hook, snapper_plugin };
+pub const Command = enum { sync, list, init, capture, eliminate, restore_kernels, verify, rollback, scan, kernel_hook, kernel_guard, snapper_plugin };
 
 pub const Options = struct {
     dry_run: bool = false,
@@ -74,6 +74,7 @@ pub const help_text =
     \\
     \\Integration entry points (run by hooks and plugins, not meant to be typed):
     \\  kernel-hook [<argument>...]
+    \\  kernel-guard [<argument>...]
     \\  snapper-plugin <action> <subvolume> <fstype> <number>
     \\
     \\Options:
@@ -208,11 +209,13 @@ pub fn parse(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
             .scan
         else if (std.mem.eql(u8, arg, "kernel-hook"))
             .kernel_hook
+        else if (std.mem.eql(u8, arg, "kernel-guard"))
+            .kernel_guard
         else if (std.mem.eql(u8, arg, "snapper-plugin"))
             .snapper_plugin
         else
             return usageError(arena, "unknown command '{s}'", .{arg});
-        if (command == .kernel_hook) break;
+        if (command == .kernel_hook or command == .kernel_guard) break;
         if (command == .snapper_plugin) {
             options.plugin_args = args[i + 1 ..];
             break;
@@ -274,6 +277,15 @@ test "kernel-hook ignores everything after it" {
     const arena = arena_state.allocator();
     const p = try parse(arena, &.{ "--root", ".", "kernel-hook", "linux6.18", "6.18.67_1", "--bogus" });
     try testing.expectEqual(Command.kernel_hook, p.run.command);
+    try testing.expectEqualStrings(".", p.run.options.root);
+}
+
+test "kernel-guard ignores everything after it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const p = try parse(arena, &.{ "--root", ".", "kernel-guard", "linux6.18", "--bogus" });
+    try testing.expectEqual(Command.kernel_guard, p.run.command);
     try testing.expectEqualStrings(".", p.run.options.root);
 }
 
@@ -468,15 +480,15 @@ fn fuzzArguments(_: void, smith: *testing.Smith) anyerror!void {
     const arena = arena_state.allocator();
 
     const fixed = [_][]const u8{
-        "-h",             "--help",          "-V",           "--version",        "-n",
-        "-v",             "--force",         "-c",           "--config",         "--config=/x",
-        "-r",             "--root=/mnt",     "--cmdline",    "--cmdline=root=x", "--cmdline= ",
-        "--cmdline=a\nb", "sync",            "list",         "init",             "capture",
-        "eliminate",      "restore-kernels", "kernel-hook",  "snapper-plugin",   "verify",
-        "4",              "007",             "4294967296",   "-x",               "",
-        "--repair",       "rollback",        "--finish",     "--undo",           "scan",
-        "--protocol",     "--protocol=efi",  "--protocol=x", "-y",               "--yes",
-        "--all",
+        "-h",             "--help",          "-V",             "--version",        "-n",
+        "-v",             "--force",         "-c",             "--config",         "--config=/x",
+        "-r",             "--root=/mnt",     "--cmdline",      "--cmdline=root=x", "--cmdline= ",
+        "--cmdline=a\nb", "sync",            "list",           "init",             "capture",
+        "eliminate",      "restore-kernels", "kernel-hook",    "kernel-guard",     "snapper-plugin",
+        "verify",         "4",               "007",            "4294967296",       "-x",
+        "",               "--repair",        "rollback",       "--finish",         "--undo",
+        "scan",           "--protocol",      "--protocol=efi", "--protocol=x",     "-y",
+        "--yes",          "--all",
     };
     var random_bufs: [8][32]u8 = undefined;
     var args: [8][]const u8 = undefined;

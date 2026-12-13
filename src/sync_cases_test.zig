@@ -350,6 +350,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .sync => commands.sync(&ctx, .interactive),
         .list => list_command.list(&ctx, options.all),
         .kernel_hook => commands.sync(&ctx, .hook),
+        .kernel_guard => commands.kernelGuard(&ctx),
         .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),
         .eliminate => snapshot_commands.eliminate(&ctx, options.numbers),
         .snapper_plugin => snapshot_commands.snapperPlugin(&ctx, options.plugin_args),
@@ -421,13 +422,13 @@ fn runCase(arena: Allocator, case: Case) !void {
         if (case.expected == null) {
             try testing.expectEqualStrings(input, final_conf);
             try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
-            if (setup.invocation.command == .verify and !setup.invocation.options.repair) try expectNoLogOrLock(root);
+            if ((setup.invocation.command == .verify or setup.invocation.command == .kernel_guard) and !setup.invocation.options.repair) try expectNoLogOrLock(root);
             return;
         }
     }
 
     const command = setup.invocation.command;
-    if (command == .list or (command == .verify and !setup.invocation.options.repair)) {
+    if (command == .list or command == .kernel_guard or (command == .verify and !setup.invocation.options.repair)) {
         try testing.expectEqual(expected_exit orelse .ok, first.exit);
         try testing.expectEqualStrings(case.stdout orelse return error.MissingStdout, first.out);
         try testing.expectEqualStrings(case.stderr orelse "", first.err);

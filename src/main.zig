@@ -66,12 +66,14 @@ pub fn main(init: std.process.Init) !void {
                 try std.fmt.allocPrint(arena, "{s}/etc/limen.conf", .{root_display});
             const config_dir = if (options.config_path == null) root_dir else cwd;
             const config_text = config_dir.readFileAlloc(io, config_path, arena, .limited(config_limit)) catch |err| if (err == error.FileNotFound and options.config_path == null) "" else {
+                if (invocation.command == .kernel_guard) break :blk 0;
                 try stderr.print("limen: cannot read {s}: {s}\n", .{ config_display, reason(err) });
                 break :blk 2;
             };
             const loaded = switch (try config.parse(arena, config_text)) {
                 .ok => |c| c,
                 .invalid => |invalid| {
+                    if (invocation.command == .kernel_guard) break :blk 0;
                     try stderr.print("limen: {s}:{d}: {s}\n", .{ config_display, invalid.line, invalid.message });
                     break :blk 2;
                 },
@@ -88,11 +90,12 @@ pub fn main(init: std.process.Init) !void {
                 .rollback => if (options.finish) "rollback --finish" else if (options.undo) "rollback --undo" else "rollback",
                 .scan => "scan",
                 .kernel_hook => "kernel-hook",
+                .kernel_guard => "kernel-guard",
                 .snapper_plugin => "snapper-plugin",
             };
             const privileged = std.os.linux.geteuid() == 0;
             // The integration entry points first find out whether they apply, then check for root themselves.
-            const entry_point = command == .kernel_hook or command == .snapper_plugin;
+            const entry_point = command == .kernel_hook or command == .kernel_guard or command == .snapper_plugin;
             const reads_only = command == .list or command == .scan or (command == .verify and !options.repair);
             if (command == .rollback and !privileged) {
                 report.printRollbackNeedsRoot(stderr, command_name);
@@ -136,6 +139,7 @@ pub fn main(init: std.process.Init) !void {
                 .rollback => rollback_command.dispatch(&ctx, options),
                 .scan => scan_command.scan(&ctx, options.protocol),
                 .kernel_hook => commands.sync(&ctx, .hook),
+                .kernel_guard => commands.kernelGuard(&ctx),
                 .snapper_plugin => snapshot_commands.snapperPlugin(&ctx, options.plugin_args),
             });
         },

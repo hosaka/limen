@@ -1,0 +1,12 @@
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = usr/lib/modules/*/vmlinuz
+
+[Action]
+Description = Checking that the kernel packages may change...
+When = PreTransaction
+Exec = /bin/sh -c 'for limen in /usr/local/bin/limen /usr/bin/limen; do [ -x "$limen" ] && exec "$limen" kernel-guard; done; exit 0'
+AbortOnFail

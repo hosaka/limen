@@ -1515,6 +1515,39 @@ so no `--root` is passed. The `95-` prefix orders it after the `90-` install hoo
 put `vmlinuz-<pkgbase>` and `initramfs-<pkgbase>.img` on the ESP. Both generators' remove hooks are `60-`
 PreTransaction hooks, so by the time limen runs the files of a removed kernel are gone.
 
+**The kernel guard.** A kernel package change in a snapshot boot, or after `rollback` but before the reboot that
+finishes it, would make the generators' hooks copy or delete the ESP kernel files that the normal entry boots, and the
+normal boot would be left without matching modules. `dist/arch/hooks/00-limen-guard.hook` runs `limen kernel-guard`
+as a PreTransaction hook with `AbortOnFail`, so pacman aborts before anything changes:
+
+```ini
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = usr/lib/modules/*/vmlinuz
+
+[Action]
+Description = Checking that the kernel packages may change...
+When = PreTransaction
+Exec = /bin/sh -c 'for limen in /usr/local/bin/limen /usr/bin/limen; do [ -x "$limen" ] && exec "$limen" kernel-guard; done; exit 0'
+AbortOnFail
+```
+
+`kernel-guard` accepts and ignores any arguments, takes no lock, needs no root and writes no log. It exits 1 with
+`limen: kernel packages cannot change in a snapshot boot, they would replace the kernel the normal entry boots, boot that entry first`
+in a snapshot boot, volatile root included, and with
+`limen: kernel packages cannot change before the reboot that finishes the rollback, reboot first` while the root
+is replaced. Every other state exits 0 without output: a normal boot, a root that is not the running system, no
+mountinfo, and a config or state that cannot be read. It only refuses what it positively recognizes, so a broken
+limen never blocks package changes on a normal boot.
+
+The `00-` prefix runs it before snap-pac's `05-` pre snapshot and the generators' `60-` remove hooks, so nothing is
+snapshotted or deleted before the refusal. The trigger matches `usr/lib/modules/*/vmlinuz`, which only a kernel
+package ships. An upgrade that only rebuilds the initramfs, such as one of a driver or firmware package, does not
+touch that path and passes.
+
 ### 9.2 snapper plugin
 
 `dist/snapper/plugins/50-limen` (snapper requires the name to start with a digit, runs plugins in
@@ -1605,6 +1638,7 @@ receiver.
 ```
 dist/void/kernel.d/post-install/60-limen       → /etc/kernel.d/post-install/60-limen
 dist/void/kernel.d/post-remove/60-limen -> ../post-install/60-limen
+dist/arch/hooks/00-limen-guard.hook            → /etc/pacman.d/hooks/00-limen-guard.hook
 dist/arch/hooks/95-limen.hook                  → /etc/pacman.d/hooks/95-limen.hook
 dist/snapper/plugins/50-limen                  → /usr/lib/snapper/plugins/50-limen
 dist/dracut/limen.conf                         → /etc/dracut.conf.d/limen.conf
@@ -1674,6 +1708,7 @@ Commands:
 
 Integration entry points (called by the files in dist/, not meant to be typed):
   kernel-hook [<argument>...]   arguments are accepted and ignored
+  kernel-guard [<argument>...]  arguments are accepted and ignored, exits 1 in a snapshot boot or before a rollback's reboot
   snapper-plugin <action> <subvolume> <fstype> <number>
 
 Options:

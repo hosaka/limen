@@ -32,6 +32,24 @@ pub fn snapshotEnvironment(ctx: *const Context) Allocator.Error!snapshots.Enviro
     return snapshots.environment(ctx.arena, ctx.config, ctx.live, snapshots_dir_exists);
 }
 
+const guard_snapshot_boot = "kernel packages cannot change in a snapshot boot, they would replace the kernel the normal entry boots, boot that entry first";
+const guard_replaced_root = "kernel packages cannot change before the reboot that finishes the rollback, reboot first";
+
+/// Runs before the package manager changes kernel packages and exits 1 to abort the transaction, but only when the
+/// state is positively recognized. Anything that cannot be read lets the transaction through, so a broken limen
+/// never blocks package changes on a normal boot.
+pub fn kernelGuard(ctx: *const Context) Exit {
+    if (ctx.live == null) return .ok;
+    const env = snapshotEnvironment(ctx) catch return .ok;
+    const message = switch (env.booted) {
+        .normal => return .ok,
+        .snapshot => guard_snapshot_boot,
+        .replaced_root => guard_replaced_root,
+    };
+    ctx.err.print("limen: {s}\n", .{message}) catch {};
+    return .failure;
+}
+
 pub fn sync(ctx: *const Context, mode: Mode) Exit {
     const job: SyncJob = .{ .mode = mode };
     return runLocked(ctx, mode, if (mode == .hook) "kernel-hook" else "sync", .normal_only, job);

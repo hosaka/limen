@@ -32,7 +32,7 @@ arch_repo_version() {
 }
 
 arch_install_hook() {
-  vm_ok "install -D -m 644 /root/limen-dist/arch/hooks/95-limen.hook /etc/pacman.d/hooks/95-limen.hook"
+  vm_ok "install -D -m 644 /root/limen-dist/arch/hooks/00-limen-guard.hook /etc/pacman.d/hooks/00-limen-guard.hook && install -D -m 644 /root/limen-dist/arch/hooks/95-limen.hook /etc/pacman.d/hooks/95-limen.hook"
 }
 
 # arch_install_local <pkg>...: installs the packages, or upgrades them, from the local repository.

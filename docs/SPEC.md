@@ -1522,7 +1522,7 @@ PreTransaction hooks, so by the time limen runs the files of a removed kernel ar
 **The kernel guard.** A kernel package change in a snapshot boot, or after `rollback` but before the reboot that
 finishes it, would make the generators' hooks copy or delete the ESP kernel files that the normal entry boots, and the
 normal boot would be left without matching modules. `dist/arch/hooks/00-limen-guard.hook` runs `limen kernel-guard`
-as a PreTransaction hook with `AbortOnFail`, so pacman aborts before anything changes:
+as a PreTransaction hook with `AbortOnFail`, so pacman aborts before anything changes when the guard refuses:
 
 ```ini
 [Trigger]
@@ -1535,9 +1535,13 @@ Target = usr/lib/modules/*/vmlinuz
 [Action]
 Description = Checking that the kernel packages may change...
 When = PreTransaction
-Exec = /bin/sh -c 'for limen in /usr/local/bin/limen /usr/bin/limen; do [ -x "$limen" ] && exec "$limen" kernel-guard; done; exit 0'
+Exec = /bin/sh -c 'for limen in /usr/local/bin/limen /usr/bin/limen; do if [ -x "$limen" ]; then "$limen" kernel-guard; [ $? -ne 1 ]; exit; fi; done; exit 0'
 AbortOnFail
 ```
+
+`AbortOnFail` aborts the transaction on any non-zero status, so the hook fails only when `kernel-guard` exits 1, its
+refusal. Any other status lets the transaction through: a crash, or an older limen that does not know the command,
+must not block kernel updates in a normal boot.
 
 `kernel-guard` accepts and ignores any arguments, takes no lock, needs no root and writes no log. It exits 1 with
 `limen: kernel packages cannot change in a snapshot boot, they would replace the kernel the normal entry boots, boot that entry first`

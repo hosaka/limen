@@ -8,5 +8,5 @@ Target = usr/lib/modules/*/vmlinuz
 [Action]
 Description = Checking that the kernel packages may change...
 When = PreTransaction
-Exec = /bin/sh -c 'for limen in /usr/local/bin/limen /usr/bin/limen; do [ -x "$limen" ] && exec "$limen" kernel-guard; done; exit 0'
+Exec = /bin/sh -c 'for limen in /usr/local/bin/limen /usr/bin/limen; do if [ -x "$limen" ]; then "$limen" kernel-guard; [ $? -ne 1 ]; exit; fi; done; exit 0'
 AbortOnFail

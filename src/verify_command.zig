@@ -11,6 +11,7 @@ const state = @import("state.zig");
 const store = @import("store.zig");
 const record = @import("record.zig");
 const layout = @import("layout.zig");
+const esp_files = @import("esp.zig");
 const restore = @import("restore.zig");
 const snapshots = @import("snapshots.zig");
 const commands = @import("commands.zig");
@@ -20,6 +21,20 @@ const verify_mod = @import("verify.zig");
 const test_support = @import("test_support.zig");
 
 const SourceDigests = std.StringHashMapUnmanaged(?record.Digest);
+
+// The layout input is read on the first store file that needs a source, so a run where every store file is intact reads
+// nothing beyond the ESP listing.
+const Sources = struct {
+    input: ?layout.Input = null,
+    digests: SourceDigests = .empty,
+
+    fn layoutInput(self: *Sources, ctx: *const Context, target: state.Target, failure: *state.ReadFailure) !layout.Input {
+        if (self.input) |known| return known;
+        const read = try state.readLayoutInput(ctx.io, ctx.arena, target, failure);
+        self.input = read;
+        return read;
+    }
+};
 
 fn fail(failure: *state.ReadFailure, path: []const u8, err: anyerror) anyerror {
     failure.* = .{ .path = path, .err = err };
@@ -57,11 +72,11 @@ fn hashSource(ctx: *const Context, target: state.Target, name: []const u8, cache
 fn findSource(
     ctx: *const Context,
     target: state.Target,
-    input: layout.Input,
     file: verify_mod.Named,
-    cache: *SourceDigests,
+    sources: *Sources,
     failure: *state.ReadFailure,
 ) !?verify_mod.Source {
+    const input = try sources.layoutInput(ctx, target, failure);
     for (file.kernels) |kernel| {
         if (!restore.usableKernelName(kernel)) continue;
         const names = try layout.liveFiles(ctx.arena, input, kernel) orelse continue;
@@ -70,7 +85,7 @@ fn findSource(
             .initramfs => names.initramfs,
         };
         const listed = findListed(input.esp_files, name) orelse continue;
-        const digest = try hashSource(ctx, target, name, cache, failure) orelse continue;
+        const digest = try hashSource(ctx, target, name, &sources.digests, failure) orelse continue;
         if (std.mem.eql(u8, &digest, &file.digest)) return .{ .name = name, .size = listed.size };
     }
     return null;
@@ -81,17 +96,16 @@ fn checkStore(
     target: state.Target,
     named: []const verify_mod.Named,
     listing: store.Listing,
-    input: layout.Input,
     failure: *state.ReadFailure,
 ) ![]const verify_mod.StoreCheck {
     var store_dir: ?Dir = null;
     defer if (store_dir) |dir| dir.close(ctx.io);
-    var cache: SourceDigests = .empty;
+    var sources: Sources = .{};
     const checks = try ctx.arena.alloc(verify_mod.StoreCheck, named.len);
     for (named, checks) |file, *check| {
         const listed = findStored(listing.files, file.name) orelse {
             check.* = .{ .file = file, .state = .missing, .size = 0 };
-            check.source = try findSource(ctx, target, input, file, &cache, failure);
+            check.source = try findSource(ctx, target, file, &sources, failure);
             continue;
         };
         const path = try state.espDisplayPath(ctx.arena, target, try std.fmt.allocPrint(ctx.arena, "{s}/{s}", .{ store.store_dir, file.name }));
@@ -101,7 +115,7 @@ fn checkStore(
         else |err|
             verify_mod.readErrorState(err) orelse return fail(failure, path, err);
         check.* = .{ .file = file, .state = found, .size = listed.size };
-        if (found != .intact) check.source = try findSource(ctx, target, input, file, &cache, failure);
+        if (found != .intact) check.source = try findSource(ctx, target, file, &sources, failure);
     }
     return checks;
 }
@@ -137,10 +151,11 @@ pub fn readFindings(ctx: *const Context, target: state.Target, conf: ?state.Conf
     const records = try state.readRecords(ctx.io, ctx.arena, target, failure);
     const listing = store.listStore(ctx.io, ctx.arena, target.esp) catch |err|
         return fail(failure, try state.espDisplayPath(ctx.arena, target, store.store_dir), err);
-    const input = try state.readLayoutInput(ctx.io, ctx.arena, target, failure);
+    const esp_root = esp_files.listFiles(ctx.io, ctx.arena, target.esp) catch |err|
+        return fail(failure, target.esp_display, err);
     const named = try verify_mod.namedFiles(ctx.arena, records.records);
-    const checks = try checkStore(ctx, target, named, listing, input, failure);
-    const kernel_files = try checkKernelFiles(ctx, input.esp_files);
+    const checks = try checkStore(ctx, target, named, listing, failure);
+    const kernel_files = try checkKernelFiles(ctx, esp_root);
     const check_efi = env.booted == .normal and ctx.config.update_efi;
     const efi: EfiFindings = if (check_efi) if (conf) |c| try checkEfi(ctx, target, c, failure) else no_efi else no_efi;
     return .{ .store = checks, .empty = kernel_files.empty, .kernels = kernel_files.kernels, .efi = efi.checks, .efi_dir_missing = efi.missing_dir };
@@ -294,6 +309,49 @@ test "a record whose kernel is no plain file name gets no source" {
     try testing.expect(findings.store[0].source == null);
     try testing.expectEqual(verify_mod.StoreState.missing, findings.store[1].state);
     try testing.expect(findings.store[1].source == null);
+}
+
+test "an intact store reads no layout input" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+
+    try test_support.writeFile(tmp.dir, "usr/lib/modules/6.18.3-arch1-1/modules.builtin", "");
+    try test_support.writeFile(tmp.dir, "usr/lib/modules/6.18.3-arch1-1/pkgbase", "linux\n");
+    try tmp.dir.createDirPath(testing.io, "boot");
+    try test_support.writeFile(tmp.dir, "boot/vmlinuz-linux", "kernel\n");
+    try tmp.dir.setFilePermissions(testing.io, "boot/vmlinuz-linux", @fromBackingInt(@intCast(0)), .{});
+    if (tmp.dir.openFile(testing.io, "boot/vmlinuz-linux", .{})) |readable| {
+        readable.close(testing.io);
+        return error.SkipZigTest;
+    } else |_| {}
+    const kept = try test_support.writeStoreFile(try tmp.dir.openDir(testing.io, "boot", .{}), "payload\n");
+    try test_support.writeFile(tmp.dir, "boot/limen/records/1", try std.fmt.allocPrint(
+        arena,
+        "limen 1\nkernel 6.18.3-arch1-1\nvmlinuz {s}\ninitramfs {s}\n",
+        .{ kept, kept },
+    ));
+
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    var failure: state.ReadFailure = undefined;
+    const target = (try state.openTarget(testing.io, arena, tmp.dir, "", ctx.config, &failure)).?;
+    defer target.esp.close(testing.io);
+    const findings = try readFindings(&ctx, target, target.conf, try commands.snapshotEnvironment(&ctx), &failure);
+    try testing.expectEqual(verify_mod.StoreState.intact, findings.store[0].state);
 }
 
 test "the report prints store paths like the repair does when the ESP is the root" {

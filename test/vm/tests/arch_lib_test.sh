@@ -96,4 +96,81 @@ vm_ok() {
   printf '%s' "$1"
 }
 t_eq "printf '[root]\\nsnapshot = True\\n' >/etc/snap-pac.ini" "$(arch_snap_pac_on)" "snap_pac_on writes the root section enabled"
+stub_listing=$'usr/lib/modules/7.3.7-arch1-1/kernel/fs/overlayfs/\nusr/lib/modules/7.3.7-arch1-1/kernel/fs/overlayfs/overlay.ko.zst\nusr/lib/systemd/system/systemd-volatile-root.service\nusr/lib/systemd/systemd-volatile-root'
+t_ok "assert_overlay_files accepts lsinitcpio's listing" arch_assert_overlay_files x "$stub_listing"
+t_ok "assert_overlay_files accepts lsinitrd's listing" arch_assert_overlay_files x \
+  "${stub_listing//usr\//-rw-r--r--   1 root     root          743 Nov  5 13:36 usr/}"
+t_ok "assert_overlay_files accepts an uncompressed module" arch_assert_overlay_files x "${stub_listing//.ko.zst/.ko}"
+t_fails "assert_overlay_files refuses a listing without the unit" arch_assert_overlay_files x "$(grep -v '\.service$' <<<"$stub_listing")"
+t_fails "assert_overlay_files refuses a listing without the binary" arch_assert_overlay_files x "$(grep -v 'root$' <<<"$stub_listing")"
+t_fails "assert_overlay_files refuses a listing without the module" arch_assert_overlay_files x "$(grep -v '\.ko' <<<"$stub_listing")"
+
+vm_ok() {
+  printf '%s\n' "$1" >>"$tmp/commands"
+  case $1 in
+    lsinitcpio*) printf '%s\n' "$stub_listing" ;;
+    snapper*) echo 7 ;;
+  esac
+}
+t_ok "install_snapshot_support checks the initramfs with the overlay" arch_install_snapshot_support
+stub_listing=${stub_listing//systemd-volatile-root.service/other.service}
+t_fails "install_snapshot_support refuses an initramfs without the unit" arch_install_snapshot_support
+: >"$tmp/commands"
+t_eq 7 "$(arch_create_snapshot 'a test')" "create_snapshot prints the snapshot's number"
+t_eq "$(printf '%s\n' 'cat /proc/sys/kernel/random/uuid >/root/snapshot-marker' 'snapper -c root create -p -d a\ test' \
+  'echo live >/root/snapshot-marker')" "$(cat "$tmp/commands")" "create_snapshot marks the live root after the snapshot"
+
+vm_ok() {
+  printf '%s' "$1"
+}
+default_command=$(arch_set_default_path 'Arch Linux snapshots/3  2026-12-13 10:43  test')
+t_eq "$default_command" "$(arch_set_default_entry '//3  2026-12-13 10:43  test')" \
+  "set_default_entry names the entry under the snapshots directory"
+t_fails "set_default_entry refuses a title with a slash" arch_set_default_entry '//3  2026-12-13 10:43  a/b'
+
+stub_conf=$'# BEGIN limen snapshots\n/Arch Linux snapshots\n//3  2026-12-13 10:43  test\n    protocol: linux\n# END limen snapshots'
+vm_ok() {
+  printf '%s\n' "$1" >>"$tmp/commands"
+  [ "$1" != "cat /boot/EFI/limine/limine.conf" ] || printf '%s\n' "$stub_conf"
+}
+vm_reboot() {
+  echo reboot >>"$tmp/commands"
+}
+: >"$tmp/commands"
+status=0
+arch_boot_snapshot 3 || status=$?
+t_eq 0 "$status" "the status of boot_snapshot for a snapshot with an entry"
+t_eq "$(printf '%s\n' 'cat /boot/EFI/limine/limine.conf' "$default_command" reboot)" "$(cat "$tmp/commands")" \
+  "boot_snapshot makes the entry the default before the reboot"
+t_fails "boot_snapshot refuses a snapshot without an entry" arch_boot_snapshot 2
+
+stub_volatile=$'48 1 0:41 / / rw,relatime shared:1 - overlay overlay rw,lowerdir=/sysroot,upperdir=/run/systemd/overlay-sysroot/upper,workdir=/run/systemd/overlay-sysroot/work,uuid=on\n57 48 0:36 /@snapshots /.snapshots rw,noatime shared:107 - btrfs /dev/vda2 rw,subvolid=257,subvol=/@snapshots'
+vm_ok() {
+  case $1 in
+    "cat /proc/self/mountinfo") printf '%s\n' "$stub_mounts" ;;
+    "cat /.snapshots/4/snapshot/root/snapshot-marker") echo token ;;
+    "cat /root/snapshot-marker") echo "$stub_marker" ;;
+    "limen list") printf '%s\n' "$stub_list" ;;
+    *" >/limen-write-test && cat /limen-write-test") echo written ;;
+    *) return 1 ;;
+  esac
+}
+vm_run() {
+  VM_STATUS=0
+  VM_STDOUT=$stub_state
+}
+stub_mounts=$stub_volatile stub_marker=token stub_state=running stub_list=$'booted   snapshot 4 (kernel 7.3.7-arch1-1)\nesp      /boot'
+t_ok "assert_snapshot_root accepts the volatile overlay over the snapshot's files" arch_assert_snapshot_root 4
+t_ok "assert_snapshot_boot accepts a running boot of the snapshot" arch_assert_snapshot_boot 4 7.3.7-arch1-1
+t_fails "assert_snapshot_root refuses a snapshot without the marker" arch_assert_snapshot_root 5
+stub_marker=live
+t_fails "assert_snapshot_root refuses the live root's files" arch_assert_snapshot_root 4
+stub_marker=token stub_mounts='26 1 0:22 /@ / rw,noatime shared:2 - btrfs /dev/vda2 rw,subvol=/@'
+t_fails "assert_snapshot_root refuses a root that is no overlay" arch_assert_snapshot_root 4
+stub_mounts='26 1 0:31 / / rw,noatime shared:2 - overlay LiveOS_rootfs rw,lowerdir=/run/rootfsbase,upperdir=/run/overlayfs/rootfs'
+t_fails "assert_snapshot_root refuses dracut's overlay" arch_assert_snapshot_root 4
+stub_mounts=$stub_volatile stub_state=degraded
+t_fails "assert_snapshot_boot refuses a degraded system" arch_assert_snapshot_boot 4 7.3.7-arch1-1
+stub_state=running
+t_fails "assert_snapshot_boot refuses another kernel" arch_assert_snapshot_boot 4 7.3.8-arch1-1
 t_done

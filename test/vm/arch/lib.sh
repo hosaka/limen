@@ -131,3 +131,86 @@ arch_set_default_path() {
 arch_clear_default_entry() {
   vm_ok "sed -i '/^default_entry: /d' /boot/EFI/limine/limine.conf"
 }
+
+arch_install_snapper_plugin() {
+  vm_ok "install -D -m 755 /root/limen-dist/snapper/plugins/50-limen /usr/lib/snapper/plugins/50-limen"
+}
+
+# arch_assert_overlay_files <initramfs> <listing>: the initramfs has what a snapshot entry's overlay needs, systemd's
+# volatile root with its unit and the overlay module. The listing is lsinitcpio's or lsinitrd's, which both end a
+# line with the path.
+arch_assert_overlay_files() {
+  local paths pattern
+  paths=$(awk '{ print $NF }' <<<"$2")
+  for pattern in 'usr/lib/systemd/system/systemd-volatile-root\.service' 'usr/lib/systemd/systemd-volatile-root' \
+    'usr/lib/modules/[^/]+/kernel/fs/overlayfs/overlay\.ko(\.[a-z]+)?'; do
+    grep -Eqx "$pattern" <<<"$paths" || fail "$1 has no file matching $pattern" || return
+  done
+}
+
+arch_install_snapshot_support() {
+  local listing
+  vm_ok "install -D -m 644 /root/limen-dist/arch/initcpio/install/limen-overlay /etc/initcpio/install/limen-overlay &&
+    install -D -m 644 /root/limen-dist/arch/mkinitcpio.conf.d/limen.conf /etc/mkinitcpio.conf.d/limen.conf &&
+    mkinitcpio -P" || return
+  arch_install_snapper_plugin || return
+  arch_setup || return
+  listing=$(vm_ok "lsinitcpio /boot/initramfs-linux.img") || return
+  arch_assert_overlay_files /boot/initramfs-linux.img "$listing"
+}
+
+# In a boot with systemd's volatile root, mountinfo shows the overlay at / but not the snapshot's btrfs mount below
+# it, so only the files tell a snapshot from the live root. arch_create_snapshot leaves a different marker in each.
+arch_snapshot_marker=/root/snapshot-marker
+
+# arch_create_snapshot <description>: a snapper snapshot of /, whose number it prints.
+arch_create_snapshot() {
+  local number
+  vm_ok "cat /proc/sys/kernel/random/uuid >$arch_snapshot_marker" || return
+  number=$(vm_ok "snapper -c root create -p -d $(printf %q "$1")") || return
+  vm_ok "echo live >$arch_snapshot_marker" || return
+  echo "$number"
+}
+
+# arch_assert_snapshot_root <number>: / is systemd's volatile overlay over the files of the snapshot, which
+# arch_create_snapshot took, as in a boot of its entry.
+arch_assert_snapshot_root() {
+  local mounts options expected actual
+  mounts=$(vm_ok "cat /proc/self/mountinfo") || return
+  assert_eq overlay "$(mount_field "$mounts" / -3)" "the file system type of / in a boot of snapshot $1" || return
+  options=,$(mount_field "$mounts" / -1),
+  assert_contains "$options" ",upperdir=/run/systemd/overlay-sysroot/upper," \
+    "the options of the overlay at / in a boot of snapshot $1" || return
+  expected=$(vm_ok "cat /.snapshots/$1/snapshot$arch_snapshot_marker") || return
+  actual=$(vm_ok "cat $arch_snapshot_marker") || return
+  assert_eq "$expected" "$actual" "$arch_snapshot_marker in a boot of snapshot $1"
+}
+
+# arch_set_default_entry <title>: makes the snapshot entry with this title the one Limine boots.
+arch_set_default_entry() {
+  local name=${1#//}
+  [[ $name != */* ]] || fail "the title '$1' contains a slash, which Limine's entry path cannot name" || return
+  arch_set_default_path "Arch Linux snapshots/$name"
+}
+
+# arch_boot_snapshot <number>: reboots into the snapshot's entry.
+arch_boot_snapshot() {
+  local entry
+  entry=$(snapshot_entry "$1") || return
+  [ -n "$entry" ] || fail "snapshot $1 has no entry" || return
+  arch_set_default_entry "${entry%%$'\n'*}" || return
+  vm_reboot || fail "the entry of snapshot $1 did not boot, the console ends with:"$'\n'"$(console_tail)"
+}
+
+# arch_assert_snapshot_boot <number> <kernel version>: the boot of the snapshot's entry runs as a whole system.
+arch_assert_snapshot_boot() {
+  local written list
+  arch_assert_snapshot_root "$1" || return
+  # sshd answers before the boot is over, and --wait reports the state once it is.
+  vm_run "systemctl is-system-running --wait" || return
+  assert_eq running "$VM_STDOUT" "the state of the system in a boot of snapshot $1" || return
+  written=$(vm_ok "echo written >/limen-write-test && cat /limen-write-test") || return
+  assert_eq written "$written" "a file written to / in a boot of snapshot $1" || return
+  list=$(vm_ok "limen list") || return
+  assert_eq "booted   snapshot $1 (kernel $2)" "${list%%$'\n'*}" "the first line of limen list in a boot of snapshot $1"
+}

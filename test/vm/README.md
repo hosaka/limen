@@ -202,6 +202,20 @@ The Arch scenarios are in `test/vm/arch/scenarios/`:
   reboot boots with dracut's initramfs.
 - `kernel-hook`: a kernel transaction without `limine.conf`, or without the limen binary, leaves the ESP and
   `limine.conf` as they were and the hook reports no failure.
+- `snapshot-boot`: with limen's mkinitcpio hook and drop-in, a snapper snapshot gets an entry and the VM reboots
+  into it. `/` is systemd's volatile overlay over the snapshot's files, the system is `running`, a write to `/`
+  works and `limen list` names the booted snapshot. mountinfo does not show the snapshot's btrfs mount under that
+  overlay, so a file written before and after the snapshot tells its files from the live root's.
+- `snapshot-without-overlay`: without the hook and drop-in, the snapper plugin refuses to capture a snapshot whose
+  initramfs has no overlay, snapper reports the failure and keeps the snapshot without an entry, and
+  `limen capture` refuses with the same message and leaves `limine.conf` as it was.
+- `snapshot-boot-dracut`: with dracut and `dist/dracut/limen.conf` in place of mkinitcpio, the same snapshot boot,
+  from dracut's initramfs.
+- `snap-pac`: with snap-pac on, upgrading `linux` makes a pre and a post snapshot whose records hold the old and the
+  new kernel.
+- `kernel-guard`: in a snapshot boot, upgrading `linux` fails with the guard's message and leaves the installed
+  package and the ESP's `vmlinuz-linux` as they were, while installing `tree` works. Back in a normal boot, with a
+  broken `/etc/limen.conf`, the upgrade goes through.
 
 A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/<image>/lib.sh`, which provide the helpers
 (`vm_ok`, `vm_run`, `vm_copy_out`, `vm_reboot`, the `assert_*` functions and the image's own).

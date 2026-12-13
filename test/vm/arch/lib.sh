@@ -35,6 +35,17 @@ arch_install_hook() {
   vm_ok "install -D -m 644 /root/limen-dist/arch/hooks/00-limen-guard.hook /etc/pacman.d/hooks/00-limen-guard.hook && install -D -m 644 /root/limen-dist/arch/hooks/95-limen.hook /etc/pacman.d/hooks/95-limen.hook"
 }
 
+# arch_header_version <path>: the kernel version in the boot header of a vmlinuz on the guest, as uname -r prints it.
+# The setup header holds the offset of the version string, less 0x200, at 0x20e.
+arch_header_version() {
+  local version
+  version=$(vm_ok "offset=\$(od -An -tu2 --endian=little -j 526 -N 2 $1) &&
+    dd if=$1 bs=1 skip=\$((offset + 512)) count=128 status=none | tr '\0' '\n' | head -n 1") || return
+  version=${version%% *}
+  [ -n "$version" ] || fail "$1 has no kernel version in its boot header" || return
+  echo "$version"
+}
+
 # arch_install_local <pkg>...: installs the packages, or upgrades them, from the local repository.
 arch_install_local() {
   vm_ok "pacman -S --noconfirm --config $arch_local_conf $*"
@@ -213,4 +224,40 @@ arch_assert_snapshot_boot() {
   assert_eq written "$written" "a file written to / in a boot of snapshot $1" || return
   list=$(vm_ok "limen list") || return
   assert_eq "booted   snapshot $1 (kernel $2)" "${list%%$'\n'*}" "the first line of limen list in a boot of snapshot $1"
+}
+
+arch_mount_top_level() {
+  vm_ok "mount -o subvolid=5 \$(findmnt -n -v -o SOURCE /.snapshots) /mnt"
+}
+
+# The subvolumes that systemd made in the image's root at its first boot, in the order of their ids, which limen
+# lists them in. A rollback leaves them in /@.old, and rollback --finish refuses to delete the old root while it holds
+# them.
+arch_nested_subvolumes="var/lib/portables var/lib/machines"
+
+# arch_nested_warnings <N>: the warnings of limen rollback <N> from the image's root, one for each nested subvolume.
+arch_nested_warnings() {
+  local path
+  for path in $arch_nested_subvolumes; do
+    echo "limen: warning: /@/$path is a subvolume, which snapshot $1 does not contain, it stays in /@.old"
+  done
+}
+
+# arch_move_nested_subvolumes: after a rollback, moves the nested subvolumes from the old root into the rolled-back
+# one, in place of the empty directories that the snapshot holds for them.
+arch_move_nested_subvolumes() {
+  local path
+  arch_mount_top_level || return
+  for path in $arch_nested_subvolumes; do
+    vm_ok "rmdir /mnt/@/$path && mv /mnt/@.old/$path /mnt/@/$path" || return
+  done
+  vm_ok "umount /mnt"
+}
+
+# arch_assert_old_root_gone <when>
+arch_assert_old_root_gone() {
+  arch_mount_top_level || return
+  vm_run "test -e /mnt/@.old" || return
+  assert_eq 1 "$VM_STATUS" "the status of 'test -e /mnt/@.old' $1" || return
+  vm_ok "umount /mnt"
 }

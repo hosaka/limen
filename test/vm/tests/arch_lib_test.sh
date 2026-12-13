@@ -144,6 +144,58 @@ t_eq "$(printf '%s\n' 'cat /boot/EFI/limine/limine.conf' "$default_command" rebo
   "boot_snapshot makes the entry the default before the reboot"
 t_fails "boot_snapshot refuses a snapshot without an entry" arch_boot_snapshot 2
 
+# stub_vmlinuz <path> <offset> <version string>: a file with a boot header whose version string is at the offset.
+stub_vmlinuz() {
+  local pointer=$(($2 - 512))
+  head -c 2048 /dev/zero >"$1"
+  printf '%b' "\\0$(printf %o $((pointer % 256)))\\0$(printf %o $((pointer / 256)))" |
+    dd of="$1" bs=1 seek=526 conv=notrunc status=none
+  printf '%s\0' "$3" | dd of="$1" bs=1 seek="$2" conv=notrunc status=none
+}
+vm_ok() {
+  bash -c "$1"
+}
+stub_vmlinuz "$tmp/vmlinuz" 768 '7.3.7-arch1-1 (linux@archlinux) #1 SMP PREEMPT_DYNAMIC'
+t_eq 7.3.7-arch1-1 "$(arch_header_version "$tmp/vmlinuz")" "header_version reads the version string the header points to"
+stub_vmlinuz "$tmp/vmlinuz" 1300 '6.18.67-1-lts (linux-lts@archlinux) #1 SMP'
+t_eq 6.18.67-1-lts "$(arch_header_version "$tmp/vmlinuz")" "header_version follows the pointer"
+head -c 2048 /dev/zero >"$tmp/vmlinuz"
+t_fails "header_version fails without a version string" arch_header_version "$tmp/vmlinuz"
+
+t_eq "limen: warning: /@/var/lib/portables is a subvolume, which snapshot 4 does not contain, it stays in /@.old
+limen: warning: /@/var/lib/machines is a subvolume, which snapshot 4 does not contain, it stays in /@.old" \
+  "$(arch_nested_warnings 4)" "nested_warnings names each nested subvolume"
+
+vm_ok() {
+  printf '%s\n' "$1" >>"$tmp/commands"
+}
+: >"$tmp/commands"
+status=0
+arch_move_nested_subvolumes || status=$?
+t_eq 0 "$status" "the status of move_nested_subvolumes when every command passes"
+t_eq "$(printf '%s\n' "mount -o subvolid=5 \$(findmnt -n -v -o SOURCE /.snapshots) /mnt" \
+  'rmdir /mnt/@/var/lib/portables && mv /mnt/@.old/var/lib/portables /mnt/@/var/lib/portables' \
+  'rmdir /mnt/@/var/lib/machines && mv /mnt/@.old/var/lib/machines /mnt/@/var/lib/machines' \
+  'umount /mnt')" "$(cat "$tmp/commands")" "move_nested_subvolumes moves each into the rolled-back root"
+vm_ok() {
+  [[ $1 != rmdir* ]]
+}
+status=0
+arch_move_nested_subvolumes || status=$?
+t_eq 1 "$status" "the status of move_nested_subvolumes when a move fails"
+
+vm_ok() {
+  :
+}
+vm_run() {
+  VM_STATUS=$stub_status
+}
+status=0 stub_status=1
+arch_assert_old_root_gone now || status=$?
+t_eq 0 "$status" "the status of assert_old_root_gone without /@.old"
+stub_status=0
+t_fails "assert_old_root_gone refuses a /@.old" arch_assert_old_root_gone now
+
 stub_volatile=$'48 1 0:41 / / rw,relatime shared:1 - overlay overlay rw,lowerdir=/sysroot,upperdir=/run/systemd/overlay-sysroot/upper,workdir=/run/systemd/overlay-sysroot/work,uuid=on\n57 48 0:36 /@snapshots /.snapshots rw,noatime shared:107 - btrfs /dev/vda2 rw,subvolid=257,subvol=/@snapshots'
 vm_ok() {
   case $1 in

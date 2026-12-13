@@ -166,7 +166,8 @@ The Void scenarios are in `test/vm/void/scenarios/`:
   installing a kernel, the hourly timeline job, and a number cleanup that deletes the older pairs. Then the menu has
   an entry for every snapshot but the `post` ones, and the limen log has no errors.
 - `manual-rollback`: the rollback by hand of the spec's appendix 17.5. After a snapshot, the VM boots linux6.12 and
-  removes linux6.18, the snapshot's kernel. In a boot of the snapshot's entry, the snapshot becomes the new `@` and
+  removes linux6.18, the snapshot's kernel. In that normal boot `limen restore-kernels` refuses and changes nothing.
+  In a boot of the snapshot's entry, the snapshot becomes the new `@` and
   `limen restore-kernels` puts its kernel back. The VM then boots that kernel on the new `@` with the snapshot's
   files, `limen sync` changes nothing, and after the initramfs is regenerated it boots again.
 - `rollback-from-normal-boot`: `limen rollback N` refuses the nested layout before the same kernel change, and after
@@ -216,6 +217,20 @@ The Arch scenarios are in `test/vm/arch/scenarios/`:
 - `kernel-guard`: in a snapshot boot, upgrading `linux` fails with the guard's message and leaves the installed
   package and the ESP's `vmlinuz-linux` as they were, while installing `tree` works. Back in a normal boot, with a
   broken `/etc/limen.conf`, the upgrade goes through.
+- `rollback`: after a `linux` upgrade with snap-pac on, `limen rollback` to its pre snapshot from a normal boot keeps
+  the upgraded kernel files in the store and lists them in the rollback marker, and `vmlinuz-linux`'s boot header
+  holds the old version. Until the reboot the guard refuses to reinstall `linux`. The reboot boots the old kernel,
+  `rollback --undo` puts the upgraded files back and the next reboot boots them. A second rollback is refused until
+  `--finish` deletes the copy the undo left in `/@.old`. After it and its reboot, `--finish` deletes the marker and
+  the old root.
+- `rollback-other-kernels`: with `linux-lts` installed after a snapshot, the rollback to it drops the `linux-lts`
+  entry, the reboot boots the snapshot's files, and `--finish` deletes `linux-lts`'s files from the ESP.
+- `restore-kernels`: after a `linux` upgrade, `limen restore-kernels` refuses in a normal boot. In a boot of the
+  snapshot's entry it refuses because the ESP's files differ from the snapshot's, and with `--force` writes the
+  snapshot's files and makes its kernel the default.
+- `verify-repair`: with one byte of a snapshot's store kernel changed, `limen verify` reports it and
+  `verify --repair` restores it from the live `vmlinuz-linux`, found by the version in its boot header. The
+  snapshot's entry then boots, past Limine's hash check.
 
 A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/<image>/lib.sh`, which provide the helpers
 (`vm_ok`, `vm_run`, `vm_copy_out`, `vm_reboot`, the `assert_*` functions and the image's own).

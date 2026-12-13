@@ -17,6 +17,14 @@ old_root_id=$(vm_ok "btrfs inspect-internal rootid /")
 
 void_replace_kernel "$V" "$O"
 
+before=$(vm_ok "sha256sum /boot/EFI/limine/limine.conf && ls -l /boot")
+vm_run "limen restore-kernels $N"
+assert_eq 1 "$VM_STATUS" "the status of limen restore-kernels $N in a normal boot"
+assert_eq "limen: restore-kernels runs in a snapshot boot, to roll back from this boot run 'limen rollback $N', nothing was changed" \
+  "$VM_STDERR" "the errors of limen restore-kernels $N in a normal boot"
+after=$(vm_ok "sha256sum /boot/EFI/limine/limine.conf && ls -l /boot")
+assert_eq "$before" "$after" "limine.conf and /boot after limen restore-kernels $N in a normal boot"
+
 entry=$(snapshot_entry "$N")
 [ -n "$entry" ] || fail "snapshot $N has no entry after removing linux6.18"
 void_set_default_entry "${entry%%$'\n'*}"

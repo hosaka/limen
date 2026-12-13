@@ -2,6 +2,7 @@ const std = @import("std");
 const testing = std.testing;
 const cmdline = @import("cmdline.zig");
 const dracut = @import("initramfs/dracut.zig");
+const image = @import("initramfs/image.zig");
 const systemd = @import("initramfs/systemd.zig");
 
 pub const Variant = enum { dracut, systemd };
@@ -54,5 +55,6 @@ test "either variant's first parameter marks an overlay cmdline" {
 
 test {
     _ = dracut;
+    _ = image;
     _ = systemd;
 }

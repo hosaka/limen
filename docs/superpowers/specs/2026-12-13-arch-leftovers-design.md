@@ -43,4 +43,12 @@ workaround for this bug in init's fuzz test goes.
 
 ## Release notes
 
-One `Fixed` note per fix.
+Arch support is not released yet (its notes are under `.changes/unreleased/`), so fixes 1 and 2 get no note of their
+own: fix 1 extends the unreleased Arch note that names `95-limen.hook`, and fix 2 only shows on Arch. Fix 3 reaches
+released versions and gets a `Fixed` note.
+
+## Testing fix 1
+
+The Arch image installs its base packages through the bootstrap's pacman, whose cache is the bootstrap's, so the
+guest cannot reinstall limine offline. The build copies limine's package into the guest's cache, as it does for the
+older linux, and the image's revision goes up. The user rebuilds the image (it needs root).

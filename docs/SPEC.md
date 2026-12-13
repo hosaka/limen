@@ -434,10 +434,10 @@ seam is one small file that defines the interface and the only `switch` over its
 with one file per variant. The core calls the interface and never branches on a variant, so someone adding a
 distribution only reads the seam file and writes a new variant file.
 
-| Seam | What it answers | MVP variant | Natural next variants |
-|---|---|---|---|
-| Kernel layout (`src/layout.zig`) | From the list of file names in the ESP root and a way to ask whether a root has a module directory: which kernels are installed, with each one's version, vmlinuz name and initramfs name (optional), and whether a given root (live or snapshot) has its modules. | `versioned` (`src/layout/versioned.zig`): `vmlinuz-<ver>`, `initramfs-<ver>.img`, `<root>/usr/lib/modules/<ver>/modules.builtin`. Void and Fedora name their files this way. `pkgbase` (`src/layout/pkgbase.zig`): `vmlinuz-<pkgbase>`, `initramfs-<pkgbase>.img`, the version from the vmlinuz boot header ([section 7](#7-kernel-entries)), with a modules directory of that version whose `pkgbase` file names the package. Arch, and derivatives that keep its file names, name their files this way. | Debian (`initrd.img-<ver>`). |
-| Initramfs generator (`src/initramfs.zig`) | The kernel parameters that make the initramfs mount the snapshot root read-only with a RAM overlay (appended to snapshot entries, [section 8.6](#86-snapshot-command-line)). | `dracut` (`src/initramfs/dracut.zig`): `rd.overlay=1`. `systemd` (`src/initramfs/systemd.zig`): `systemd.volatile=overlay` and `systemd.mask=systemd-remount-fs.service`, for a root that has `usr/lib/systemd/systemd-volatile-root`. It works under mkinitcpio and under dracut. | initramfs-tools (Debian's default). |
+| Seam | What it answers | Variants |
+|---|---|---|
+| Kernel layout (`src/layout.zig`) | From the list of file names in the ESP root and a way to ask whether a root has a module directory: which kernels are installed, with each one's version, vmlinuz name and initramfs name (optional), and whether a given root (live or snapshot) has its modules. | `versioned` (`src/layout/versioned.zig`): `vmlinuz-<ver>`, `initramfs-<ver>.img`, `<root>/usr/lib/modules/<ver>/modules.builtin`. Void and Fedora name their files this way. `pkgbase` (`src/layout/pkgbase.zig`): `vmlinuz-<pkgbase>`, `initramfs-<pkgbase>.img`, the version from the vmlinuz boot header ([section 7](#7-kernel-entries)), with a modules directory of that version whose `pkgbase` file names the package. Arch, and derivatives that keep its file names, name their files this way. |
+| Initramfs generator (`src/initramfs.zig`) | The kernel parameters that make the initramfs mount the snapshot root read-only with a RAM overlay (appended to snapshot entries, [section 8.6](#86-snapshot-command-line)). | `dracut` (`src/initramfs/dracut.zig`): `rd.overlay=1`. `systemd` (`src/initramfs/systemd.zig`): `systemd.volatile=overlay` and `systemd.mask=systemd-remount-fs.service`, for a root that has `usr/lib/systemd/systemd-volatile-root`. It works under mkinitcpio and under dracut. |
 
 Variants are pure: they get file names and lookups from the readers and return plain data, so each has its
 own unit tests. The kernel layout is picked at run time by detection, in the seam file: `pkgbase` when at least
@@ -2194,8 +2194,6 @@ Ideas that fit the design; none is part of the MVP.
   (update the EFI binary first, then enroll), and with Secure Boot every path needs a hash, which live kernel
   entries don't have.
 - Test VM images for other distributions and configuration variants (section 13 starts with Void and Arch).
-- Another kernel layout (Debian) with its `dist/` hook directory. It brings the config key or detection that
-  chooses between variants (see [section 5.5](#55-distribution-specific-parts)).
 - The AUR package, built from source and never as a `-bin` package.
 - The fallback image (`initramfs-<pkgbase>-fallback.img`) on Arch.
 - Unified kernel images and `kernel-install`.

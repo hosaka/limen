@@ -366,7 +366,8 @@ build.zig, build.zig.zon
 src/main.zig          entry point: arguments, config file, context, exit codes
 src/cli.zig           argument parsing (pure)
 src/config.zig        /etc/limen.conf parsing and defaults (pure)
-src/commands.zig      sync, list, init and kernel-hook: reading, planning, executing, messages, lock and log
+src/commands.zig      sync, list, init, kernel-hook and kernel-guard: reading, planning, executing, messages, lock
+                      and log
 src/snapshot_commands.zig   capture, eliminate and the snapper plugin on top of commands.zig
 src/context.zig       the command context: root, config, writers, exit codes and the outcome of a run
 src/report.zig        messages describing problems and results of a run
@@ -375,7 +376,8 @@ src/list_command.zig  the list command on top of list.zig
 src/restore_command.zig   the restore-kernels command: locked run, reading, messages
 src/verify_command.zig    the verify command: reading and hashing, the read-only report and the locked repair run
 src/verify.zig        what verify found: grouping the records' store files, the report lines, the repair's input (pure)
-src/rollback.zig      the names, checks and replaced-root detection of rollback, the files --finish deletes (pure)
+src/rollback.zig      the names, checks and replaced-root detection of rollback, the files --finish deletes and
+                      the files --undo puts back (pure)
 src/rollback_command.zig  the rollback command: the top level, the swap, the kernel restore, --finish and --undo
 src/btrfs.zig         the detached top-level mount and the btrfs ioctls of rollback (I/O)
 src/scan_command.zig  the scan command: reading EFI variables, finding mounted partitions, the case walk, messages
@@ -434,13 +436,15 @@ distribution only reads the seam file and writes a new variant file.
 
 | Seam | What it answers | MVP variant | Natural next variants |
 |---|---|---|---|
-| Kernel layout (`src/layout.zig`) | From the list of file names in the ESP root and a way to ask whether a root has a module directory: which kernels are installed, with each one's version, vmlinuz name and initramfs name (optional), and whether a given root (live or snapshot) has its modules. | `versioned` (`src/layout/versioned.zig`): `vmlinuz-<ver>`, `initramfs-<ver>.img`, `<root>/usr/lib/modules/<ver>/modules.builtin`. Void and Fedora name their files this way. `pkgbase` (`src/layout/pkgbase.zig`): `vmlinuz-<pkgbase>`, `initramfs-<pkgbase>.img`, the version from the modules directory whose `pkgbase` file names the package. Arch, and derivatives that keep its file names, name their files this way. | Debian (`initrd.img-<ver>`). |
-| Initramfs generator (`src/initramfs.zig`) | The kernel parameters that make the initramfs mount the snapshot root read-only with a RAM overlay (appended to snapshot entries, [section 8.6](#86-snapshot-command-line)). | `dracut` (`src/initramfs/dracut.zig`): `rd.overlay=1`. `systemd` (`src/initramfs/systemd.zig`): `systemd.volatile=overlay` and `systemd.mask=systemd-remount-fs.service`, for a root that has `usr/lib/systemd/systemd-volatile-root`. It works under mkinitcpio and under dracut. | |
+| Kernel layout (`src/layout.zig`) | From the list of file names in the ESP root and a way to ask whether a root has a module directory: which kernels are installed, with each one's version, vmlinuz name and initramfs name (optional), and whether a given root (live or snapshot) has its modules. | `versioned` (`src/layout/versioned.zig`): `vmlinuz-<ver>`, `initramfs-<ver>.img`, `<root>/usr/lib/modules/<ver>/modules.builtin`. Void and Fedora name their files this way. `pkgbase` (`src/layout/pkgbase.zig`): `vmlinuz-<pkgbase>`, `initramfs-<pkgbase>.img`, the version from the vmlinuz boot header ([section 7](#7-kernel-entries)), with a modules directory of that version whose `pkgbase` file names the package. Arch, and derivatives that keep its file names, name their files this way. | Debian (`initrd.img-<ver>`). |
+| Initramfs generator (`src/initramfs.zig`) | The kernel parameters that make the initramfs mount the snapshot root read-only with a RAM overlay (appended to snapshot entries, [section 8.6](#86-snapshot-command-line)). | `dracut` (`src/initramfs/dracut.zig`): `rd.overlay=1`. `systemd` (`src/initramfs/systemd.zig`): `systemd.volatile=overlay` and `systemd.mask=systemd-remount-fs.service`, for a root that has `usr/lib/systemd/systemd-volatile-root`. It works under mkinitcpio and under dracut. | initramfs-tools (Debian's default). |
 
 Variants are pure: they get file names and lookups from the readers and return plain data, so each has its
 own unit tests. The kernel layout is picked at run time by detection, in the seam file: `pkgbase` when at least
-one `<root>/usr/lib/modules/<ver>/` has both `modules.builtin` and a `pkgbase` file with a non-empty first line, else `versioned`. The initramfs variant follows the root and not the generator: `systemd` when the root has `usr/lib/systemd/systemd-volatile-root`, else `dracut`. No config key chooses either one. A new variant adds its detection to
-the seam file, not to the core.
+one `<root>/usr/lib/modules/<ver>/` has both `modules.builtin` and a `pkgbase` file with a non-empty first line,
+else `versioned`. The initramfs variant follows the root and not the generator: `systemd` when the root has
+`usr/lib/systemd/systemd-volatile-root`, else `dracut`. No config key chooses either one. A new variant adds its
+detection to the seam file, not to the core.
 
 Integration files in `dist/` are grouped the same way: by distribution or tool, never mixed (see
 [section 9.4](#94-installation)).
@@ -821,15 +825,15 @@ For each N:
 3. Hash both source files with BLAKE2b-512, reading only. If `store/<prefix>` already exists with the same
    size, nothing is written to the store. This is the common case (an hourly timeline snapshot with an
    unchanged kernel) and must stay cheap and quiet. When the root has systemd's volatile root and the initramfs
-   is new to the store, limen first reads it for the overlay (the cases are below the list). Otherwise the executor copies the file to a temporary file
-   in `store/` while hashing it again, syncs it, reads the copy back and hashes it, and renames it into place
-   only when all three digests match. Then it syncs the store directory, and the file again as for limine.conf
-   ([section 6.3](#63-writing)). The directory comes first, as for a restored kernel
+   is new to the store, limen first reads it for the overlay (the cases are below the list). Otherwise the executor
+   copies the file to a temporary file in `store/` while hashing it again, syncs it, reads the copy back and hashes
+   it, and renames it into place only when all three digests match. Then it syncs the store directory, and the file
+   again as for limine.conf ([section 6.3](#63-writing)). The directory comes first, as for a restored kernel
    ([section 8.9](#89-restoring-kernels)): a temporary entry that outlived a power cut next to the published one
-   would name the same clusters, which the next run frees when it deletes the leftover. A power cut between the
-   two syncs can leave the store file empty, which the size check copies again. A mismatch (including a source
-   that changed between the two reads, e.g. dracut still writing it) deletes the copy and fails. A file that
-   several captures of one run need is copied once, and its bytes count for the first of them.
+   would name the same clusters, which the next run frees when it deletes the leftover. A power cut between the two
+   syncs can leave the store file empty, which the size check copies again. A mismatch (including a source that
+   changed between the two reads, e.g. dracut still writing it) deletes the copy and fails. A file that several
+   captures of one run need is copied once, and its bytes count for the first of them.
 4. Plan the rest of `sync` with `records/N` added (render, prune, gc; [section 8.5](#85-space-guard-and-pruning)).
    A capture that pruning would drop in the same run fails instead (section 8.5).
 5. Execute: store copies and `records/N` (written atomically) before limine.conf, deletions after it
@@ -846,26 +850,30 @@ created N, so a record N that exists belongs to an older snapshot whose number s
 N as with `--force`, and when the capture is refused, it still removes that record before it fails.
 
 The initramfs comes from the ESP, not from the snapshot, so it must contain the overlay module: limen ships a
-dracut snippet that adds it (`dist/dracut/limen.conf`, see [section 9.4](#94-installation)), and a mkinitcpio hook for the same.
+dracut snippet that adds it (`dist/dracut/limen.conf`, see [section 9.4](#94-installation)), and a mkinitcpio
+hook for the same.
 
 On a root with systemd's volatile root, the entry boots with `systemd.volatile=overlay`, and an initramfs without
 the unit `systemd-volatile-root.service` and the overlay module would hang it at boot. So step 3 streams a new
 initramfs through its newc archives and looks for both, and the module may instead be built into the kernel, which
-the snapshot's `modules.builtin` lists. The check runs once per new initramfs, in `--dry-run` too, and never on a
-dracut root. A capture is refused, with nothing changed, when the initramfs:
+the snapshot's `modules.builtin` lists. The check runs for each capture whose initramfs is new to the store, in
+`--dry-run` too, so two snapshots of one run that share a new initramfs read it twice. It never runs on a root
+without systemd's volatile root. A capture is refused, with nothing changed, when the initramfs:
 
 - lacks either: `<initramfs> has no overlay for snapshot entries (systemd-volatile-root and the overlay module),
   see limen's README`
-- is compressed with xz or lz4, which limen cannot read: `<initramfs> uses <compression>, which limen cannot read`
+- is compressed with xz, lz4, lzma, bzip2 or lzop, or with zstd and a window over 64 MiB, which limen cannot read:
+  `<initramfs> uses <compression>, which limen cannot read`, with `<compression>` one of `xz`, `lz4`, `lzma`,
+  `bzip2`, `lzop` and `zstd with a window over 64 MiB`
 - is not an initramfs limen can read: `<initramfs> is not an initramfs limen can read`
 
 A read error, on the image or on `modules.builtin`, fails the run like any other read error. A missing
 `modules.builtin` means the module is not built in.
 
-`eliminate N…` removes `records/N` and with it N's entry; store files that no remaining record uses are
-deleted, unless the rollback marker lists them, and the snapshot itself is kept. It needs the same as `capture`. Every N must have a record:
-otherwise it fails with `snapshot N has no entry, nothing was changed` and changes nothing. On success it prints
-`removed the entry of snapshot N (the snapshot itself is kept)`, then the lines of `sync`.
+`eliminate N…` removes `records/N` and with it N's entry; store files that no remaining record uses are deleted,
+unless the rollback marker lists them, and the snapshot itself is kept. It needs the same as `capture`. Every N
+must have a record: otherwise it fails with `snapshot N has no entry, nothing was changed` and changes nothing.
+On success it prints `removed the entry of snapshot N (the snapshot itself is kept)`, then the lines of `sync`.
 
 ### 8.5 Space guard and pruning
 
@@ -926,8 +934,9 @@ literally. Start from the value of the `${CMDLINE}` macro and:
    option and append `subvol=<snapshot N path>`, keeping the other options. A quoted value (`rootflags="…"`) or
    parameter (`"rootflags=…"`) is rewritten inside its quotes. Without a `rootflags` parameter, append
    `rootflags=subvol=<snapshot N path>`,
-3. append the overlay parameters of the root's initramfs variant (`rd.overlay=1`, or `systemd.volatile=overlay systemd.mask=systemd-remount-fs.service` when the root has systemd's volatile root, see
-   [section 5.5](#55-distribution-specific-parts)), then each token of `snapshot_cmdline_append` (default
+3. append the overlay parameters of the root's initramfs variant (`rd.overlay=1`, or
+   `systemd.volatile=overlay systemd.mask=systemd-remount-fs.service` when the root has systemd's volatile root,
+   see [section 5.5](#55-distribution-specific-parts)), then each token of `snapshot_cmdline_append` (default
    empty), skipping tokens that are already present. `snapshot_cmdline_append` may not set `rootflags`: dracut
    reads the last one, which would replace the snapshot's.
 
@@ -983,8 +992,8 @@ after the capture stops the boot with a panic about the hash mismatch, which
 limen is in **snapshot mode** when the `subvol=` in the last `rootflags` parameter of `/proc/cmdline` (leading `/`
 normalized) matches `<snapshot subvolume prefix>/<N>/snapshot`. As a second signal, `/` is an `overlay` mount
 in mountinfo and `/proc/cmdline` carries the first overlay parameter of either initramfs variant (`rd.overlay=1` or
-`systemd.volatile=overlay`, [section 8.6](#86-snapshot-command-line)); then N is unknown. An overlay root without them is a
-normal boot, so a system that runs from an overlay root for another reason keeps its kernel entries.
+`systemd.volatile=overlay`, [section 8.6](#86-snapshot-command-line)); then N is unknown. An overlay root without
+them is a normal boot, so a system that runs from an overlay root for another reason keeps its kernel entries.
 
 In snapshot mode, the ESP and limine.conf belong to the live system, and `/` is a temporary copy of an old
 one. So `sync`, `capture`, `eliminate` and `init` refuse with `booted into snapshot N, the ESP was not changed`
@@ -1022,14 +1031,14 @@ the normal entry boots. It acts on N's files, not on the booted system.
 
 Under the lock it reads limine.conf, `records/N`, the store listing, the rollback marker if there is one, N's
 kernel versions with modules, the ESP root listing, the BLAKE2b-512 digests of the record kernel's two ESP files
-where they exist, and the ESP's free space. On the layout named after packages it also reads N's `pkgbase` files and the boot header versions of the ESP's
-`vmlinuz-*` files. The ESP files of the record's kernel are `<esp>/vmlinuz-<ver>` and `<esp>/initramfs-<ver>.img`,
-or on that layout `<esp>/vmlinuz-<p>` and `<esp>/initramfs-<p>.img` with `<p>` the first line of
-`<snapshots_dir>/N/snapshot/usr/lib/modules/<ver>/pkgbase`. N's versions come from
-`<snapshots_dir>/N/snapshot/usr/lib/modules`, with `modules.builtin` as the marker, as capture reads them. When
-that directory cannot be read, the run fails and names it. That is the case with the nested layout in a snapshot
-boot, where `/.snapshots` lies inside the overlay, so the rollback needs the snapshots in their own subvolume
-([appendix 17.6](#176-snapper-setup-on-the-target-system)).
+where they exist, and the ESP's free space. On the layout named after packages it also reads N's `pkgbase` files and
+the boot header versions of the ESP's `vmlinuz-*` files. The ESP files of the record's kernel are
+`<esp>/vmlinuz-<ver>` and `<esp>/initramfs-<ver>.img`, or on that layout `<esp>/vmlinuz-<p>` and
+`<esp>/initramfs-<p>.img` with `<p>` the first line of `<snapshots_dir>/N/snapshot/usr/lib/modules/<ver>/pkgbase`.
+N's versions come from `<snapshots_dir>/N/snapshot/usr/lib/modules`, with `modules.builtin` as the marker, as
+capture reads them. When that directory cannot be read, the run fails and names it. That is the case with the nested
+layout in a snapshot boot, where `/.snapshots` lies inside the overlay, so the rollback needs the snapshots in their
+own subvolume ([appendix 17.6](#176-snapper-setup-on-the-target-system)).
 
 Then it checks, in this order, and the first check that fails ends the run with `…, nothing was changed`:
 
@@ -1048,8 +1057,8 @@ Then it checks, in this order, and the first check that fails ends the run with 
    kernel also name a package (`snapshot N names no package for its stored kernel <ver> in
    <snapshots_dir>/N/snapshot/usr/lib/modules/<ver>/pkgbase`).
 5. Both store files of the record exist.
-6. For each of the two ESP files: an absent file is copied, a file whose digest
-   equals the record's is left as it is, and a different file fails the run
+6. For each of the two ESP files: an absent file is copied, a file whose digest equals the record's is left as it
+   is, and a different file fails the run
    (`<esp>/initramfs-<ver>.img differs from snapshot N's, re-run with --force to replace it`) unless `--force`
    is given, which copies over it. When the snapshot's kernel version is still on the ESP, its initramfs has
    often been rebuilt since, which is the `--force` case.
@@ -1059,11 +1068,11 @@ Then it checks, in this order, and the first check that fails ends the run with 
    new file, because the old one is only replaced by the final rename.
 
 The kernels block is rendered from the ESP root as it will be after the copies, with a copied vmlinuz taking the
-record's kernel as its header version, and from N's versions and packages instead of
-the live root's, so the default entry boots a kernel that the rolled-back root has modules for: the newest kernel
-on the ESP that N has modules for, normally N's own. The others that N has modules for stay in the other kernels directory, the
-rest are skipped with a warning. The snapshots block, everything outside the blocks, the EFI binary, the records
-and the store stay as they are, and nothing is deleted.
+record's kernel as its header version, and from N's versions and packages instead of the live root's, so the default
+entry boots a kernel that the rolled-back root has modules for: the newest kernel on the ESP that N has modules for,
+normally N's own. The others that N has modules for stay in the other kernels directory, the rest are skipped with a
+warning. The snapshots block, everything outside the blocks, the EFI binary, the records and the store stay as they
+are, and nothing is deleted.
 
 Each copy is staged in `<esp>/limen/store/` and verified like a store copy
 ([section 8.4](#84-capture-and-eliminate)): it is written under a temporary name while it is hashed, synced, read
@@ -1096,8 +1105,8 @@ On success it prints `kept <files> in the store for rollback --undo` when it kep
 The log line counts the restored files and, when there are any, the kept ones: `restored 12 (2 files), kept 1 file`.
 A run that has nothing to copy and finds the kernels block matching reports that and exits 0. A failed copy, or a
 failed keep (`could not keep /boot/vmlinuz-6.18.60_1 in the store: <reason>`), names the file and the files restored
-before it, and leaves limine.conf unchanged. With
-`--dry-run` it prints what it would restore and the new limine.conf, takes no lock and needs no root.
+before it, and leaves limine.conf unchanged. With `--dry-run` it prints what it would restore and the new
+limine.conf, takes no lock and needs no root.
 
 ### 8.10 Verifying the store
 
@@ -1151,9 +1160,10 @@ has the record's digest, the plan restores the store file from it with a store c
 it. Plain `sync` does not hash, so it keeps trusting store files that exist and drops records whose files are
 missing without trying to restore them.
 
-The ESP file that can restore a store file is the live kernel with the record's version. On `versioned` its names follow
-from the version. On `pkgbase` they do not, so `verify` takes the `vmlinuz-<package>` whose header holds that version,
-with its `initramfs-<package>.img`. A record whose version no file on the ESP carries has no source, and its entry is dropped.
+The ESP file that can restore a store file is the live kernel with the record's version. On `versioned` its names
+follow from the version. On `pkgbase` they do not, so `verify` takes the `vmlinuz-<package>` whose header holds that
+version, with its `initramfs-<package>.img`. A record whose version no file on the ESP carries has no source, and
+its entry is dropped.
 
 A restore runs in the two phases of [section 12.1](#121-safety-invariants). The first phase writes limine.conf
 without the entries whose files are restored, along with the other drops, and deletes the damaged files, while their
@@ -1302,10 +1312,12 @@ A power cut between steps 3 and 5 leaves `<P>` as the copy of N while the normal
 kernel, which N may have no modules for. N's snapshot entry still boots, and `limen restore-kernels --force N` in that
 boot finishes the rollback. A cut after a replaced file moved into the store and before N's file is renamed into its
 place leaves that name absent, so the normal entry has no kernel. N's snapshot entry still boots, and the same
-command finishes the rollback, or `limen rollback --undo` there takes it back. A cut while the marker is written
-leaves at most a temporary file in the store. A power cut before step 3 leaves at most an unused copy as `<P>.old`,
-which `rollback --finish` deletes, and staged files in the store. The next run deletes temporary files in the store
-([invariant 10](#121-safety-invariants)).
+command finishes the rollback, or `limen rollback --undo` there takes it back. On FAT, moving a file into the store
+syncs the ESP root before the store, so a cut during the move can leave the file in neither directory, and `--undo`
+then refuses with `cannot undo, the store copy of /boot/initramfs-6.18.60_1.img is missing`. A cut while the marker
+is written leaves at most a temporary file in the store. A power cut before step 3 leaves at most an unused copy as
+`<P>.old`, which `rollback --finish` deletes, and staged files in the store. The next run deletes temporary files in
+the store ([invariant 10](#121-safety-invariants)).
 
 **Asking first.** After the checks and before the run, `rollback` prints the lines of its dry run, the warnings
 included, without the new limine.conf, and asks `limen: roll back to snapshot 4? [y/N] ` on stderr. `--finish` asks
@@ -1363,10 +1375,10 @@ The host-only initramfs may keep the old root's subvolume id until it is rebuilt
 A run that keeps files says so after the swap line, `limen: kept /boot/initramfs-6.18.60_1.img in the store for
 rollback --undo`, and its dry run and question before the restore lines, with `would keep`.
 
-The log line names N, the restored files and the old root, and counts the kept files, as in
-`rolled back to 4, the old root is /@.old, restored initramfs-6.18.60_1.img, kept 1 file`. With `--dry-run` it prints
-what it would copy, swap, keep, restore and replace, the warnings, and the new limine.conf, and changes nothing. It takes no lock, but it needs
-root: the checks look at the top level of the btrfs file system, which only root can mount.
+The log line names N, the restored files and the old root, and counts the kept files, as in `rolled back to 4, the
+old root is /@.old, restored initramfs-6.18.60_1.img, kept 1 file`. With `--dry-run` it prints what it would copy,
+swap, keep, restore and replace, the warnings, and the new limine.conf, and changes nothing. It takes no lock, but
+it needs root: the checks look at the top level of the btrfs file system, which only root can mount.
 
 **`rollback --finish`** ends a rollback once the rolled-back system works. It needs root, the lock, a normal boot that
 is not in the replaced-root state, and active snapshot support, and it finds P and the top level as `rollback` does.
@@ -1431,11 +1443,11 @@ the marker last, syncing `<esp>/limen/`. Like `restore-kernels`, it leaves the s
 records and the store alone, so the store copies stay until a later run's garbage collection finds them unused. A
 failure while copying stops the run before the exchange: the roots are as they were, and the message names the files
 put back already and ends with `run 'limen rollback --undo' again`. That run completes the undo, because the files
-already back are skipped, and until then the ESP can hold files of both roots. A failure after the copies and before the new limine.conf is renamed into place exchanges the
-names back. A later failure keeps the exchange, prints the lines of a run that succeeded and fails with
-`/@ and /@.old are exchanged, but <what failed>`. Without a marker, after a rollback by an older limen or by hand,
-there is nothing to put back. A file such a rollback replaced, often the initramfs of a kernel version that both
-roots have modules for, then stays snapshot N's copy, which boots.
+already back are skipped, and until then the ESP can hold files of both roots. A failure after the copies and before
+the new limine.conf is renamed into place exchanges the names back. A later failure keeps the exchange, prints the
+lines of a run that succeeded and fails with `/@ and /@.old are exchanged, but <what failed>`. Without a marker,
+after a rollback by an older limen or by hand, there is nothing to put back. A file such a rollback replaced, often
+the initramfs of a kernel version that both roots have modules for, then stays snapshot N's copy, which boots.
 
 ```
 $ doas limen rollback --undo
@@ -1664,9 +1676,9 @@ command line. With `rd.overlay=1` it puts the overlay over an ordinary block-dev
 snapshot entry boots ([section 8.6](#86-snapshot-command-line)). The snippet takes effect when the initramfs is
 next generated, and a capture copies the initramfs that is on the ESP at that moment.
 
-With mkinitcpio, `dist/arch/mkinitcpio.conf.d/limen.conf` appends the `limen-overlay` hook to `HOOKS`. The hook adds the
-`overlay` module, `systemd-volatile-root.service` and its binary, and fails the build when `HOOKS` lacks `systemd`, since
-the unit only runs in a systemd initramfs. Run `mkinitcpio -P` afterwards.
+With mkinitcpio, `dist/arch/mkinitcpio.conf.d/limen.conf` appends the `limen-overlay` hook to `HOOKS`. The hook adds
+the `overlay` module, `systemd-volatile-root.service` and its binary, and fails the build when `HOOKS` lacks
+`systemd`, since the unit only runs in a systemd initramfs. Run `mkinitcpio -P` afterwards.
 
 snapper's package on Void does not create `/usr/lib/snapper/plugins/`, so installing the plugin may need a
 `mkdir -p` first ([appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)).
@@ -1716,7 +1728,8 @@ Commands:
 
 Integration entry points (called by the files in dist/, not meant to be typed):
   kernel-hook [<argument>...]   arguments are accepted and ignored
-  kernel-guard [<argument>...]  arguments are accepted and ignored, exits 1 in a snapshot boot or before a rollback's reboot
+  kernel-guard [<argument>...]  arguments are accepted and ignored, exits 1 in a snapshot boot or before a
+                                rollback's reboot
   snapper-plugin <action> <subvolume> <fstype> <number>
 
 Options:
@@ -1897,12 +1910,13 @@ The executor must preserve these. Tests should assert them.
    kernel's btrfs interface instead ([section 8.11](#811-rolling-back)).
 8. A second run with no state change in between plans no actions.
 9. limen only writes under `<esp>/limen/`, the two marker blocks of limine.conf (and, for `init`, the
-   `${<cmdline_macro>}=` line and the kernels and snapshots marker lines), `limine.conf.old`,
-   `BOOT*.EFI` next to limine.conf, `<esp>/vmlinuz-*` and `<esp>/initramfs-*.img` (written by `restore-kernels`
-   and `rollback`, which also move the files they replace into the store, put back by `rollback --undo`, deleted by
-   `rollback --finish`), `/var/log/limen.log` (with `log = syslog` it sends the line to `/dev/log` instead, and writes the file only
-   when that fails) and the lock file. On btrfs it only creates `<root>.old` and exchanges it with the root
-   subvolume (`rollback`, and `rollback --undo` exchanges them back), and deletes `<root>.old` (`rollback --finish`). It never writes EFI variables.
+   `${<cmdline_macro>}=` line and the kernels and snapshots marker lines), `limine.conf.old`, `BOOT*.EFI` next to
+   limine.conf, `<esp>/vmlinuz-*` and `<esp>/initramfs-*.img` (written by `restore-kernels` and `rollback`, which
+   also move the files they replace into the store, put back by `rollback --undo`, deleted by `rollback --finish`),
+   `/var/log/limen.log` (with `log = syslog` it sends the line to `/dev/log` instead, and writes the file only when
+   that fails) and the lock file. On btrfs it only creates `<root>.old` and exchanges it with the root subvolume
+   (`rollback`, and `rollback --undo` exchanges them back), and deletes `<root>.old` (`rollback --finish`). It never
+   writes EFI variables.
 10. Leftover temporary files in `<esp>/limen/` from an interrupted run are deleted by the next mutating run
     (under the lock) that renders the snapshots block from the records. With `snapshots = off`, with inactive
     support or without the snapshots pair, limen leaves `<esp>/limen/` alone, leftovers included.
@@ -1970,26 +1984,27 @@ enough to accept for now.
   Snapshot support is inactive under `--root`, so the golden cases test it by passing the running system's
   state (`/proc/self/mountinfo` and `/proc/cmdline`) in directly.
 - **Fuzz tests** at the end of the pure modules (`test "fuzz: ..."`), on Zig's built-in fuzzer. Generated but
-  realistic input goes to the readers of limine.conf, info.xml, mountinfo, os-release, the config file, records,
-  command lines, arguments, time zones and firmware boot entries. Each fuzz test checks rules that hold for every input. The chief one:
-  nothing outside limen's blocks changes. `zig build test` replays the saved inputs, `just fuzz run [limit]` fuzzes
-  locally, and CI never fuzzes. The setup is described in test/fuzz/README.md and
+  realistic input goes to the readers of limine.conf, info.xml, mountinfo, os-release, the config file, records, the
+  rollback marker, command lines, arguments, time zones, firmware boot entries and vmlinuz boot headers, and to the
+  walk through an initramfs. Each fuzz test checks rules that hold for every input. The chief one: nothing outside
+  limen's blocks changes. `zig build test` replays the saved inputs, `just fuzz run [limit]` fuzzes locally, and CI
+  never fuzzes. The setup is described in test/fuzz/README.md and
   docs/superpowers/specs/2026-12-10-fuzzing-design.md.
 - **Hash compatibility:** a test that hashes a fixture file and compares against the digest from `b2sum`
   (recorded in the test).
-- **VM tests** in QEMU with UEFI (OVMF) and KVM. Each milestone's acceptance runs here, so experiments and
-  reboots never happen on the target machine, which switches to limen only after the acceptance passes. limen maintains its own
-  disk images, one per distribution or configuration variant. The first is Void, laid out like the target
-  system (FAT ESP at `/boot`, flat btrfs subvolumes, limine), with a second kernel package in a local
-  repository inside the image so kernel installs and removals work offline. The second is Arch, built from
-  Arch's bootstrap tarball with its pacman in a chroot, with a FAT ESP at `/boot`, a btrfs root in `@`,
-  mkinitcpio, limine, snapper and snap-pac. snapper's config `root` for `/` sits on an `@snapshots` subvolume mounted
-  at `/.snapshots`, and snap-pac takes no snapshot until a scenario turns it on. It runs a `linux` from the Arch Linux Archive that is older than the mirror's, and its
-  local repository holds the mirror's `linux` for an in-place upgrade, `linux-lts`, `dracut` and `tree` with their
-  dependencies, all checked against the Arch Linux keyring. Images are built on the
-  privileged CI runner (loop devices) only when their recipe changes; each test run boots one through a
-  throwaway overlay and needs only QEMU. CI runs on a self-hosted Forgejo runner with nested virtualization.
-  The harness is described in docs/superpowers/specs/2026-12-08-vm-test-harness-design.md.
+- **VM tests** in QEMU with UEFI (OVMF) and KVM. Each milestone's acceptance runs here, so experiments and reboots
+  never happen on the target machine, which switches to limen only after the acceptance passes. limen maintains its
+  own disk images, one per distribution or configuration variant. The first is Void, laid out like the target system
+  (FAT ESP at `/boot`, flat btrfs subvolumes, limine), with a second kernel package in a local repository inside the
+  image so kernel installs and removals work offline. The second is Arch, built from Arch's bootstrap tarball with
+  its pacman in a chroot, with a FAT ESP at `/boot`, a btrfs root in `@`, mkinitcpio, limine, snapper and snap-pac.
+  snapper's config `root` for `/` sits on an `@snapshots` subvolume mounted at `/.snapshots`, and snap-pac takes no
+  snapshot until a scenario turns it on. It runs a `linux` from the Arch Linux Archive that is older than the
+  mirror's, and its local repository holds the mirror's `linux` for an in-place upgrade, `linux-lts`, `dracut` and
+  `tree` with their dependencies, all checked against the Arch Linux keyring. Images are built on the privileged CI
+  runner (loop devices) only when their recipe changes; each test run boots one through a throwaway overlay and
+  needs only QEMU. CI runs on a self-hosted Forgejo runner with nested virtualization. The harness is described in
+  docs/superpowers/specs/2026-12-08-vm-test-harness-design.md.
 
 ## 14. Milestones
 

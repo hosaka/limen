@@ -167,9 +167,9 @@ The Void scenarios are in `test/vm/void/scenarios/`:
   an entry for every snapshot but the `post` ones, and the limen log has no errors.
 - `manual-rollback`: the rollback by hand of the spec's appendix 17.5. After a snapshot, the VM boots linux6.12 and
   removes linux6.18, the snapshot's kernel. In that normal boot `limen restore-kernels` refuses and changes nothing.
-  In a boot of the snapshot's entry, the snapshot becomes the new `@` and
-  `limen restore-kernels` puts its kernel back. The VM then boots that kernel on the new `@` with the snapshot's
-  files, `limen sync` changes nothing, and after the initramfs is regenerated it boots again.
+  In a boot of the snapshot's entry, the snapshot becomes the new `@` and `limen restore-kernels` puts its kernel
+  back. The VM then boots that kernel on the new `@` with the snapshot's files, `limen sync` changes nothing, and
+  after the initramfs is regenerated it boots again.
 - `rollback-from-normal-boot`: `limen rollback N` refuses the nested layout before the same kernel change, and after
   it shows its plan with `--dry-run`, puts `@` back when writing `limine.conf` fails, refuses without a terminal to
   ask on and without `--yes`, then replaces `@`. Until the reboot `sync`, the kernel hook and `--finish` refuse.

@@ -42,7 +42,7 @@ limen finds the kernels Arch's mkinitcpio and dracut put on the ESP, `vmlinuz-<p
 2. Copy the two hooks from `/usr/local/share/limen/arch/hooks/` to `/etc/pacman.d/hooks/`, for example `sudo install -D -m 644 /usr/local/share/limen/arch/hooks/95-limen.hook /etc/pacman.d/hooks/95-limen.hook` and the same for `00-limen-guard.hook`.
 3. Mount the ESP at `/boot`. Limine reads only FAT, so the kernels must be on it. A kernel installed before the ESP was at `/boot` needs installing again (`sudo pacman -S linux`), so that its hook writes `vmlinuz-linux` and `initramfs-linux.img` to the ESP.
 4. Follow [Setting up limine.conf](#setting-up-limineconf).
-5. For [snapshot entries](#snapshot-entries), copy `/usr/local/share/limen/arch/initcpio/install/limen-overlay` to `/etc/initcpio/install/` and `/usr/local/share/limen/arch/mkinitcpio.conf.d/limen.conf` to `/etc/mkinitcpio.conf.d/`, then run `sudo mkinitcpio -P`. With dracut, install `dracut/limen.conf` as described there instead. Then install the snapper plugin.
+5. For [snapshot entries](#snapshot-entries), copy `/usr/local/share/limen/arch/initcpio/install/limen-overlay` to `/etc/initcpio/install/` and `/usr/local/share/limen/arch/mkinitcpio.conf.d/limen.conf` to `/etc/mkinitcpio.conf.d/`, then run `sudo mkinitcpio -P`. With dracut, install `dist/dracut/limen.conf` instead, as described in [Snapshot entries](#snapshot-entries). Then install the snapper plugin `dist/snapper/plugins/50-limen` as `/usr/lib/snapper/plugins/50-limen`.
 
 Microcode comes from the initramfs (mkinitcpio's `microcode` hook, dracut's default), so limen adds no microcode lines.
 
@@ -74,19 +74,19 @@ On distributions other than Void and Arch, have the package manager run `limen k
 limen [options] <command>
 ```
 
-| Command                       | Purpose                                                              |
-| ----------------------------- | -------------------------------------------------------------------- |
-| `sync`                        | Rebuild limine.conf: update the EFI binary and render the kernels and snapshots blocks. |
-| `list`                        | Show the ESP, limine.conf, the kernels, the snapshots and the store. |
-| `init`                        | Add the kernels block, the command line macro and, where snapshot entries can work, the snapshots block to limine.conf. |
-| `capture <N>...`              | Give snapper snapshot N an entry: store its kernel and initramfs on the ESP and add the entry. |
-| `eliminate <N>...`            | Remove the entry of snapshot N. The snapshot itself is kept.         |
-| `restore-kernels <N>`         | Copy snapshot N's kernel and initramfs back to the ESP root and make the kernel entries match N's modules, for a rollback done by hand, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
-| `verify`                      | Re-read the store files of the snapshot entries from the ESP and check the kernel files and the EFI binary, see [Checking the store](#checking-the-store). |
-| `rollback [<N>]`              | Make snapshot N the root subvolume again, keep the old root as `<root>.old` and restore N's kernels, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
-| `scan`                        | Print a Limine entry for each other system in the firmware's boot menu, to paste into limine.conf, see [Dual boot](#dual-boot). |
-| `kernel-hook [<argument>...]` | Entry point for kernel hook scripts, not meant to be typed.          |
-| `kernel-guard [<argument>...]` | Entry point for the pacman guard hook, not meant to be typed.       |
+| Command                        | Purpose                                                              |
+| ------------------------------ | -------------------------------------------------------------------- |
+| `sync`                         | Rebuild limine.conf: update the EFI binary and render the kernels and snapshots blocks. |
+| `list`                         | Show the ESP, limine.conf, the kernels, the snapshots and the store. |
+| `init`                         | Add the kernels block, the command line macro and, where snapshot entries can work, the snapshots block to limine.conf. |
+| `capture <N>...`               | Give snapper snapshot N an entry: store its kernel and initramfs on the ESP and add the entry. |
+| `eliminate <N>...`             | Remove the entry of snapshot N. The snapshot itself is kept.         |
+| `restore-kernels <N>`          | Copy snapshot N's kernel and initramfs back to the ESP root and make the kernel entries match N's modules, for a rollback done by hand, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
+| `verify`                       | Re-read the store files of the snapshot entries from the ESP and check the kernel files and the EFI binary, see [Checking the store](#checking-the-store). |
+| `rollback [<N>]`               | Make snapshot N the root subvolume again, keep the old root as `<root>.old` and restore N's kernels, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
+| `scan`                         | Print a Limine entry for each other system in the firmware's boot menu, to paste into limine.conf, see [Dual boot](#dual-boot). |
+| `kernel-hook [<argument>...]`  | Entry point for kernel hook scripts, not meant to be typed.          |
+| `kernel-guard [<argument>...]` | Entry point for the pacman guard hook, not meant to be typed.        |
 | `snapper-plugin <action> <subvolume> <fstype> <number>` | Entry point for the snapper plugin, not meant to be typed. |
 
 | Option                | Purpose                                                                 |
@@ -219,7 +219,7 @@ A snapshot entry boots a snapper snapshot of `/` read-only, with a RAM overlay o
 Snapshot entries are optional. They need:
 
 - `/` on btrfs, with snapper's snapshots in `/.snapshots` on the same btrfs file system, made by a snapper config for `/`. Set `snapshots_dir` and `snapper_subvolume` for other paths. limen reads the snapshots' subvolume paths from the mount table instead of assuming a layout.
-- An initramfs with an overlay for the read-only root. With dracut, install `dist/dracut/limen.conf` as `/etc/dracut.conf.d/limen.conf`, which adds dracut's `overlayfs` module, and regenerate the initramfs. On Arch with mkinitcpio, install `dist/arch/initcpio/install/limen-overlay` and `dist/arch/mkinitcpio.conf.d/limen.conf` (the `systemd` hook must be in `HOOKS`) and run `mkinitcpio -P`. An entry boots the initramfs that was on the ESP when its snapshot was captured, so a snapshot captured before this step boots without the overlay until it is captured again (`limen capture --force <N>`).
+- An initramfs with an overlay for the read-only root, compressed with zstd or gzip or not at all (mkinitcpio's and dracut's defaults). With dracut, install `dist/dracut/limen.conf` as `/etc/dracut.conf.d/limen.conf`, which adds dracut's `overlayfs` module, and regenerate the initramfs. On Arch with mkinitcpio, install `dist/arch/initcpio/install/limen-overlay` and `dist/arch/mkinitcpio.conf.d/limen.conf` (the `systemd` hook must be in `HOOKS`) and run `mkinitcpio -P`. An entry boots the initramfs that was on the ESP when its snapshot was captured, so a snapshot captured before this step boots without the overlay until it is captured again (`limen capture --force <N>`). On Arch such a capture was refused, and `limen capture <N>` adds the entry.
 - The snapper plugin: install `dist/snapper/plugins/50-limen` as `/usr/lib/snapper/plugins/50-limen`, and create the directory first if snapper's package did not. snapper runs it as root for every snapshot it creates, changes or deletes. limen is tested with snapper 0.13.1.
 - The snapshots block in limine.conf, two marker lines like the kernels block's:
 
@@ -356,7 +356,7 @@ Things to know:
 - limen lives in the root subvolume, so after the reboot the limen that runs is the one snapshot N had. When N is older than `rollback`, update limen before `--finish`.
 - When the power fails between the swap and the new limine.conf, the normal entry may boot a kernel the new root has no modules for. Boot snapshot N's entry and run `sudo limen restore-kernels --force N`, which finishes the rollback.
 
-A rollback done by hand is finished with `limen restore-kernels <N>`, which does the kernel side of `rollback`.
+A rollback done by hand is finished in snapshot N's entry with `limen restore-kernels <N>`, which does the kernel side of `rollback`.
 
 ## Development
 

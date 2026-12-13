@@ -1,3 +1,3 @@
 kind: Added
-body: Snapshot entries get their RAM overlay with mkinitcpio, through systemd's volatile root. Install `dist/arch/initcpio/install/limen-overlay` and `dist/arch/mkinitcpio.conf.d/limen.conf`, then run `mkinitcpio -P`. A root that has `usr/lib/systemd/systemd-volatile-root` renders `systemd.volatile=overlay` instead of `rd.overlay=1`, and dracut roots are unaffected.
+body: Snapshot entries get their RAM overlay with mkinitcpio, through systemd's volatile root. Install `dist/arch/initcpio/install/limen-overlay` and `dist/arch/mkinitcpio.conf.d/limen.conf`, then run `mkinitcpio -P`. A root that has `usr/lib/systemd/systemd-volatile-root` renders `systemd.volatile=overlay`, with mkinitcpio or dracut, and roots without it keep `rd.overlay=1`.
 time: 2026-12-13T17:38:08.004121804+09:00

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Bump to rebuild the image with newer packages: the recipe hash covers this file.
-revision=1
+revision=2
 
 recipe=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=test/vm/lib.sh
@@ -167,7 +167,8 @@ detach() {
 
 mount_image() {
   mount -t btrfs -o "$btrfs_options,subvol=/@" "${loop}p2" "$mnt"
-  mkdir -p "$mnt/boot"
+  mkdir -p "$mnt/boot" "$mnt/.snapshots"
+  mount -t btrfs -o "$btrfs_options,subvol=/@snapshots" "${loop}p2" "$mnt/.snapshots"
   mount -t vfat "${loop}p1" "$mnt/boot"
 }
 
@@ -279,6 +280,7 @@ mkfs.vfat -F 32 -n ESP "${loop}p1"
 mkfs.btrfs -q -L arch "${loop}p2"
 mount -t btrfs "${loop}p2" "$mnt"
 btrfs subvolume create "$mnt/@"
+btrfs subvolume create "$mnt/@snapshots"
 umount "$mnt"
 mount_image
 root_uuid=$(blkid -p -s UUID -o value "${loop}p2")
@@ -304,7 +306,20 @@ chroot "$bootstrap" pacman -Sy --needed --noconfirm archlinux-keyring
 mkdir -p "$mnt/var/lib/pacman" "$mnt/var/cache/pacman/pkg" "$mnt/var/log"
 
 step "installing the base system"
-bootstrap_pacman -Sy base mkinitcpio limine btrfs-progs openssh efibootmgr dosfstools
+# snap-pac's post hook runs in the transaction that installs it, before any snapper config exists.
+SNAP_PAC_SKIP=y bootstrap_pacman -Sy base mkinitcpio limine btrfs-progs openssh efibootmgr dosfstools snapper snap-pac
+
+step "configuring snapper"
+# create-config refuses the /.snapshots that already is the @snapshots subvolume, so the config comes from the template.
+# snapper's timers stay disabled. snap-pac takes no snapshot until a scenario sets snapshot = True for root in its ini.
+mkdir -p "$mnt/etc/snapper/configs" "$mnt/etc/conf.d"
+chroot "$mnt" cp /usr/share/snapper/config-templates/default /etc/snapper/configs/root
+sed -i -e 's|^SUBVOLUME=.*|SUBVOLUME="/"|' -e 's|^ALLOW_USERS=.*|ALLOW_USERS="tester"|' "$mnt/etc/snapper/configs/root"
+echo 'SNAPPER_CONFIGS="root"' >"$mnt/etc/conf.d/snapper"
+printf '[root]\nsnapshot = False\n' >"$mnt/etc/snap-pac.ini"
+grep -qxF 'SUBVOLUME="/"' "$mnt/etc/snapper/configs/root" || error "the snapper config does not set SUBVOLUME"
+grep -qxF 'ALLOW_USERS="tester"' "$mnt/etc/snapper/configs/root" || error "the snapper config does not set ALLOW_USERS"
+grep -qxF 'SNAPPER_CONFIGS="root"' "$mnt/etc/conf.d/snapper" || error "/etc/conf.d/snapper does not set SNAPPER_CONFIGS"
 
 step "preparing the boot files"
 # cp, not install: the ESP is FAT, which refuses chmod
@@ -319,6 +334,7 @@ echo KEYMAP=us >"$mnt/etc/vconsole.conf"
 ln -sf /usr/share/zoneinfo/UTC "$mnt/etc/localtime"
 cat >"$mnt/etc/fstab" <<EOF
 UUID=$root_uuid / btrfs $btrfs_options,subvol=/@ 0 0
+UUID=$root_uuid /.snapshots btrfs $btrfs_options,subvol=/@snapshots 0 0
 UUID=$esp_uuid /boot vfat defaults 0 2
 EOF
 echo limen-vm >"$mnt/etc/hostname"
@@ -356,12 +372,13 @@ step "building the local repository"
 mkdir -p "$local_repo"
 # The targets and the dependencies the image lacks, which is what the scenarios install offline. The cache is the
 # empty repository, as pacman prints the path of a cached package instead of its URL.
-targets=$(bootstrap_pacman -Sp --cachedir "/mnt$repo_path" --print-format '%n %v %l' linux linux-lts dracut)
+targets=$(bootstrap_pacman -Sp --cachedir "/mnt$repo_path" --print-format '%n %v %l' linux linux-lts dracut tree)
 [ -n "$targets" ] || error "pacman found no packages for the local repository"
 repo_files=()
 repo_linux=
 repo_linux_lts=
 repo_dracut=
+repo_tree=
 while read -r name version url <&3; do
   fetch_package "$url" "$local_repo"
   repo_files+=("/mnt$repo_path/${url##*/}")
@@ -369,9 +386,10 @@ while read -r name version url <&3; do
     linux) repo_linux=$version ;;
     linux-lts) repo_linux_lts=$version ;;
     dracut) repo_dracut=$version ;;
+    tree) repo_tree=$version ;;
   esac
 done 3<<<"$targets"
-for name in linux linux-lts dracut; do
+for name in linux linux-lts dracut tree; do
   version=repo_${name//-/_}
   [ -n "${!version}" ] || error "pacman put no $name in the local repository"
 done
@@ -442,6 +460,8 @@ mount_image
 rm "$mnt/etc/systemd/system/multi-user.target.wants/limen-firstboot.service" \
   "$mnt/etc/systemd/system/limen-firstboot.service" "$mnt/usr/local/bin/limen-firstboot"
 mkinitcpio=$(installed_version mkinitcpio)
+snapper=$(installed_version snapper)
+snap_pac=$(installed_version snap-pac)
 limine=$(installed_version limine)
 initramfs_bytes=$(stat -c %s "$mnt/boot/initramfs-linux.img")
 detach
@@ -462,7 +482,10 @@ linux=$older
 repo_linux=$repo_linux
 repo_linux_lts=$repo_linux_lts
 repo_dracut=$repo_dracut
+repo_tree=$repo_tree
 mkinitcpio=$mkinitcpio
+snapper=$snapper
+snap_pac=$snap_pac
 limine=$limine
 edk2=${edk2:-unknown}
 initramfs_bytes=$initramfs_bytes

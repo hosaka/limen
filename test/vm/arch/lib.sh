@@ -63,6 +63,12 @@ arch_hook_runs() {
   vm_ok "grep -c ' kernel-hook: ' /var/log/limen.log 2>/dev/null || true"
 }
 
+# arch_snap_pac_on: the image's snap-pac takes no snapshot until this. Its ini is read by the hook script itself, so
+# every later pacman run takes them, whatever environment it starts in.
+arch_snap_pac_on() {
+  vm_ok "printf '[root]\\nsnapshot = True\\n' >/etc/snap-pac.ini"
+}
+
 arch_setup() {
   vm_ok "limen init" || return
   vm_ok "limen sync" || return
@@ -100,7 +106,6 @@ arch_expected_block() {
   echo "# END limen kernels"
 }
 
-# The image has no /.snapshots, so init adds the kernels pair alone.
 # arch_after_init <cmdline>
 arch_after_init() {
   local text before
@@ -115,7 +120,7 @@ arch_after_init() {
   local lead=${before#$'\n'}
   # Like init, no blank line is added after one already there. Lines of only spaces are not counted as blank.
   [[ $before == $'\n' || $before == *$'\n\n' ]] || lead+=$'\n'
-  printf '%s%s\n\n# BEGIN limen kernels\n# END limen kernels\n\n%s' "$lead" "\${CMDLINE}=$1" "${text#"$before"}"
+  printf '%s%s\n\n# BEGIN limen kernels\n# END limen kernels\n\n# BEGIN limen snapshots\n# END limen snapshots\n\n%s' "$lead" "\${CMDLINE}=$1" "${text#"$before"}"
 }
 
 # arch_fill_block <pkgbase> <version> [<pkgbase> <version>]...

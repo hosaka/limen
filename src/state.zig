@@ -14,6 +14,7 @@ const os_release = @import("os_release.zig");
 const plan = @import("plan.zig");
 const record = @import("record.zig");
 const restore = @import("restore.zig");
+const rollback_marker = @import("rollback_marker.zig");
 const snapper = @import("snapper.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
@@ -369,6 +370,8 @@ pub const SnapshotState = struct {
     largest: layout.Sizes,
     tz: ?*const std.tz.Tz,
     initramfs: initramfs.Variant,
+    /// The rollback marker's entries, null when there is no marker.
+    marker: ?[]const rollback_marker.Entry,
 };
 
 fn lessThan(_: void, a: []const u8, b: []const u8) bool {
@@ -414,8 +417,20 @@ fn recordsMissingModules(
     return missing.items;
 }
 
+/// The rollback marker's entries, null when the ESP has none.
+pub fn readMarker(io: Io, arena: Allocator, target: Target, failure: *ReadFailure) !?[]const rollback_marker.Entry {
+    const display = try espDisplayPath(arena, target, rollback_marker.path);
+    const text = try readIfPresent(io, arena, target.esp, rollback_marker.path, display, .limited(store.max_record_len), failure) orelse
+        return null;
+    return rollback_marker.parse(arena, text) catch |err| switch (err) {
+        error.Malformed => noteFailure(failure, arena, &.{display}, err),
+        error.OutOfMemory => error.OutOfMemory,
+    };
+}
+
 pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Config, with_modules: bool, warn: *Io.Writer, quiet_invalid: []const u32, failure: *ReadFailure) !SnapshotState {
     const records = try readRecords(io, arena, target, failure);
+    const marker = try readMarker(io, arena, target, failure);
     const listing = store.listStore(io, arena, target.esp) catch |err|
         return noteFailure(failure, arena, &.{try espDisplayPath(arena, target, store.store_dir)}, err);
     const store_files = try arena.dupe(store.StoreFile, listing.files);
@@ -443,6 +458,7 @@ pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Confi
         .largest = layout.largestFiles(.{ .esp_files = esp_root_files, .versions_with_modules = &.{} }),
         .tz = tz,
         .initramfs = initramfs.variant(exists(io, target.root, initramfs.volatile_root)),
+        .marker = marker,
     };
 }
 

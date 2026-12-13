@@ -23,6 +23,7 @@ const initramfs = @import("initramfs.zig");
 const report = @import("report.zig");
 const verify_mod = @import("verify.zig");
 const rollback = @import("rollback.zig");
+const rollback_marker = @import("rollback_marker.zig");
 const reason = @import("reason.zig").reason;
 
 /// The snapshot environment of the running system, whose `snapshots_dir` lies under the root.
@@ -187,7 +188,7 @@ pub fn readSnapshotInput(
         return err;
     };
     return .{
-        .snapshots = .{ .active = activeSnapshotInput(ctx, read, space.free, input.title, parsed.macro_value, subvol_prefix) },
+        .snapshots = .{ .active = try activeSnapshotInput(ctx, read, space.free, input.title, parsed.macro_value, subvol_prefix) },
         .temporary_files = read.temporary_files,
         .esp_files = read.esp_files,
         .largest = read.largest,
@@ -201,7 +202,7 @@ pub fn activeSnapshotInput(
     title: []const u8,
     macro_value: []const u8,
     subvol_prefix: []const u8,
-) snapshots.Input {
+) Allocator.Error!snapshots.Input {
     return .{
         .snapshots = read.snapshots,
         .records = read.records,
@@ -218,6 +219,7 @@ pub fn activeSnapshotInput(
         .append = ctx.config.snapshot_cmdline_append,
         .tz = read.tz,
         .missing_modules = read.missing_modules,
+        .marker_digests = if (read.marker) |marker| try rollback_marker.digests(ctx.arena, marker) else &.{},
     };
 }
 

@@ -318,6 +318,7 @@ the ESP root.
 /boot/limen/
   store/<32 hex>    content-addressed copies of vmlinuz and initramfs files
   records/<N>       one small text file per snapshot that has a boot entry
+  rollback          the kernel files a rollback replaced in the ESP root, kept in the store
 ```
 
 - **Store files** are named after the first 32 hex characters (128 bits) of the file's BLAKE2b-512 digest.
@@ -337,6 +338,19 @@ the ESP root.
   something to skip silently, except that the kernel hook then leaves the snapshots block as it is and updates the
   kernel entries (section 9.1). Snapshot titles, dates and descriptions are not stored; they are read from
   snapper's metadata at render time, so a changed description shows up at the next sync.
+- **The rollback marker** lists the kernel files that a rollback replaced in the ESP root, by name and full digest.
+  The store keeps each of them under its digest, for `rollback --undo` to put back
+  ([section 8.11](#811-rolling-back)):
+
+  ```
+  limen rollback 1
+  replaced initramfs-6.18.60_1.img <128 hex digest>
+  ```
+
+  `limen rollback 1` is a format version. Each name is a plain file name in the ESP root, listed once, and the
+  marker lists at most 16 files. A marker that breaks any of this is malformed, with the same consequences as a
+  malformed record. A store file whose digest the marker lists is in use
+  ([section 8.5](#85-space-guard-and-pruning)).
 
 There is no JSON manifest, no machine-id directory and no cache: the record directory is the manifest, and
 anything else is derived.
@@ -843,7 +857,7 @@ A read error, on the image or on `modules.builtin`, fails the run like any other
 `modules.builtin` means the module is not built in.
 
 `eliminate N…` removes `records/N` and with it N's entry; store files that no remaining record uses are
-deleted, and the snapshot itself is kept. It needs the same as `capture`. Every N must have a record:
+deleted, unless the rollback marker lists them, and the snapshot itself is kept. It needs the same as `capture`. Every N must have a record:
 otherwise it fails with `snapshot N has no entry, nothing was changed` and changes nothing. On success it prints
 `removed the entry of snapshot N (the snapshot itself is kept)`, then the lines of `sync`.
 
@@ -876,8 +890,13 @@ Planning, in this order:
    oldest record, reason "below the space reserve".
 6. `sync` (for example after a kernel install made the ESP fuller) prunes the same way.
 
+A store file is referenced while a record or the rollback marker ([section 5.3](#53-state-on-the-esp)) names its
+digest. The files the marker lists wait in the store for `rollback --undo`, so they are never deleted as
+unreferenced, and step 5 never counts their bytes as freed.
+
 A record whose snapshot has an invalid `info.xml` stays, without an entry and with a warning, until the snapshot
-is deleted or pruning drops it. A malformed record fails the run ([section 5.3](#53-state-on-the-esp)).
+is deleted or pruning drops it. A malformed record fails the run ([section 5.3](#53-state-on-the-esp)), and so does a
+malformed rollback marker.
 
 A capture whose own record steps 4 or 5 would drop fails and changes nothing, rather than adding an entry that
 the same run removes again: `snapshot 1 is older than the newest 10`, or
@@ -994,9 +1013,9 @@ under the root. In a normal boot of the running system it refuses with `restore-
 roll back from this boot run 'limen rollback N', nothing was changed`, because it would overwrite the kernel that
 the normal entry boots. It acts on N's files, not on the booted system.
 
-Under the lock it reads limine.conf, `records/N`, the store listing, N's kernel versions with modules, the ESP
-root listing, the BLAKE2b-512 digests of the record kernel's two ESP files where they exist, and the ESP's free
-space. On the layout named after packages it also reads N's `pkgbase` files and the boot header versions of the ESP's
+Under the lock it reads limine.conf, `records/N`, the store listing, the rollback marker if there is one, N's
+kernel versions with modules, the ESP root listing, the BLAKE2b-512 digests of the record kernel's two ESP files
+where they exist, and the ESP's free space. On the layout named after packages it also reads N's `pkgbase` files and the boot header versions of the ESP's
 `vmlinuz-*` files. The ESP files of the record's kernel are `<esp>/vmlinuz-<ver>` and `<esp>/initramfs-<ver>.img`,
 or on that layout `<esp>/vmlinuz-<p>` and `<esp>/initramfs-<p>.img` with `<p>` the first line of
 `<snapshots_dir>/N/snapshot/usr/lib/modules/<ver>/pkgbase`. N's versions come from
@@ -1056,9 +1075,21 @@ directory sync and the file sync, a power cut leaves the entry naming the cluste
 empties it. The window lasts milliseconds, and no order closes it ([section 6.3](#63-writing)). Deleting the old
 file first would trade it for a window in which limine.conf names a missing file.
 
-On success it prints `restored <files> from snapshot N` and `<files> already match snapshot N`, as they apply,
-then the lines of `sync`. A run that has nothing to copy and finds the kernels block matching reports that and
-exits 0. A failed copy names the file and the files restored before it, and leaves limine.conf unchanged. With
+A rollback that fails once its marker is in place leaves `restore-kernels --force N` to finish it
+([section 8.11](#811-rolling-back)), and the files the marker lists must survive that for `rollback --undo`. So a file
+that a copy overwrites, and whose digest the rollback marker lists, is kept first, as the rollback keeps it: renamed
+into the store under its digest, after which the ESP root, the file and the store directory are synced. When the
+store holds that digest already, the file stays, and the copy's rename replaces it. Each kept file moves once its
+copy is staged and right before the copy is renamed into its place, which keeps the name absent for the shortest
+time. `restore-kernels` keeps no other file and writes no marker. A malformed marker fails the run, and nothing is
+changed.
+
+On success it prints `kept <files> in the store for rollback --undo` when it kept any, then
+`restored <files> from snapshot N` and `<files> already match snapshot N`, as they apply, then the lines of `sync`.
+The log line counts the restored files and, when there are any, the kept ones: `restored 12 (2 files), kept 1 file`.
+A run that has nothing to copy and finds the kernels block matching reports that and exits 0. A failed copy, or a
+failed keep (`could not keep /boot/vmlinuz-6.18.60_1 in the store: <reason>`), names the file and the files restored
+before it, and leaves limine.conf unchanged. With
 `--dry-run` it prints what it would restore and the new limine.conf, takes no lock and needs no root.
 
 ### 8.10 Verifying the store
@@ -1219,28 +1250,52 @@ in a warning: `/@/var/lib/machines is a subvolume, which snapshot 4 does not con
 2. Make a writable snapshot of N's snapshot subvolume as `<P>.old`.
 3. Exchange the names `<P>` and `<P>.old` in one atomic rename, then sync the btrfs file system. `<P>` is now the
    copy of N, and `<P>.old` is the old root.
-4. Rename the staged files into the ESP root and write limine.conf, as `restore-kernels` does. The kernels block is
+4. Keep the kernel files that N's files replace, the ones whose digest differs from N's. The rollback marker
+   ([section 5.3](#53-state-on-the-esp)) that lists them is written through a temporary file in the store, which is
+   synced, renamed to `<esp>/limen/rollback`, and synced again with both directories. Then each replaced file is
+   renamed into the store under its digest, after which the ESP root, the file and the store directory are synced.
+   A file whose digest the store holds already stays, and the rename in step 5 replaces it. A run that replaces no
+   file skips this step and writes no marker.
+5. Rename the staged files into the ESP root and write limine.conf, as `restore-kernels` does. The kernels block is
    rendered against N's modules, and the snapshots block stays as it is.
+
+Without step 4, the rollback would overwrite the old root's kernel files, often its initramfs of a kernel version
+that both roots have, and `rollback --undo` could not boot the old root with them again. Renaming them instead of
+copying them keeps the space a rollback needs at N's two files. A marker left over from an earlier rollback is
+replaced: check 5 refuses while `<P>.old` exists, so no other rollback can still be undone.
 
 The copy is made under the name `<P>.old` and then exchanged with P, so P names a subvolume at every moment, and
 no power cut leaves the normal entry without a root to mount. A failure in steps 1 to 3 deletes what the run made,
-the staged files and the copy, and nothing is changed. A failure in step 4 before the new limine.conf is renamed into
-place exchanges the names back, syncs, deletes the copy and the staged files not yet renamed, and names the kernel
-files it restored already, as `restore-kernels` does. limine.conf is then unchanged. Once the new limine.conf is in
-place, the rollback stands: it renders the kernels for N's modules, which the old root may not have, so a later
-failure, such as the sync after the rename, keeps the swap. limen then prints the lines of a run that succeeded,
-whose closing lines still apply, and fails with `snapshot 4 is the root now, but <what failed>`. If putting the old
-root back fails, the message says where everything is:
+the staged files and the copy, and nothing is changed. A failure to write the marker, or in step 5 of a run that
+keeps no file, before the new limine.conf is renamed into place exchanges the names back, syncs, deletes the copy
+and the staged files not yet renamed, and names the kernel files it restored already, as `restore-kernels` does.
+limine.conf is then unchanged. If putting the old root back fails, the message says where everything is:
 `could not restore /boot/vmlinuz-6.18.60_1: <reason>, and could not put the old root back: <reason>, /@ is a copy of snapshot 4 and /@.old is the old root, boot snapshot 4's entry and run 'limen restore-kernels --force 4'`.
+
+Once the marker is in place, the rollback stands. The marker is the one record of the files that move, so the run
+does not take the exchange back with files already in the store. A later failure before the new limine.conf is in
+place keeps the exchange, prints the lines of the swap and of the files it kept and restored, and fails with a
+message that points to both ways on:
+`snapshot 4 is the root now, but could not keep /boot/initramfs-6.18.60_1.img in the store: <reason>, /boot/EFI/limine/limine.conf is unchanged, boot snapshot 4's entry and run 'limen restore-kernels --force 4' to finish the rollback, or 'limen rollback --undo' to take it back`.
+`restore-kernels` keeps the files that the marker lists before it overwrites them
+([section 8.9](#89-restoring-kernels)), so finishing the rollback that way loses nothing that `--undo` needs.
+
+Once the new limine.conf is in place, the rollback stands in any run: it renders the kernels for N's modules, which
+the old root may not have, so a later failure, such as the sync after the rename, keeps the swap. limen then prints
+the lines of a run that succeeded, whose closing lines still apply, and fails with
+`snapshot 4 is the root now, but <what failed>`.
 
 When the sync right after the exchange fails twice, limen cannot tell whether the file system kept the exchange, so
 if putting the old root back fails too, the message says that `/@` may be either root after the reboot and points to
 `limen rollback --undo` in snapshot N's entry, which renders the kernels for whichever root ends up as P.
 
-A power cut between steps 3 and 4 leaves `<P>` as the copy of N while the normal entry still boots the newest
+A power cut between steps 3 and 5 leaves `<P>` as the copy of N while the normal entry still boots the newest
 kernel, which N may have no modules for. N's snapshot entry still boots, and `limen restore-kernels --force N` in that
-boot finishes the rollback. A power cut before step 3 leaves at most an unused copy as `<P>.old`, which
-`rollback --finish` deletes, and staged files in the store, which the next run deletes
+boot finishes the rollback. A cut after a replaced file moved into the store and before N's file is renamed into its
+place leaves that name absent, so the normal entry has no kernel. N's snapshot entry still boots, and the same
+command finishes the rollback, or `limen rollback --undo` there takes it back. A cut while the marker is written
+leaves at most a temporary file in the store. A power cut before step 3 leaves at most an unused copy as `<P>.old`,
+which `rollback --finish` deletes, and staged files in the store. The next run deletes temporary files in the store
 ([invariant 10](#121-safety-invariants)).
 
 **Asking first.** After the checks and before the run, `rollback` prints the lines of its dry run, the warnings
@@ -1296,8 +1351,12 @@ limen: once you have checked the rolled-back system, run 'limen rollback --finis
 The host-only initramfs may keep the old root's subvolume id until it is rebuilt, which the `rootflags=subvol=` of
 `${<cmdline_macro>}` overrides, so no rebuild is needed.
 
-The log line names N, the restored files and the old root. With `--dry-run` it prints what it would copy, swap,
-restore and replace, the warnings, and the new limine.conf, and changes nothing. It takes no lock, but it needs
+A run that keeps files says so after the swap line, `limen: kept /boot/initramfs-6.18.60_1.img in the store for
+rollback --undo`, and its dry run and question before the restore lines, with `would keep`.
+
+The log line names N, the restored files and the old root, and counts the kept files, as in
+`rolled back to 4, the old root is /@.old, restored initramfs-6.18.60_1.img, kept 1 file`. With `--dry-run` it prints
+what it would copy, swap, keep, restore and replace, the warnings, and the new limine.conf, and changes nothing. It takes no lock, but it needs
 root: the checks look at the top level of the btrfs file system, which only root can mount.
 
 **`rollback --finish`** ends a rollback once the rolled-back system works. It needs root, the lock, a normal boot that
@@ -1771,7 +1830,7 @@ The executor must preserve these. Tests should assert them.
 9. limen only writes under `<esp>/limen/`, the two marker blocks of limine.conf (and, for `init`, the
    `${<cmdline_macro>}=` line and the kernels and snapshots marker lines), `limine.conf.old`,
    `BOOT*.EFI` next to limine.conf, `<esp>/vmlinuz-*` and `<esp>/initramfs-*.img` (written by `restore-kernels`
-   and `rollback`, deleted by `rollback --finish`), `/var/log/limen.log` (with `log = syslog` it sends the line to `/dev/log` instead, and writes the file only
+   and `rollback`, which also move the files they replace into the store, deleted by `rollback --finish`), `/var/log/limen.log` (with `log = syslog` it sends the line to `/dev/log` instead, and writes the file only
    when that fails) and the lock file. On btrfs it only creates `<root>.old` and exchanges it with the root
    subvolume (`rollback`, and `rollback --undo` exchanges them back), and deletes `<root>.old` (`rollback --finish`). It never writes EFI variables.
 10. Leftover temporary files in `<esp>/limen/` from an interrupted run are deleted by the next mutating run

@@ -23,8 +23,8 @@ pub fn parse(text: []const u8) error{ UnknownFormat, Malformed }!Record {
     }
     const kernel = try field(lines.next(), "kernel ");
     if (kernel.len == 0) return error.Malformed;
-    const vmlinuz = try digest(try field(lines.next(), "vmlinuz "));
-    const initramfs = try digest(try field(lines.next(), "initramfs "));
+    const vmlinuz = try parseDigest(try field(lines.next(), "vmlinuz "));
+    const initramfs = try parseDigest(try field(lines.next(), "initramfs "));
     // The last line must end with a newline and nothing may follow it.
     const tail = lines.next() orelse return error.Malformed;
     if (tail.len != 0 or lines.next() != null) return error.Malformed;
@@ -41,7 +41,8 @@ fn field(line: ?[]const u8, prefix: []const u8) error{Malformed}![]const u8 {
     return std.mem.cutPrefix(u8, line orelse return error.Malformed, prefix) orelse error.Malformed;
 }
 
-fn digest(text: []const u8) error{Malformed}!Digest {
+/// 128 lowercase hex digits.
+pub fn parseDigest(text: []const u8) error{Malformed}!Digest {
     if (text.len != digest_len) return error.Malformed;
     for (text) |c| {
         if (!std.ascii.isDigit(c) and (c < 'a' or c > 'f')) return error.Malformed;

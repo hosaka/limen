@@ -165,7 +165,7 @@ fn readListedSnapshots(
     const read = try state.readSnapshotState(ctx.io, ctx.arena, target, ctx.config, true, &discarded.writer, &.{}, failure);
     // Unknown free space cannot show a reserve drop, and the title only matters to the rendered entries.
     const free = if (ctx.space_override orelse esp_files.space(target.esp) catch null) |space| space.free else std.math.maxInt(u64);
-    const input = commands.activeSnapshotInput(ctx, read, free, "", managed.macro_value, managed.subvol_prefix);
+    const input = try commands.activeSnapshotInput(ctx, read, free, "", managed.macro_value, managed.subvol_prefix);
     const planned = switch (try snapshots.plan(ctx.arena, input)) {
         .ok => |planned| planned,
         .capture_refused => unreachable,

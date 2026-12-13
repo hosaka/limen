@@ -20,6 +20,7 @@ const report = @import("report.zig");
 const restore = @import("restore.zig");
 const restore_command = @import("restore_command.zig");
 const rollback_mod = @import("rollback.zig");
+const rollback_marker = @import("rollback_marker.zig");
 const snapshots = @import("snapshots.zig");
 const state = @import("state.zig");
 const store = @import("store.zig");
@@ -81,7 +82,7 @@ const RollbackJob = struct {
         const subvol_prefix = supportPrefix(ctx, env, outcome) orelse return .failure;
 
         // Rolling back is the deliberate act, so it replaces a kernel file that differs from the snapshot's, as --force does.
-        const planned = restore_command.readAndPlanRestore(ctx, target, conf, env, self.num, true, outcome) orelse return .failure;
+        const planned = restore_command.readAndPlanRestore(ctx, target, conf, env, self.num, true, .replaced, outcome) orelse return .failure;
 
         const root_names = rootNames(ctx, conf, planned.macro_value, outcome) orelse return .failure;
         const boot = bootOf(ctx, env) catch return report.failOutOfMemory(ctx, outcome);
@@ -189,12 +190,28 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
 
     const swapped: Swapped(@TypeOf(top_level)) = .{ .ctx = ctx, .target = target, .conf = conf, .top_level = top_level, .checked = checked, .outcome = outcome };
     syncConfirmed(top_level) catch |err| return swapped.failUnsynced(err);
+    // The marker is the one record of the files the run moves, so it is on the device before the first of them moves.
+    if (planned.marker) |marker| execute.writeMarker(io, ctx.arena, target, store_dir, marker, &failure) catch {
+        const what = report.writeFailure(failure);
+        if (!failure.renamed) return swapped.fail(&.{}, "could not {f}: {s}", .{ what, reason(failure.err) });
+        return swapped.stand(&.{}, &.{}, "could not {f}: {s}", .{ what, reason(failure.err) });
+    };
+    execute.keepReplaced(io, ctx.arena, target, store_dir, planned.keeps, &failure) catch {
+        const what: report.FileFailure = .{ .path = failure.path, .verb = .keep, .renamed = failure.renamed };
+        return swapped.stand(planned.keeps[0..failure.kept], &.{}, "could not {f} in the store: {s}", .{ what, reason(failure.err) });
+    };
     execute.publishRestores(io, ctx.arena, target, planned.copies, staged, &failure) catch {
         const what: report.FileFailure = .{ .path = failure.path, .verb = .restore, .renamed = failure.renamed };
-        return swapped.fail(planned.copies[0..failure.restoredBefore()], "could not {f}: {s}", .{ what, reason(failure.err) });
+        const restored = planned.copies[0..failure.restoredBefore()];
+        if (planned.keeps.len > 0) return swapped.stand(planned.keeps, restored, "could not {f}: {s}", .{ what, reason(failure.err) });
+        return swapped.fail(restored, "could not {f}: {s}", .{ what, reason(failure.err) });
     };
     execute.execute(io, ctx.arena, target, conf, planned.plan, &failure) catch {
-        if (!failure.conf_replaced) return swapped.fail(planned.copies, "could not {f}: {s}", .{ report.writeFailure(failure), reason(failure.err) });
+        if (!failure.conf_replaced) {
+            const what = report.writeFailure(failure);
+            if (planned.keeps.len > 0) return swapped.stand(planned.keeps, planned.copies, "could not {f}: {s}", .{ what, reason(failure.err) });
+            return swapped.fail(planned.copies, "could not {f}: {s}", .{ what, reason(failure.err) });
+        }
         // The new limine.conf boots the kernels for the snapshot's modules, which the old root may lack, so once it is
         // in place the swap stands, and so do the next steps.
         _ = report.printDone(ctx, target, conf, planned.sync_input, planned.plan, checked.preface, outcome);
@@ -300,6 +317,27 @@ fn Swapped(comptime TopLevelType: type) type {
             return self.failAfter(.unsynced, &.{}, "could not sync the btrfs file system: {s}", .{reason(err)});
         }
 
+        /// Fails the run while keeping the exchange, once the marker names the files it keeps: a file moved into the
+        /// store is found again only through the marker, which `rollback --undo` reads and `restore-kernels` keeps
+        /// to. Prints what the run did, which `kept` and `restored` say.
+        fn stand(self: @This(), kept: []const restore.Kept, restored: []const restore.Copy, comptime cause_fmt: []const u8, cause_args: anytype) Exit {
+            const ctx = self.ctx;
+            const num = self.checked.num;
+            const done = rollbackDone(ctx.arena, self.target, num, self.checked.names, kept, restored) catch
+                return report.failOutOfMemory(ctx, self.outcome);
+            ctx.out.writeAll(done.text) catch {};
+            self.outcome.text = done.log;
+            const cause = std.fmt.allocPrint(ctx.arena, cause_fmt, cause_args) catch "out of memory";
+            return failDone(ctx, self.outcome, "snapshot {d} is the root now, but {s}, {s} is unchanged, boot snapshot {d}'s entry and run " ++
+                "'limen restore-kernels --force {d}' to finish the rollback, or 'limen rollback --undo' to take it back", .{
+                num,
+                cause,
+                self.conf.display,
+                num,
+                num,
+            });
+        }
+
         fn failAfter(
             self: @This(),
             exchange: Exchange,
@@ -382,19 +420,18 @@ fn rollbackPreface(
 ) Allocator.Error!report.Preface {
     const already = try restore_command.alreadyMatching(arena, target, num, planned.matching);
     const copy = try std.fmt.allocPrint(arena, "limen: would replace {s} with a writable copy of {s} and keep the old root as {s}\n", .{ root_names.root, snapshot_path, root_names.old });
-    const swapped = try std.fmt.allocPrint(arena, "limen: snapshot {d} is the root now, the old root is {s}\n", .{ num, root_names.old });
-    const log = try std.fmt.allocPrint(arena, "rolled back to {d}, the old root is {s}", .{ num, root_names.old });
+    const done = try rollbackDone(arena, target, num, root_names, planned.keeps, planned.copies);
     const copies = planned.copies;
     if (copies.len == 0) return .{
         .planned = try std.mem.concat(arena, u8, &.{ copy, already }),
-        .done = swapped,
+        .done = done.text,
         .repeated = already,
-        .log = log,
+        .log = done.log,
     };
 
     var absent: std.ArrayList(restore.Copy) = .empty;
     var differing: std.ArrayList(restore.Copy) = .empty;
-    for (copies) |file| try (if (file.replaces) &differing else &absent).append(arena, file);
+    for (copies) |file| try (if (file.replaced != null) &differing else &absent).append(arena, file);
     const restore_line = if (absent.items.len == 0) "" else try std.fmt.allocPrint(arena, "limen: would restore {s} from snapshot {d}\n", .{
         try restore_command.joinCopies(arena, target, absent.items),
         num,
@@ -404,17 +441,44 @@ fn rollbackPreface(
         num,
     });
 
-    const copied_names = try arena.alloc([]const u8, copies.len);
-    for (copies, copied_names) |file, *name| name.* = file.name;
+    const keep_line = try restore_command.keptLine(arena, target, "would keep", planned.keeps);
     return .{
-        .planned = try std.mem.concat(arena, u8, &.{ copy, restore_line, replace_line, already }),
-        .done = try std.fmt.allocPrint(arena, "{s}limen: restored {s} from snapshot {d}\n", .{
-            swapped,
-            try restore_command.joinCopies(arena, target, copies),
-            num,
-        }),
+        .planned = try std.mem.concat(arena, u8, &.{ copy, keep_line, restore_line, replace_line, already }),
+        .done = done.text,
         .repeated = already,
-        .log = try std.fmt.allocPrint(arena, "{s}, restored {s}", .{ log, try std.mem.join(arena, " and ", copied_names) }),
+        .log = done.log,
+    };
+}
+
+/// The lines and the log text of a rollback that exchanged the names, then kept `kept` and restored `restored`.
+const Done = struct { text: []const u8, log: []const u8 };
+
+fn rollbackDone(
+    arena: Allocator,
+    target: state.Target,
+    num: u32,
+    root_names: rollback_mod.Names,
+    kept: []const restore.Kept,
+    restored: []const restore.Copy,
+) Allocator.Error!Done {
+    const swapped = try std.fmt.allocPrint(arena, "limen: snapshot {d} is the root now, the old root is {s}\n", .{ num, root_names.old });
+    const kept_line = try restore_command.keptLine(arena, target, "kept", kept);
+    var restored_line: []const u8 = "";
+    var restored_log: []const u8 = "";
+    if (restored.len > 0) {
+        restored_line = try std.fmt.allocPrint(arena, "limen: restored {s} from snapshot {d}\n", .{ try restore_command.joinCopies(arena, target, restored), num });
+        const names = try arena.alloc([]const u8, restored.len);
+        for (restored, names) |file, *name| name.* = file.name;
+        restored_log = try std.fmt.allocPrint(arena, ", restored {s}", .{try std.mem.join(arena, " and ", names)});
+    }
+    return .{
+        .text = try std.mem.concat(arena, u8, &.{ swapped, kept_line, restored_line }),
+        .log = try std.fmt.allocPrint(arena, "rolled back to {d}, the old root is {s}{s}{s}", .{
+            num,
+            root_names.old,
+            restored_log,
+            try restore_command.keptLog(arena, kept.len),
+        }),
     };
 }
 
@@ -1077,12 +1141,14 @@ fn makeScriptedEsp(dir: Io.Dir) !void {
 }
 
 /// Carries out a rollback to snapshot 4 from a normal boot of /@ against `top_level`, on the ESP root `esp` that
-/// `makeScriptedEsp` made. `copies` are in the store, and the plan deletes `esp_deletes` after it writes limine.conf.
+/// `makeScriptedEsp` made. `copies` are in the store, the run keeps `keeps` and lists them in the marker, and the plan
+/// deletes `esp_deletes` after it writes limine.conf.
 fn carryOutScripted(
     arena: Allocator,
     esp: Io.Dir,
     top_level: *ScriptedTopLevel,
     copies: []const restore.Copy,
+    keeps: []const restore.Kept,
     esp_deletes: []const []const u8,
 ) !ScriptedRun {
     var out: Io.Writer.Allocating = .init(arena);
@@ -1109,6 +1175,12 @@ fn carryOutScripted(
     const planned: restore.Restore = .{
         .copies = copies,
         .matching = &.{},
+        .keeps = keeps,
+        .marker = if (keeps.len == 0) null else marker: {
+            const entries = try arena.alloc(rollback_marker.Entry, keeps.len);
+            for (keeps, entries) |kept, *entry| entry.* = .{ .name = kept.name, .digest = kept.digest };
+            break :marker entries;
+        },
         .sync_input = .{ .conf_text = "old\n", .macro_name = "CMDLINE", .title = "Linux", .discovery = .{ .kernels = &kernels, .skipped = &.{} }, .efi = &.{} },
         .plan = .{ .efi_updates = &.{}, .current_conf = "old\n", .new_conf = "new\n", .kernels = &kernels, .skipped = &.{}, .esp_deletes = esp_deletes },
         .macro_value = "root=UUID=abc rootflags=subvol=/@ rw",
@@ -1136,7 +1208,7 @@ test "a rollback whose exchange fails deletes the copy or says it is kept" {
     try makeScriptedEsp(tmp.dir);
 
     var top_level: ScriptedTopLevel = .{ .exchange_error = error.NoSpaceLeft, .destroy_error = error.DeviceBusy };
-    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{});
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{}, &.{});
     try testing.expectEqual(Exit.failure, run.exit);
     try testing.expectEqualStrings(
         "limen: could not exchange /@ and /@.old: no space left on the device, and could not delete the copy /@.old: " ++
@@ -1159,10 +1231,10 @@ test "a rollback that cannot put the old root back after a failed restore says w
     try makeScriptedEsp(tmp.dir);
     const kernel = try test_support.writeStoreFile(tmp.dir, "kernel");
     try tmp.dir.createDirPath(io, "vmlinuz-6.18.60_1/in-the-way");
-    const copies = [_]restore.Copy{.{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaces = false }};
+    const copies = [_]restore.Copy{.{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaced = null }};
 
     var top_level: ScriptedTopLevel = .{ .sync_errors = &.{ null, error.ReadOnlyFileSystem, error.ReadOnlyFileSystem } };
-    const run = try carryOutScripted(arena, tmp.dir, &top_level, &copies, &.{});
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &copies, &.{}, &.{});
     try testing.expectEqual(Exit.failure, run.exit);
     try testing.expectEqualStrings(
         "limen: could not restore /boot/vmlinuz-6.18.60_1: is a directory, and could not put the old root back: " ++
@@ -1179,6 +1251,80 @@ test "a rollback that cannot put the old root back after a failed restore says w
     try testing.expectEqual(0, (try store.listStore(io, arena, tmp.dir)).temporary.len);
 }
 
+/// An ESP root that `makeScriptedEsp` made, with snapshot 4's kernel in the store and a rebuilt one at its name in the
+/// ESP root, which a rollback replaces and keeps.
+const ReplacingEsp = struct { copies: [1]restore.Copy, keeps: [1]restore.Kept };
+
+fn makeReplacingEsp(dir: Io.Dir) !ReplacingEsp {
+    try makeScriptedEsp(dir);
+    const kernel = try test_support.writeStoreFile(dir, "kernel");
+    try dir.writeFile(testing.io, .{ .sub_path = "vmlinuz-6.18.60_1", .data = "rebuilt" });
+    const rebuilt = try store.hashFile(testing.io, dir, "vmlinuz-6.18.60_1");
+    return .{
+        .copies = .{.{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaced = rebuilt }},
+        .keeps = .{.{ .name = "vmlinuz-6.18.60_1", .digest = rebuilt, .size = 7, .in_store = false }},
+    };
+}
+
+test "a rollback whose marker cannot be written puts the old root back" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    const replacing = try makeReplacingEsp(tmp.dir);
+    try tmp.dir.createDirPath(io, rollback_marker.path ++ "/in-the-way");
+
+    var top_level: ScriptedTopLevel = .{};
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &replacing.copies, &replacing.keeps, &.{});
+    try testing.expectEqual(Exit.failure, run.exit);
+    try testing.expectEqualStrings(
+        "limen: could not write /boot/limen/rollback: is a directory, /boot/EFI/limine/limine.conf is unchanged and /@ " ++
+            "is the old root again\n",
+        run.err,
+    );
+    try testing.expectEqualStrings("", run.out);
+    try testing.expectEqual(2, top_level.exchanges);
+    try testing.expect(top_level.destroyed);
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("rebuilt", try tmp.dir.readFile(io, "vmlinuz-6.18.60_1", &buf));
+    try testing.expectEqualStrings("old\n", try tmp.dir.readFile(io, "limine.conf", &buf));
+    try testing.expectEqual(0, (try store.listStore(io, arena, tmp.dir)).temporary.len);
+}
+
+test "a rollback that cannot keep a replaced file keeps the exchange and names both ways on" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    const replacing = try makeReplacingEsp(tmp.dir);
+    const kept = replacing.keeps[0];
+    try tmp.dir.createDirPath(io, try std.fmt.allocPrint(arena, "{s}/{s}/in-the-way", .{ store.store_dir, kept.digest[0..store.name_len] }));
+
+    var top_level: ScriptedTopLevel = .{};
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &replacing.copies, &replacing.keeps, &.{});
+    try testing.expectEqual(Exit.failure, run.exit);
+    const message = "snapshot 4 is the root now, but could not keep /boot/vmlinuz-6.18.60_1 in the store: is a directory, " ++
+        "/boot/EFI/limine/limine.conf is unchanged, boot snapshot 4's entry and run 'limen restore-kernels --force 4' to " ++
+        "finish the rollback, or 'limen rollback --undo' to take it back";
+    try testing.expectEqualStrings("limen: " ++ message ++ "\n", run.err);
+    try testing.expectEqualStrings("limen: snapshot 4 is the root now, the old root is /@.old\n", run.out);
+    try testing.expectEqualStrings("error: " ++ message ++ " (rolled back to 4, the old root is /@.old)", run.log);
+    try testing.expectEqual(1, top_level.exchanges);
+    try testing.expect(!top_level.destroyed);
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings(
+        "limen rollback 1\nreplaced vmlinuz-6.18.60_1 " ++ kept.digest ++ "\n",
+        try tmp.dir.readFile(io, rollback_marker.path, &buf),
+    );
+    try testing.expectEqualStrings("rebuilt", try tmp.dir.readFile(io, "vmlinuz-6.18.60_1", &buf));
+    try testing.expectEqualStrings("old\n", try tmp.dir.readFile(io, "limine.conf", &buf));
+    try testing.expectEqual(0, (try store.listStore(io, arena, tmp.dir)).temporary.len);
+}
+
 test "a rollback syncs once more after a failed sync of the exchange" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -1188,7 +1334,7 @@ test "a rollback syncs once more after a failed sync of the exchange" {
     try makeScriptedEsp(tmp.dir);
 
     var top_level: ScriptedTopLevel = .{ .sync_errors = &.{error.FileSystem} };
-    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{});
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{}, &.{});
     try testing.expectEqual(Exit.ok, run.exit);
     try testing.expectEqualStrings("", run.err);
     try testing.expectEqualStrings(
@@ -1233,7 +1379,7 @@ test "a rollback whose exchange two syncs refuse puts the old root back or says 
         defer tmp.cleanup();
         try makeScriptedEsp(tmp.dir);
         var top_level: ScriptedTopLevel = .{ .sync_errors = c.sync_errors };
-        const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{});
+        const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{}, &.{});
         try testing.expectEqual(Exit.failure, run.exit);
         try testing.expectEqualStrings(c.message, run.err);
         try testing.expectEqualStrings("", run.out);
@@ -1257,7 +1403,7 @@ test "a rollback that fails after limine.conf is in place reports the swap and t
     try tmp.dir.createDirPath(testing.io, "in-the-way/file");
 
     var top_level: ScriptedTopLevel = .{};
-    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{"in-the-way"});
+    const run = try carryOutScripted(arena, tmp.dir, &top_level, &.{}, &.{}, &.{"in-the-way"});
     try testing.expectEqual(Exit.failure, run.exit);
     try testing.expectEqualStrings(
         "limen: snapshot 4 is the root now, the old root is /@.old\n" ++

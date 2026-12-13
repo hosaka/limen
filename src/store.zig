@@ -131,6 +131,37 @@ pub fn publish(io: Io, staged: *Staged, dest: Dir, renamed: *bool) !void {
     if (staging_syncable != null) try esp.syncDir(io, dest_syncable);
 }
 
+/// Writes `bytes` to `dest_name` in `dest` through a temporary file in `staging`, published as `publish` does, so that
+/// an interrupted write leaves the temporary where the store listing treats it as a leftover.
+pub fn writeStaged(io: Io, staging: Dir, dest: Dir, dest_name: []const u8, bytes: []const u8, renamed: *bool) !void {
+    var staged: Staged = .{ .file = try staging.createFileAtomic(io, dest_name, .{ .replace = true }), .size = bytes.len };
+    defer staged.discard(io);
+    try staged.file.file.writeStreamingAll(io, bytes);
+    // The data must be on the device before the rename publishes it.
+    try staged.file.file.sync(io);
+    try publish(io, &staged, dest, renamed);
+}
+
+/// Moves `src_name` from `src` into the store under its digest, which the caller knows, without copying it.
+/// `renamed` is set as for `publish`.
+pub fn moveIn(io: Io, src: Dir, src_name: []const u8, store: Dir, digest: record.Digest, renamed: *bool) !void {
+    // As in publish, the directories are opened for fsync before the rename.
+    var src_syncable = try src.openDir(io, ".", .{ .iterate = true });
+    defer src_syncable.close(io);
+    var store_syncable = try store.openDir(io, ".", .{ .iterate = true });
+    defer store_syncable.close(io);
+    const file = try src.openFile(io, src_name, .{});
+    defer file.close(io);
+    try Dir.rename(src, src_name, store, digest[0..name_len], io);
+    renamed.* = true;
+    // On FAT the source entry, if it outlived a power cut next to the store's, would name the same clusters, which
+    // the copy that takes over the source's name then frees. So the source directory is synced before the file sync
+    // puts the clusters into the store's entry, as in publish.
+    try esp.syncDir(io, src_syncable);
+    try file.sync(io);
+    try esp.syncDir(io, store_syncable);
+}
+
 pub const StoreFile = struct { name: []const u8, size: u64 };
 pub const Listing = struct { files: []const StoreFile, temporary: []const []const u8 };
 
@@ -406,6 +437,49 @@ fn countEntries(dir: Dir) !usize {
     var count: usize = 0;
     while (try it.next(testing.io)) |_| count += 1;
     return count;
+}
+
+test "a file moved in leaves its directory for the store, opened without iterate" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.createDirPath(io, store_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "initramfs-6.18.60_1.img", .data = "limen\n" });
+    var store = try tmp.dir.openDir(io, store_dir, .{});
+    defer store.close(io);
+    var digest: record.Digest = undefined;
+    @memcpy(&digest, limen_expected_digest);
+    var renamed = false;
+    try moveIn(io, tmp.dir, "initramfs-6.18.60_1.img", store, digest, &renamed);
+    try testing.expect(renamed);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "initramfs-6.18.60_1.img", .{}));
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("limen\n", try store.readFile(io, limen_expected_digest[0..name_len], &buf));
+}
+
+test "a staged write lands under its name and leaves no temporary" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.createDirPath(io, store_dir);
+    var store = try tmp.dir.openDir(io, store_dir, .{});
+    defer store.close(io);
+    var dest = try tmp.dir.openDir(io, limen_dir, .{});
+    defer dest.close(io);
+    var renamed = false;
+    try writeStaged(io, store, dest, "rollback", "limen rollback 1\n", &renamed);
+    try testing.expect(renamed);
+    var buf: [32]u8 = undefined;
+    try testing.expectEqualStrings("limen rollback 1\n", try dest.readFile(io, "rollback", &buf));
+    try testing.expectEqual(0, (try listStore(io, arena_state.allocator(), tmp.dir)).temporary.len);
+
+    try dest.createDirPath(io, "taken/in-the-way");
+    renamed = false;
+    try testing.expectError(error.IsDir, writeStaged(io, store, dest, "taken", "x", &renamed));
+    try testing.expect(!renamed);
+    try testing.expectEqual(0, (try listStore(io, arena_state.allocator(), tmp.dir)).temporary.len);
 }
 
 test "listing separates temporary files" {

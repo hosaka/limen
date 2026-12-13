@@ -8,6 +8,7 @@ const esp = @import("esp.zig");
 const store = @import("store.zig");
 const record = @import("record.zig");
 const restore = @import("restore.zig");
+const rollback_marker = @import("rollback_marker.zig");
 const test_support = @import("test_support.zig");
 
 pub const Failure = struct {
@@ -23,14 +24,18 @@ pub const Failure = struct {
     interim: bool,
     /// Copies that landed in the ESP root before a restore failed.
     restored: usize,
+    /// Replaced files kept in the store before a keep or a restore failed, moved there or held there already.
+    kept: usize,
+    /// The failure came while moving a replaced file into the store.
+    keeping: bool,
     /// The file at `path` was renamed into place and only a sync after the rename failed. It then also counts in
-    /// `efi_written` or `restored`.
+    /// `efi_written`, `restored` or `kept`.
     renamed: bool,
 
-    /// How many restored copies came before the one that failed. A renamed failure counts its own copy in
-    /// `restored`, so `renamed` implies `restored >= 1`.
+    /// How many restored copies came before the one that failed. A renamed failure of a restore counts its own copy
+    /// in `restored`, so it implies `restored >= 1`.
     pub fn restoredBefore(self: Failure) usize {
-        return if (self.renamed) self.restored - 1 else self.restored;
+        return if (self.renamed and !self.keeping) self.restored - 1 else self.restored;
     }
 };
 
@@ -41,6 +46,8 @@ pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf,
     failure.syncing = false;
     failure.interim = false;
     failure.restored = 0;
+    failure.kept = 0;
+    failure.keeping = false;
     failure.renamed = false;
     if (p.interim_conf) |interim| return executeFreeingFirst(io, arena, target, conf, p, interim, failure);
 
@@ -182,8 +189,11 @@ fn deleteFromEsp(io: Io, arena: Allocator, target: state.Target, path: []const u
     };
 }
 
-pub fn restoreFiles(io: Io, arena: Allocator, target: state.Target, copies: []const restore.Copy, failure: *Failure) error{Failed}!void {
+/// Copies each store file into the ESP root, keeping the file it replaces first where `keeps` names it.
+pub fn restoreFiles(io: Io, arena: Allocator, target: state.Target, copies: []const restore.Copy, keeps: []const restore.Kept, failure: *Failure) error{Failed}!void {
     failure.restored = 0;
+    failure.kept = 0;
+    failure.keeping = false;
     failure.renamed = false;
     var store_dir = target.esp.openDir(io, store.store_dir, .{}) catch |err|
         return failAt(failure, arena, target, store.store_dir, err);
@@ -192,6 +202,10 @@ pub fn restoreFiles(io: Io, arena: Allocator, target: state.Target, copies: []co
         var staged = store.stage(io, store_dir, copy.digest[0..store.name_len], store_dir, copy.name, copy.digest) catch |err|
             return failAt(failure, arena, target, copy.name, restoreError(err));
         defer staged.discard(io);
+        // The replaced file moves only once its successor is staged, which keeps its name empty for the shortest time.
+        for (keeps) |kept| {
+            if (std.mem.eql(u8, kept.name, copy.name)) try keep(io, arena, target, store_dir, kept, failure);
+        }
         var renamed = false;
         store.publish(io, &staged, target.esp, &renamed) catch |err| {
             failure.renamed = renamed;
@@ -200,6 +214,43 @@ pub fn restoreFiles(io: Io, arena: Allocator, target: state.Target, copies: []co
         };
         failure.restored += 1;
     }
+}
+
+/// Writes the rollback marker, staged in `store_dir` so that the store listing finds an interrupted write's temporary
+/// file. When it fails, `failure.renamed` tells whether the marker is in place.
+pub fn writeMarker(io: Io, arena: Allocator, target: state.Target, store_dir: Io.Dir, entries: []const rollback_marker.Entry, failure: *Failure) error{Failed}!void {
+    failure.renamed = false;
+    const text = rollback_marker.format(arena, entries) catch |err| return failAt(failure, arena, target, rollback_marker.path, err);
+    var dir = target.esp.openDir(io, std.fs.path.dirname(rollback_marker.path).?, .{}) catch |err|
+        return failAt(failure, arena, target, rollback_marker.path, err);
+    defer dir.close(io);
+    var renamed = false;
+    store.writeStaged(io, store_dir, dir, std.fs.path.basename(rollback_marker.path), text, &renamed) catch |err| {
+        failure.renamed = renamed;
+        return failAt(failure, arena, target, rollback_marker.path, err);
+    };
+}
+
+/// Moves each kept file that the store lacks into the store. One the store holds already stays for the copy over
+/// it to replace.
+pub fn keepReplaced(io: Io, arena: Allocator, target: state.Target, store_dir: Io.Dir, keeps: []const restore.Kept, failure: *Failure) error{Failed}!void {
+    failure.kept = 0;
+    failure.keeping = false;
+    failure.renamed = false;
+    for (keeps) |kept| try keep(io, arena, target, store_dir, kept, failure);
+}
+
+fn keep(io: Io, arena: Allocator, target: state.Target, store_dir: Io.Dir, kept: restore.Kept, failure: *Failure) error{Failed}!void {
+    if (!kept.in_store) {
+        var renamed = false;
+        store.moveIn(io, target.esp, kept.name, store_dir, kept.digest, &renamed) catch |err| {
+            failure.keeping = true;
+            failure.renamed = renamed;
+            if (renamed) failure.kept += 1;
+            return failAt(failure, arena, target, kept.name, err);
+        };
+    }
+    failure.kept += 1;
 }
 
 fn restoreError(err: anyerror) anyerror {
@@ -220,6 +271,7 @@ pub fn stageRestores(io: Io, arena: Allocator, target: state.Target, store_dir: 
 
 pub fn publishRestores(io: Io, arena: Allocator, target: state.Target, copies: []const restore.Copy, staged: []store.Staged, failure: *Failure) error{Failed}!void {
     failure.restored = 0;
+    failure.keeping = false;
     failure.renamed = false;
     for (copies, staged) |copy, *file| {
         var renamed = false;
@@ -624,11 +676,11 @@ test "restoreFiles copies store files into the ESP root" {
     const kernel = try test_support.writeStoreFile(tmp.dir, "kernel");
     const initrd = try test_support.writeStoreFile(tmp.dir, "initrd");
     const copies = [_]restore.Copy{
-        .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaces = false },
-        .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6, .replaces = false },
+        .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaced = null },
+        .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6, .replaced = null },
     };
     var failure: Failure = undefined;
-    try restoreFiles(io, arena_state.allocator(), testTarget(&tmp), &copies, &failure);
+    try restoreFiles(io, arena_state.allocator(), testTarget(&tmp), &copies, &.{}, &failure);
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("kernel", try tmp.dir.readFile(io, "vmlinuz-6.18.60_1", &buf));
     try testing.expectEqualStrings("initrd", try tmp.dir.readFile(io, "initramfs-6.18.60_1.img", &buf));
@@ -646,11 +698,11 @@ test "restoreFiles names a damaged store file" {
     defer dir.close(io);
     try dir.writeFile(io, .{ .sub_path = initrd[0..store.name_len], .data = "damaged" });
     const copies = [_]restore.Copy{
-        .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaces = false },
-        .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6, .replaces = false },
+        .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaced = null },
+        .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6, .replaced = null },
     };
     var failure: Failure = undefined;
-    try testing.expectError(error.Failed, restoreFiles(io, arena_state.allocator(), testTarget(&tmp), &copies, &failure));
+    try testing.expectError(error.Failed, restoreFiles(io, arena_state.allocator(), testTarget(&tmp), &copies, &.{}, &failure));
     try testing.expectEqual(error.StoreFileDamaged, failure.err);
     try testing.expect(std.mem.endsWith(u8, failure.path, "/initramfs-6.18.60_1.img"));
     try testing.expectEqual(1, failure.restored);
@@ -668,8 +720,8 @@ test "restores are staged together and published together" {
     var store_dir = try tmp.dir.openDir(io, store.store_dir, .{ .iterate = true });
     defer store_dir.close(io);
     const copies = [_]restore.Copy{
-        .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaces = false },
-        .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6, .replaces = false },
+        .{ .name = "vmlinuz-6.18.60_1", .digest = kernel, .size = 6, .replaced = null },
+        .{ .name = "initramfs-6.18.60_1.img", .digest = initrd, .size = 6, .replaced = null },
     };
     const target = testTarget(&tmp);
     var failure: Failure = undefined;

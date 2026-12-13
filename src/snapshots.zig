@@ -115,6 +115,8 @@ pub const Input = struct {
     damaged: []const []const u8 = &.{},
     /// ESP-root files with the digest of a damaged or missing store file; `source` is the ESP-root name.
     restorable: []const NewFile = &.{},
+    /// The digests of the kernel files the rollback marker lists, whose store files stay for `rollback --undo`.
+    marker_digests: []const record.Digest = &.{},
 };
 
 pub const DropReason = enum { snapshot_deleted, no_modules, store_file_missing, store_file_damaged, max_entries, reserve };
@@ -180,7 +182,10 @@ fn findCapture(input: Input, num: u32) ?Capture {
     return null;
 }
 
-fn isReferenced(kept: []const Candidate, name: []const u8) bool {
+fn isReferenced(input: Input, kept: []const Candidate, name: []const u8) bool {
+    for (input.marker_digests) |*digest| {
+        if (std.mem.eql(u8, nameOf(digest), name)) return true;
+    }
     for (kept) |*c| {
         if (std.mem.eql(u8, nameOf(&c.stored.record.vmlinuz), name)) return true;
         if (std.mem.eql(u8, nameOf(&c.stored.record.initramfs), name)) return true;
@@ -289,7 +294,7 @@ fn storeBytes(input: Input, name: []const u8) u64 {
 fn unreferencedBytes(kept: []const Candidate, input: Input) u64 {
     var total: u64 = 0;
     for (input.store) |f| {
-        if (!isReferenced(kept, f.name)) total += f.size;
+        if (!isReferenced(input, kept, f.name)) total += f.size;
     }
     return total;
 }
@@ -396,7 +401,7 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
 
     var delete_store: std.ArrayList([]const u8) = .empty;
     for (input.store) |f| {
-        if (!isReferenced(kept.items, f.name)) try delete_store.append(arena, f.name);
+        if (!isReferenced(input, kept.items, f.name)) try delete_store.append(arena, f.name);
     }
 
     const kept_records = try arena.alloc(store.Stored, kept.items.len);

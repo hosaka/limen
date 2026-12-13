@@ -7,6 +7,7 @@ const layout = @import("layout.zig");
 const limine_conf = @import("limine_conf.zig");
 const plan_mod = @import("plan.zig");
 const record = @import("record.zig");
+const rollback_marker = @import("rollback_marker.zig");
 const store = @import("store.zig");
 
 pub const Existing = struct { vmlinuz: ?record.Digest = null, initramfs: ?record.Digest = null };
@@ -31,15 +32,31 @@ pub const Input = struct {
     pkgbases: []const layout.Pkgbase = &.{},
     /// The ESP's `vmlinuz-*` files with their boot header version, read when `pkgbases` is not empty.
     vmlinuz_versions: []const layout.VmlinuzVersion = &.{},
+    keep: Keep = .none,
+    /// The rollback marker's entries, empty when there is no marker.
+    marker: []const rollback_marker.Entry = &.{},
 };
+
+/// Which of the files that the copies replace the run keeps in the store: none, every one (a rollback), or those
+/// whose digest the rollback marker lists (a restore that finishes an interrupted rollback).
+pub const Keep = enum { none, replaced, listed };
 
 /// `name` is the file's name in the ESP root; the source is the store file `digest[0..store.name_len]`.
 pub const Copy = struct {
     name: []const u8,
     digest: record.Digest,
     size: u64,
-    /// The ESP root holds a file of this name whose digest differs.
-    replaces: bool,
+    /// The digest of the file of this name in the ESP root, which the copy replaces. Null when there is none.
+    replaced: ?record.Digest,
+};
+
+/// A file in the ESP root that a copy replaces, kept in the store under its digest.
+pub const Kept = struct {
+    name: []const u8,
+    digest: record.Digest,
+    size: u64,
+    /// The store holds the digest already, so the copy may replace the file.
+    in_store: bool,
 };
 
 pub const Restore = struct {
@@ -47,6 +64,11 @@ pub const Restore = struct {
     copies: []const Copy,
     /// ESP root names that already hold the record's file.
     matching: []const []const u8,
+    /// In the order of the copies.
+    keeps: []const Kept,
+    /// The rollback marker to write before the first kept file moves. Null when nothing is kept, or when the marker
+    /// lists every kept file already.
+    marker: ?[]const rollback_marker.Entry,
     sync_input: plan_mod.SyncInput,
     plan: plan_mod.Plan,
     /// The value of the conf's `${CMDLINE}`.
@@ -165,7 +187,7 @@ pub fn planRestore(arena: Allocator, input: Input) Allocator.Error!Result {
             }
             if (!input.force) return .{ .problem = .{ .differs = file.name } };
         }
-        try copies.append(arena, .{ .name = file.name, .digest = file.digest, .size = size, .replaces = file.existing != null });
+        try copies.append(arena, .{ .name = file.name, .digest = file.digest, .size = size, .replaced = file.existing });
     }
 
     var needed: u64 = 0;
@@ -182,13 +204,55 @@ pub fn planRestore(arena: Allocator, input: Input) Allocator.Error!Result {
         .pkgbases = input.pkgbases,
         .vmlinuz_versions = after.vmlinuz_versions,
     }) orelse return .{ .problem = .no_kernels };
+    const kept = try planKeeps(arena, input, copies.items);
     return .{ .ok = .{
         .copies = copies.items,
         .matching = matching.items,
+        .keeps = kept.keeps,
+        .marker = kept.marker,
         .sync_input = kernels.sync_input,
         .plan = kernels.plan,
         .macro_value = macro_value,
     } };
+}
+
+const Keeps = struct { keeps: []const Kept, marker: ?[]const rollback_marker.Entry };
+
+fn planKeeps(arena: Allocator, input: Input, copies: []const Copy) Allocator.Error!Keeps {
+    var keeps: std.ArrayList(Kept) = .empty;
+    var unlisted: std.ArrayList(rollback_marker.Entry) = .empty;
+    for (copies) |copy| {
+        const replaced = copy.replaced orelse continue;
+        const listed = rollback_marker.lists(input.marker, &replaced);
+        switch (input.keep) {
+            .none => continue,
+            .replaced => {},
+            .listed => if (!listed) continue,
+        }
+        try keeps.append(arena, .{
+            .name = copy.name,
+            .digest = replaced,
+            .size = espFileSize(input.esp_files, copy.name),
+            .in_store = storeFileSize(input.store_files, replaced[0..store.name_len]) != null or keptAlready(keeps.items, &replaced),
+        });
+        if (!listed) try unlisted.append(arena, .{ .name = copy.name, .digest = replaced });
+    }
+    if (unlisted.items.len == 0) return .{ .keeps = keeps.items, .marker = null };
+    return .{ .keeps = keeps.items, .marker = try std.mem.concat(arena, rollback_marker.Entry, &.{ input.marker, unlisted.items }) };
+}
+
+fn keptAlready(keeps: []const Kept, digest: *const record.Digest) bool {
+    for (keeps) |kept| {
+        if (std.mem.eql(u8, &kept.digest, digest)) return true;
+    }
+    return false;
+}
+
+fn espFileSize(files: []const layout.EspFile, name: []const u8) u64 {
+    for (files) |file| {
+        if (std.mem.eql(u8, file.name, name)) return file.size;
+    }
+    return 0;
 }
 
 fn storeFileSize(files: []const store.StoreFile, name: []const u8) ?u64 {
@@ -241,6 +305,8 @@ fn setHeaderVersion(arena: Allocator, headers: *std.ArrayList(layout.VmlinuzVers
 const digest_vmlinuz: record.Digest = @splat('a');
 const digest_initramfs: record.Digest = @splat('b');
 const digest_other: record.Digest = @splat('c');
+const digest_rebuilt: record.Digest = @splat('d');
+const digest_differing: record.Digest = @splat('f');
 
 const kernels_block_67 =
     "# BEGIN limen kernels\n/Linux\n    comment: kernel 6.18.67_1\n    protocol: linux\n    path: boot():/vmlinuz-6.18.67_1\n" ++
@@ -497,9 +563,13 @@ fn fuzzRestore(_: void, smith: *testing.Smith) anyerror!void {
     }
 
     var store_files: std.ArrayList(store.StoreFile) = .empty;
-    for (&digests) |*digest| {
+    const store_digests = digests ++ [_]record.Digest{digest_differing};
+    for (&store_digests) |*digest| {
         if (smith.value(bool)) try store_files.append(arena, .{ .name = digest[0..store.name_len], .size = drawSize(smith) });
     }
+    var marker: std.ArrayList(rollback_marker.Entry) = .empty;
+    if (smith.value(bool)) try marker.append(arena, .{ .name = "initramfs-6.18.60_1.img", .digest = digest_differing });
+    if (smith.value(bool)) try marker.append(arena, .{ .name = "vmlinuz-6.18.60_1", .digest = digest_other });
 
     var input: Input = .{
         .num = 12,
@@ -513,6 +583,8 @@ fn fuzzRestore(_: void, smith: *testing.Smith) anyerror!void {
         .existing = existing,
         .free = std.math.maxInt(u64),
         .force = smith.value(bool),
+        .keep = smith.value(Keep),
+        .marker = marker.items,
     };
     const unlimited = try planRestore(arena, input);
     var needed: u64 = 0;
@@ -554,8 +626,32 @@ fn fuzzRestore(_: void, smith: *testing.Smith) anyerror!void {
         if (present) |present_digest| {
             try testing.expect(input.force);
             try testing.expect(!std.mem.eql(u8, &digest, &present_digest));
-        }
+            try testing.expectEqualSlices(u8, &present_digest, &copy.replaced.?);
+        } else try testing.expectEqual(null, copy.replaced);
     }
+
+    var keeps: usize = 0;
+    var unlisted: usize = 0;
+    for (planned.copies) |copy| {
+        const replaced = copy.replaced orelse continue;
+        const listed = rollback_marker.lists(input.marker, &replaced);
+        const keeps_it = switch (input.keep) {
+            .none => false,
+            .replaced => true,
+            .listed => listed,
+        };
+        if (!keeps_it) continue;
+        const kept = planned.keeps[keeps];
+        keeps += 1;
+        try testing.expectEqualStrings(copy.name, kept.name);
+        try testing.expectEqualSlices(u8, &replaced, &kept.digest);
+        if (storeFileSize(input.store_files, replaced[0..store.name_len]) != null) try testing.expect(kept.in_store);
+        if (!listed) unlisted += 1;
+    }
+    try testing.expectEqual(keeps, planned.keeps.len);
+    if (planned.marker) |written| {
+        try testing.expectEqual(input.marker.len + unlisted, written.len);
+    } else try testing.expectEqual(0, unlisted);
 
     var boots_record_kernel = false;
     for (planned.plan.kernels) |kernel| {
@@ -581,7 +677,7 @@ fn drawSize(smith: *testing.Smith) u64 {
 
 fn drawExisting(smith: *testing.Smith, esp_files: []const layout.EspFile, name: []const u8, digest: record.Digest) ?record.Digest {
     for (esp_files) |file| {
-        if (std.mem.eql(u8, file.name, name)) return if (smith.value(bool)) digest else @as(record.Digest, @splat('f'));
+        if (std.mem.eql(u8, file.name, name)) return if (smith.value(bool)) digest else digest_differing;
     }
     return null;
 }
@@ -595,8 +691,68 @@ test "a file the restore replaces is marked" {
     input.force = true;
     const planned = (try planRestore(arena_state.allocator(), input)).ok;
     try testing.expectEqual(2, planned.copies.len);
-    try testing.expect(!planned.copies[0].replaces);
-    try testing.expect(planned.copies[1].replaces);
+    try testing.expectEqual(null, planned.copies[0].replaced);
+    try testing.expectEqualSlices(u8, &digest_other, &planned.copies[1].replaced.?);
+    try testing.expectEqual(0, planned.keeps.len);
+    try testing.expectEqual(null, planned.marker);
+}
+
+test "keep replaced lists every replaced file, in_store when the store has its digest" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var input = testInput();
+    input.esp_files = &esp_67_and_60;
+    input.existing = .{ .vmlinuz = digest_other, .initramfs = digest_rebuilt };
+    input.force = true;
+    input.keep = .replaced;
+    const store_files = store_60 ++ [_]store.StoreFile{.{ .name = digest_other[0..store.name_len], .size = 15 }};
+    input.store_files = &store_files;
+    const planned = (try planRestore(arena, input)).ok;
+    try testing.expectEqual(2, planned.keeps.len);
+    try testing.expectEqualStrings("vmlinuz-6.18.60_1", planned.keeps[0].name);
+    try testing.expectEqualSlices(u8, &digest_other, &planned.keeps[0].digest);
+    try testing.expectEqual(15, planned.keeps[0].size);
+    try testing.expect(planned.keeps[0].in_store);
+    try testing.expectEqualStrings("initramfs-6.18.60_1.img", planned.keeps[1].name);
+    try testing.expectEqualSlices(u8, &digest_rebuilt, &planned.keeps[1].digest);
+    try testing.expectEqual(110, planned.keeps[1].size);
+    try testing.expect(!planned.keeps[1].in_store);
+    const marker = planned.marker.?;
+    try testing.expectEqual(2, marker.len);
+    try testing.expectEqualStrings("vmlinuz-6.18.60_1", marker[0].name);
+    try testing.expectEqualSlices(u8, &digest_other, &marker[0].digest);
+    try testing.expectEqualStrings("initramfs-6.18.60_1.img", marker[1].name);
+    try testing.expectEqualSlices(u8, &digest_rebuilt, &marker[1].digest);
+
+    input.keep = .none;
+    const not_kept = (try planRestore(arena, input)).ok;
+    try testing.expectEqual(0, not_kept.keeps.len);
+    try testing.expectEqual(null, not_kept.marker);
+}
+
+test "keep listed keeps only files whose digest the marker lists" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var input = testInput();
+    input.esp_files = &esp_67_and_60;
+    input.existing = .{ .vmlinuz = digest_other, .initramfs = digest_rebuilt };
+    input.force = true;
+    input.keep = .listed;
+    input.marker = &.{.{ .name = "initramfs-6.18.60_1.img", .digest = digest_rebuilt }};
+    const planned = (try planRestore(arena, input)).ok;
+    try testing.expectEqual(2, planned.copies.len);
+    try testing.expectEqual(1, planned.keeps.len);
+    try testing.expectEqualStrings("initramfs-6.18.60_1.img", planned.keeps[0].name);
+    try testing.expectEqualSlices(u8, &digest_rebuilt, &planned.keeps[0].digest);
+    try testing.expect(!planned.keeps[0].in_store);
+    try testing.expectEqual(null, planned.marker);
+
+    input.marker = &.{};
+    const unlisted = (try planRestore(arena, input)).ok;
+    try testing.expectEqual(0, unlisted.keeps.len);
+    try testing.expectEqual(null, unlisted.marker);
 }
 
 test "kernels are planned for the modules given" {

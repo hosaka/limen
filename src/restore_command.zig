@@ -29,14 +29,15 @@ const RestoreJob = struct {
         if (env.booted == .normal and ctx.live != null) {
             return outcome.refuse(ctx, .interactive, "restore-kernels runs in a snapshot boot, to roll back from this boot run 'limen rollback {d}', nothing was changed", .{self.num});
         }
-        const planned = readAndPlanRestore(ctx, target, conf, env, self.num, self.force, outcome) orelse return .failure;
+        // A rollback that failed after its marker leaves this run to finish it, which keeps what the marker lists.
+        const planned = readAndPlanRestore(ctx, target, conf, env, self.num, self.force, .listed, outcome) orelse return .failure;
         const preface = restorePreface(ctx.arena, target, self.num, planned) catch return report.failOutOfMemory(ctx, outcome);
 
         // limine.conf may only name files that exist (invariant 12.1.3), so the copies land before report.finish
         // writes it.
         if (!ctx.dry_run) {
             var failure: execute.Failure = undefined;
-            execute.restoreFiles(ctx.io, ctx.arena, target, planned.copies, &failure) catch
+            execute.restoreFiles(ctx.io, ctx.arena, target, planned.copies, planned.keeps, &failure) catch
                 return failCopy(ctx, target, conf, planned.copies, failure, outcome);
         }
         return report.finish(ctx, target, conf, planned.sync_input, .{ .vmlinuz = 0, .initramfs = 0 }, planned.plan, preface, outcome);
@@ -56,7 +57,8 @@ pub fn refusesPackageNamedKernels(ctx: *const Context, target: state.Target, com
     return true;
 }
 
-/// Reads what restoring snapshot `num` needs and plans it, after failing the run when it cannot.
+/// Reads what restoring snapshot `num` needs and plans it, after failing the run when it cannot. The rollback marker
+/// is read only for `keep = .listed`.
 pub fn readAndPlanRestore(
     ctx: *const Context,
     target: state.Target,
@@ -64,6 +66,7 @@ pub fn readAndPlanRestore(
     env: snapshots.Environment,
     num: u32,
     force: bool,
+    keep: restore.Keep,
     outcome: *Outcome,
 ) ?restore.Restore {
     var read_failure: state.ReadFailure = undefined;
@@ -72,6 +75,14 @@ pub fn readAndPlanRestore(
         return null;
     };
     input.force = force;
+    input.keep = keep;
+    if (keep == .listed) {
+        const marker = state.readMarker(ctx.io, ctx.arena, target, &read_failure) catch |err| {
+            _ = report.failRead(ctx, outcome, err, read_failure);
+            return null;
+        };
+        input.marker = marker orelse &.{};
+    }
     const result = restore.planRestore(ctx.arena, input) catch {
         _ = report.failOutOfMemory(ctx, outcome);
         return null;
@@ -112,6 +123,21 @@ pub fn restoredAlready(arena: Allocator, restored: []const u8) Allocator.Error![
     return std.fmt.allocPrint(arena, ", restored {s} already", .{restored});
 }
 
+/// The line naming the files that a run keeps in the store, empty when it keeps none. `verb` is "kept" or
+/// "would keep".
+pub fn keptLine(arena: Allocator, target: state.Target, verb: []const u8, keeps: []const restore.Kept) Allocator.Error![]const u8 {
+    if (keeps.len == 0) return "";
+    const names = try arena.alloc([]const u8, keeps.len);
+    for (keeps, names) |kept, *name| name.* = kept.name;
+    return std.fmt.allocPrint(arena, "limen: {s} {s} in the store for rollback --undo\n", .{ verb, try joinFiles(arena, target, names) });
+}
+
+/// The part of a log line that counts the kept files, empty when there are none.
+pub fn keptLog(arena: Allocator, count: usize) Allocator.Error![]const u8 {
+    if (count == 0) return "";
+    return std.fmt.allocPrint(arena, ", kept {d} {s}", .{ count, if (count == 1) "file" else "files" });
+}
+
 /// The line naming the ESP files that already hold snapshot `num`'s copy, empty when there are none.
 pub fn alreadyMatching(arena: Allocator, target: state.Target, num: u32, matching: []const []const u8) Allocator.Error![]const u8 {
     if (matching.len == 0) return "";
@@ -125,13 +151,28 @@ pub fn alreadyMatching(arena: Allocator, target: state.Target, num: u32, matchin
 fn restorePreface(arena: Allocator, target: state.Target, num: u32, planned: restore.Restore) Allocator.Error!report.Preface {
     const already = try alreadyMatching(arena, target, num, planned.matching);
     const copies = planned.copies;
-    const log = try std.fmt.allocPrint(arena, "restored {d} ({d} {s})", .{ num, copies.len, if (copies.len == 1) "file" else "files" });
+    const log = try std.fmt.allocPrint(arena, "restored {d} ({d} {s}){s}", .{
+        num,
+        copies.len,
+        if (copies.len == 1) "file" else "files",
+        try keptLog(arena, planned.keeps.len),
+    });
     if (copies.len == 0) return .{ .planned = already, .done = already, .log = log };
 
     const restored = try joinCopies(arena, target, copies);
     return .{
-        .planned = try std.fmt.allocPrint(arena, "limen: would restore {s} from snapshot {d}\n{s}", .{ restored, num, already }),
-        .done = try std.fmt.allocPrint(arena, "limen: restored {s} from snapshot {d}\n{s}", .{ restored, num, already }),
+        .planned = try std.fmt.allocPrint(arena, "{s}limen: would restore {s} from snapshot {d}\n{s}", .{
+            try keptLine(arena, target, "would keep", planned.keeps),
+            restored,
+            num,
+            already,
+        }),
+        .done = try std.fmt.allocPrint(arena, "{s}limen: restored {s} from snapshot {d}\n{s}", .{
+            try keptLine(arena, target, "kept", planned.keeps),
+            restored,
+            num,
+            already,
+        }),
         .log = log,
         .failure_suffix = try restoredAlready(arena, restored),
     };
@@ -200,16 +241,28 @@ fn describeShortfall(arena: Allocator, target: state.Target, num: u32, missing: 
 
 fn failCopy(ctx: *const Context, target: state.Target, conf: state.Conf, copies: []const restore.Copy, failure: execute.Failure, outcome: *Outcome) Exit {
     const why = reason(failure.err);
-    if (failure.restored == 0) return outcome.fail(ctx, "could not restore {s}: {s}, nothing was changed", .{ failure.path, why });
+    const what: report.FileFailure = .{ .path = failure.path, .verb = if (failure.keeping) .keep else .restore, .renamed = failure.renamed };
+    const where = if (failure.keeping) " in the store" else "";
+    if (failure.restored == 0 and failure.kept == 0) return outcome.fail(ctx, "could not {f}{s}: {s}, nothing was changed", .{ what, where, why });
     const restored = joinCopies(ctx.arena, target, copies[0..failure.restoredBefore()]) catch "";
     const already = restoredAlready(ctx.arena, restored) catch "";
-    const what: report.FileFailure = .{ .path = failure.path, .verb = .restore, .renamed = failure.renamed };
-    return outcome.fail(ctx, "could not {f}: {s}{s}, {s} is unchanged", .{ what, why, already, conf.display });
+    return outcome.fail(ctx, "could not {f}{s}: {s}{s}, {s} is unchanged", .{ what, where, why, already, conf.display });
 }
 
 const testing = std.testing;
 
 fn expectFailCopy(failure_path: []const u8, restored: usize, renamed: bool, expected: []const u8) !void {
+    try expectFailure(.{ .path = failure_path, .restored = restored, .renamed = renamed }, expected);
+}
+
+fn expectFailKeep(failure_path: []const u8, restored: usize, kept: usize, renamed: bool, expected: []const u8) !void {
+    try expectFailure(.{ .path = failure_path, .restored = restored, .kept = kept, .keeping = true, .renamed = renamed }, expected);
+}
+
+/// What a failed restore of the two files of kernel 6.18.67_1 did before it failed.
+const Steps = struct { path: []const u8, restored: usize, kept: usize = 0, keeping: bool = false, renamed: bool };
+
+fn expectFailure(steps: Steps, expected: []const u8) !void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -232,19 +285,21 @@ fn expectFailCopy(failure_path: []const u8, restored: usize, renamed: bool, expe
     const target: state.Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = conf };
     const digest: @FieldType(restore.Copy, "digest") = @splat('0');
     const copies = [_]restore.Copy{
-        .{ .name = "vmlinuz-6.18.67_1", .digest = digest, .size = 1, .replaces = false },
-        .{ .name = "initramfs-6.18.67_1.img", .digest = digest, .size = 1, .replaces = false },
+        .{ .name = "vmlinuz-6.18.67_1", .digest = digest, .size = 1, .replaced = null },
+        .{ .name = "initramfs-6.18.67_1.img", .digest = digest, .size = 1, .replaced = null },
     };
     const failure: execute.Failure = .{
-        .path = failure_path,
+        .path = steps.path,
         .err = error.InputOutput,
         .conf_replaced = false,
         .efi_written = 0,
         .deleting = false,
         .syncing = false,
         .interim = false,
-        .restored = restored,
-        .renamed = renamed,
+        .restored = steps.restored,
+        .kept = steps.kept,
+        .keeping = steps.keeping,
+        .renamed = steps.renamed,
     };
     var outcome: Outcome = .{};
     try testing.expectEqual(Exit.failure, failCopy(&ctx, target, conf, &copies, failure, &outcome));
@@ -263,6 +318,26 @@ test "a sync after a restored copy was renamed is not reported as an unchanged r
         2,
         true,
         "limen: could not sync /boot/initramfs-6.18.67_1.img after restoring it: input/output error, restored /boot/vmlinuz-6.18.67_1 already, /boot/EFI/limine/limine.conf is unchanged\n",
+    );
+}
+
+test "a keep that fails says whether it changed anything" {
+    try expectFailKeep("/boot/vmlinuz-6.18.67_1", 0, 0, false, "limen: could not keep /boot/vmlinuz-6.18.67_1 in the store: input/output error, nothing was changed\n");
+    try expectFailKeep(
+        "/boot/vmlinuz-6.18.67_1",
+        0,
+        1,
+        true,
+        "limen: could not sync /boot/vmlinuz-6.18.67_1 after keeping it in the store: input/output error, " ++
+            "/boot/EFI/limine/limine.conf is unchanged\n",
+    );
+    try expectFailKeep(
+        "/boot/initramfs-6.18.67_1.img",
+        1,
+        1,
+        false,
+        "limen: could not keep /boot/initramfs-6.18.67_1.img in the store: input/output error, restored " ++
+            "/boot/vmlinuz-6.18.67_1 already, /boot/EFI/limine/limine.conf is unchanged\n",
     );
 }
 

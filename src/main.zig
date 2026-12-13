@@ -220,6 +220,7 @@ test {
     _ = @import("verify_command.zig");
     _ = @import("rollback.zig");
     _ = @import("rollback_command.zig");
+    _ = @import("rollback_marker.zig");
     _ = @import("btrfs.zig");
     _ = @import("join.zig");
     _ = @import("scan.zig");

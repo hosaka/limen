@@ -157,13 +157,14 @@ pub fn writeFailure(failure: execute_mod.Failure) FileFailure {
 
 pub const FileFailure = struct {
     path: []const u8,
-    verb: enum { write, restore },
+    verb: enum { write, restore, keep },
     renamed: bool,
 
     pub fn format(self: FileFailure, w: *Io.Writer) Io.Writer.Error!void {
         const base, const gerund = switch (self.verb) {
             .write => .{ "write", "writing" },
             .restore => .{ "restore", "restoring" },
+            .keep => .{ "keep", "keeping" },
         };
         if (self.renamed) return w.print("sync {s} after {s} it", .{ self.path, gerund });
         return w.print("{s} {s}", .{ base, self.path });
@@ -177,6 +178,8 @@ test "a file failure reads as a sync only once the rename landed" {
         .{ .{ .path = "/boot/a", .verb = .write, .renamed = true }, "sync /boot/a after writing it" },
         .{ .{ .path = "/boot/b", .verb = .restore, .renamed = false }, "restore /boot/b" },
         .{ .{ .path = "/boot/b", .verb = .restore, .renamed = true }, "sync /boot/b after restoring it" },
+        .{ .{ .path = "/boot/c", .verb = .keep, .renamed = false }, "keep /boot/c" },
+        .{ .{ .path = "/boot/c", .verb = .keep, .renamed = true }, "sync /boot/c after keeping it" },
     };
     for (cases) |case| {
         try testing.expectEqualStrings(case[1], try std.fmt.bufPrint(&buf, "{f}", .{case[0]}));
@@ -796,6 +799,8 @@ test "a failed directory sync is worded as a sync, not a deletion" {
         .syncing = true,
         .interim = true,
         .restored = 0,
+        .kept = 0,
+        .keeping = false,
         .renamed = false,
     };
     var outcome: Outcome = .{};
@@ -835,6 +840,8 @@ fn expectRenamedFailure(path: []const u8, interim: bool, expected: []const u8) !
         .syncing = false,
         .interim = interim,
         .restored = 0,
+        .kept = 0,
+        .keeping = false,
         .renamed = true,
     };
     var outcome: Outcome = .{};

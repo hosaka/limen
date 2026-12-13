@@ -279,9 +279,13 @@ const CaptureJob = struct {
         }
         if (picked.items.len == 0) return .{ .exit = reportAlready(ctx, already.items, outcome) };
 
-        const hashed = hashSources(ctx, target, ready.snapshots.store, picked.items, outcome) catch |err| switch (err) {
+        const hashing = hashSources(ctx, target, ready.snapshots, picked.items, outcome) catch |err| switch (err) {
             error.Reported => return .{ .exit = .failure },
             error.OutOfMemory => return .{ .exit = report.failOutOfMemory(ctx, outcome) },
+        };
+        const hashed = switch (hashing) {
+            .hashed => |hashed| hashed,
+            .refused => |why| return .{ .refused = why },
         };
         ready.snapshots.captures = hashed.captures;
         ready.input.snapshots = .{ .active = ready.snapshots };
@@ -348,16 +352,18 @@ const CaptureJob = struct {
     }
 
     const Hashed = struct { captures: []const snapshots.Capture, captured: []const Captured };
+    const Hashing = union(enum) { hashed: Hashed, refused: []const u8 };
 
     // The sources are hashed here, reading only, so that the plan knows what the store lacks; the copy hashes them
     // again and fails if they changed in between (spec 8.4).
     fn hashSources(
         ctx: *const Context,
         target: state.Target,
-        store_files: []const store.StoreFile,
+        input: snapshots.Input,
         picked: []const Picked,
         outcome: *Outcome,
-    ) error{ Reported, OutOfMemory }!Hashed {
+    ) error{ Reported, OutOfMemory }!Hashing {
+        const store_files = input.store;
         const captures = try ctx.arena.alloc(snapshots.Capture, picked.len);
         const captured = try ctx.arena.alloc(Captured, picked.len);
         var counted: std.ArrayList([]const u8) = .empty;
@@ -367,7 +373,7 @@ const CaptureJob = struct {
             var digests: [sources.len]record.Digest = undefined;
             var new_files: std.ArrayList(snapshots.NewFile) = .empty;
             var new_bytes: u64 = 0;
-            for (sources, &digests) |source, *digest| {
+            for (sources, &digests, 0..) |source, *digest, i| {
                 digest.* = store.hashFile(ctx.io, target.esp, source.name) catch |err| {
                     const path = state.espDisplayPath(ctx.arena, target, source.name) catch source.name;
                     _ = report.failRead(ctx, outcome, err, .{ .path = path, .err = err });
@@ -375,6 +381,9 @@ const CaptureJob = struct {
                 };
                 const name = digest[0..store.name_len];
                 if (storeHasFile(store_files, name, source.size)) continue;
+                if (i == initramfs_source and input.initramfs == .systemd) {
+                    if (try overlayRefusal(ctx, target, p, source.name, outcome)) |why| return .{ .refused = why };
+                }
                 // Each capture lists every file it needs from the store, so planning finds them all; a file two
                 // captures share is copied once, and its bytes count for the first of them.
                 try new_files.append(ctx.arena, .{ .digest = digest.*, .size = source.size, .source = source.name });
@@ -390,7 +399,28 @@ const CaptureJob = struct {
             };
             summary.* = .{ .num = p.num, .kernel = p.kernel.version, .new_bytes = new_bytes };
         }
-        return .{ .captures = captures, .captured = captured };
+        return .{ .hashed = .{ .captures = captures, .captured = captured } };
+    }
+
+    const initramfs_source = 1;
+
+    /// Why the initramfs of a new capture cannot boot a snapshot entry, when it cannot.
+    fn overlayRefusal(ctx: *const Context, target: state.Target, p: Picked, name: []const u8, outcome: *Outcome) error{ Reported, OutOfMemory }!?[]const u8 {
+        var failure: state.ReadFailure = undefined;
+        const check = state.checkOverlay(ctx.io, ctx.arena, target, ctx.config, p.num, name, p.kernel.version, &failure) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                _ = report.failRead(ctx, outcome, err, failure);
+                return error.Reported;
+            },
+        };
+        const path = try state.espDisplayPath(ctx.arena, target, name);
+        return switch (check) {
+            .ok => null,
+            .missing => try std.fmt.allocPrint(ctx.arena, "{s} has no overlay for snapshot entries (systemd-volatile-root and the overlay module), see limen's README", .{path}),
+            .unsupported => |compression| try std.fmt.allocPrint(ctx.arena, "{s} uses {s}, which limen cannot read", .{ path, compression }),
+            .malformed => try std.fmt.allocPrint(ctx.arena, "{s} is not an initramfs limen can read", .{path}),
+        };
     }
 };
 

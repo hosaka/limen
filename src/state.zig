@@ -9,6 +9,7 @@ const layout = @import("layout.zig");
 const bzimage = @import("layout/bzimage.zig");
 const esp_files = @import("esp.zig");
 const initramfs = @import("initramfs.zig");
+const initramfs_image = @import("initramfs/image.zig");
 const os_release = @import("os_release.zig");
 const plan = @import("plan.zig");
 const record = @import("record.zig");
@@ -469,6 +470,26 @@ fn readRecord(io: Io, arena: Allocator, target: Target, num: u32, failure: *Read
     return record.parse(text) catch |err| noteFailure(failure, arena, &.{display}, err);
 }
 
+/// Looks for the overlay in the initramfs `initramfs_name` on the ESP. A snapshot whose kernel has no
+/// `modules.builtin` has nothing built in.
+pub fn checkOverlay(io: Io, arena: Allocator, target: Target, config: Config, num: u32, initramfs_name: []const u8, ver: []const u8, failure: *ReadFailure) !initramfs.Check {
+    const display = try espDisplayPath(arena, target, initramfs_name);
+    const file = target.esp.openFile(io, initramfs_name, .{}) catch |err| return noteFailure(failure, arena, &.{display}, err);
+    defer file.close(io);
+    const buffer = try arena.alloc(u8, @max(64 * 1024, initramfs_image.min_reader_buffer_len));
+    var reader = file.reader(io, buffer);
+    const scanned = initramfs_image.scan(arena, &reader.interface, ver) catch |err| switch (err) {
+        error.ReadFailed => return noteFailure(failure, arena, &.{display}, reader.err orelse error.ReadFailed),
+        error.OutOfMemory => return error.OutOfMemory,
+    };
+    const snapshots_dir = std.mem.trimEnd(u8, relative(config.snapshots_dir), "/");
+    const builtin_path = try std.fmt.allocPrint(arena, "{s}/{d}/{s}/{s}/{s}/modules.builtin", .{ snapshots_dir, num, snapshots.snapshot_leaf, layout.modules_dir, ver });
+    const builtin_display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ target.root_display, builtin_path });
+    const builtin_text = try readIfPresent(io, arena, target.root, builtin_path, builtin_display, .limited(16 * 1024 * 1024), failure);
+    const builtin = if (builtin_text) |text| initramfs_image.builtinHasOverlay(text) else false;
+    return initramfs.judge(scanned, builtin);
+}
+
 fn hashIfPresent(io: Io, arena: Allocator, target: Target, name: []const u8, failure: *ReadFailure) !?record.Digest {
     return store.hashFile(io, target.esp, name) catch |err| switch (err) {
         error.FileNotFound => null,
@@ -741,7 +762,7 @@ test "an info.xml that is a directory or larger than 64 KiB is ignored with a wa
     try tmp.dir.createDirPath(testing.io, ".snapshots/4/info.xml");
     try test_support.writeFile(tmp.dir, ".snapshots/5/info.xml", try arena.alloc(u8, 64 * 1024 + 1));
     try test_support.writeFile(tmp.dir, ".snapshots/6/info.xml", "<snapshot><type>single</type><num>6</num><date>2026-12-08 11:37:00</date></snapshot>");
-    const exact = try arena.alloc(u8, 64 * 1024);
+    const exact = try arena.alloc(u8, @max(64 * 1024, initramfs_image.min_reader_buffer_len));
     @memset(exact, '\n');
     const head = "<snapshot><type>single</type><num>7</num><date>2026-12-08 11:37:00</date></snapshot>";
     @memcpy(exact[0..head.len], head);

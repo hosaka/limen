@@ -800,7 +800,8 @@ For each N:
    (`snapshot 2 has no modules for a kernel on the ESP that has an initramfs`).
 3. Hash both source files with BLAKE2b-512, reading only. If `store/<prefix>` already exists with the same
    size, nothing is written to the store. This is the common case (an hourly timeline snapshot with an
-   unchanged kernel) and must stay cheap and quiet. Otherwise the executor copies the file to a temporary file
+   unchanged kernel) and must stay cheap and quiet. When the root has systemd's volatile root and the initramfs
+   is new to the store, limen first reads it for the overlay (the cases are below the list). Otherwise the executor copies the file to a temporary file
    in `store/` while hashing it again, syncs it, reads the copy back and hashes it, and renames it into place
    only when all three digests match. Then it syncs the store directory, and the file again as for limine.conf
    ([section 6.3](#63-writing)). The directory comes first, as for a restored kernel
@@ -826,6 +827,20 @@ N as with `--force`, and when the capture is refused, it still removes that reco
 
 The initramfs comes from the ESP, not from the snapshot, so it must contain the overlay module: limen ships a
 dracut snippet that adds it (`dist/dracut/limen.conf`, see [section 9.4](#94-installation)), and a mkinitcpio hook for the same.
+
+On a root with systemd's volatile root, the entry boots with `systemd.volatile=overlay`, and an initramfs without
+the unit `systemd-volatile-root.service` and the overlay module would hang it at boot. So step 3 streams a new
+initramfs through its newc archives and looks for both, and the module may instead be built into the kernel, which
+the snapshot's `modules.builtin` lists. The check runs once per new initramfs, in `--dry-run` too, and never on a
+dracut root. A capture is refused, with nothing changed, when the initramfs:
+
+- lacks either: `<initramfs> has no overlay for snapshot entries (systemd-volatile-root and the overlay module),
+  see limen's README`
+- is compressed with xz or lz4, which limen cannot read: `<initramfs> uses <compression>, which limen cannot read`
+- is not an initramfs limen can read: `<initramfs> is not an initramfs limen can read`
+
+A read error, on the image or on `modules.builtin`, fails the run like any other read error. A missing
+`modules.builtin` means the module is not built in.
 
 `eliminate N…` removes `records/N` and with it N's entry; store files that no remaining record uses are
 deleted, and the snapshot itself is kept. It needs the same as `capture`. Every N must have a record:

@@ -27,11 +27,12 @@ const unreachable_syslog_socket = "/nonexistent/limen-test/log";
 const section_prefix = "--- ";
 const file_section_prefix = "file ";
 const bzimage_section_prefix = "bzimage ";
+const initramfs_section_prefix = "initramfs ";
 const expected_file_prefix = "expected ";
 
 // A case file is a list of sections, each started by a "--- name" line: tree (files, one per line, "path <<< content"
 // or a trailing "/" for a directory), "file <path>" (a file whose content is the whole section), "bzimage <path>" (a boot image of the kernel version in
-// the section's first line), config,
+// the section's first line), "initramfs <path>" (an initramfs image built from "archive" and member lines), config,
 // limine.conf (input), mountinfo and cmdline (the running system; without both the root is not the running
 // system), space ("<free> <total>" of the ESP in bytes), command (the command line after "limen", default sync), stdin
 // (makes stdin a terminal that holds the section's text, without it stdin is not a terminal), expected (final
@@ -91,6 +92,27 @@ fn parseCase(arena: Allocator, text: []const u8) !Case {
     return result;
 }
 
+// "archive none|gzip|zstd|lz4" lines start a part, the other lines are its member names.
+fn initramfsFromSection(arena: Allocator, content: []const u8) !([]u8) {
+    const archive_prefix = "archive ";
+    var parts: std.ArrayList(test_support.ArchivePart) = .empty;
+    var members: std.ArrayList([]const u8) = .empty;
+    var compression: ?test_support.Compression = null;
+    var lines = std.mem.splitScalar(u8, content, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        if (std.mem.startsWith(u8, line, archive_prefix)) {
+            if (compression) |c| try parts.append(arena, .{ .compression = c, .members = members.items });
+            members = .empty;
+            compression = std.meta.stringToEnum(test_support.Compression, line[archive_prefix.len..]) orelse return error.UnknownCompression;
+        } else {
+            try members.append(arena, line);
+        }
+    }
+    if (compression) |c| try parts.append(arena, .{ .compression = c, .members = members.items });
+    return test_support.initramfsImage(arena, parts.items);
+}
+
 fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const u8, content: []const u8) !void {
     if (std.mem.startsWith(u8, name, file_section_prefix)) {
         try files.input.append(arena, .{ .path = name[file_section_prefix.len..], .content = content });
@@ -98,6 +120,9 @@ fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const 
         const version_line = std.mem.sliceTo(content, '\n');
         const image = try test_support.bzImage(arena, version_line);
         try files.input.append(arena, .{ .path = name[bzimage_section_prefix.len..], .content = image });
+    } else if (std.mem.startsWith(u8, name, initramfs_section_prefix)) {
+        const image = try initramfsFromSection(arena, content);
+        try files.input.append(arena, .{ .path = name[initramfs_section_prefix.len..], .content = image });
     } else if (std.mem.startsWith(u8, name, expected_file_prefix)) {
         try files.expected.append(arena, .{ .path = name[expected_file_prefix.len..], .content = content });
     } else if (std.mem.eql(u8, name, "tree")) {

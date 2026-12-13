@@ -37,8 +37,11 @@ const magics = [_]struct { compression: Compression, magic: []const u8 }{
 
 const Error = error{ ReadFailed, OutOfMemory, EndOfStream, Malformed };
 
+pub const min_reader_buffer_len = 2048;
+
 /// Looks for the files of systemd's volatile root in an initramfs image: newc archives, the first ones usually
-/// uncompressed, then one compressed part. `reader` needs a buffer of at least 2 KiB, which the zstd decoder peeks.
+/// uncompressed, then one compressed part. `reader` needs a buffer of at least `min_reader_buffer_len`, which the
+/// zstd decoder peeks.
 pub fn scan(arena: Allocator, reader: *Reader, kernel_version: []const u8) error{ ReadFailed, OutOfMemory }!Scan {
     var walk: Walk = .{ .kernel_version = kernel_version };
     return walk.image(arena, reader) catch |err| switch (err) {

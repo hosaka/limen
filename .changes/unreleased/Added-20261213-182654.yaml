@@ -1,0 +1,3 @@
+kind: Added
+body: On a root with systemd's volatile root, `capture` and the snapper plugin refuse a new initramfs without `systemd-volatile-root.service` and the overlay module, so no snapshot entry hangs at boot.
+time: 2026-12-13T18:26:54.191798996+09:00

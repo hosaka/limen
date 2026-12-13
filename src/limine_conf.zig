@@ -139,13 +139,23 @@ pub fn parse(text: []const u8, macro_name: []const u8) ParseResult {
     } };
 }
 
-pub fn countMacroLines(text: []const u8, macro_name: []const u8) usize {
-    var count: usize = 0;
+/// Lines inside limen's blocks are ignored, as in `parse`. Without a usable block layout every line counts.
+pub fn hasMacroOutsideBlocks(text: []const u8, macro_name: []const u8) bool {
+    const blocks: Blocks = switch (findBlocks(text)) {
+        .ok => |b| b,
+        .problem => .{ .kernels = null, .snapshots = null },
+    };
     var lines: LineIterator = .{ .text = text };
     while (lines.next()) |line| {
-        if (macroValue(line, macro_name) != null) count += 1;
+        if (blocks.kernels) |span| {
+            if (insideBlock(line.start, span)) continue;
+        }
+        if (blocks.snapshots) |span| {
+            if (insideBlock(line.start, span)) continue;
+        }
+        if (macroValue(line, macro_name) != null) return true;
     }
-    return count;
+    return false;
 }
 
 pub fn insideBlock(offset: usize, span: Span) bool {
@@ -348,9 +358,15 @@ test "describe" {
     try expectDescribed("the ${CMDLINE}= line appears more than once in /boot/EFI/limine/limine.conf", .duplicate_macro, path);
 }
 
-test "countMacroLines" {
-    try testing.expectEqual(2, countMacroLines("${CMDLINE}=a\n  ${CMDLINE}=b\n${OTHER}=c\n", "CMDLINE"));
-    try testing.expectEqual(0, countMacroLines("cmdline: ${CMDLINE}\n", "CMDLINE"));
+test "a macro inside a limen block does not count" {
+    const k = "# BEGIN limen kernels\n${CMDLINE}=a\n# END limen kernels\n";
+    const sn = "# BEGIN limen snapshots\n${CMDLINE}=a\n# END limen snapshots\n";
+    try testing.expect(!hasMacroOutsideBlocks(sn, "CMDLINE"));
+    try testing.expect(!hasMacroOutsideBlocks(k, "CMDLINE"));
+    try testing.expect(hasMacroOutsideBlocks("${CMDLINE}=b\n" ++ sn, "CMDLINE"));
+    try testing.expect(hasMacroOutsideBlocks("${CMDLINE}=b\n", "CMDLINE"));
+    try testing.expect(hasMacroOutsideBlocks("# BEGIN limen kernels\n${CMDLINE}=a\n", "CMDLINE"));
+    try testing.expect(!hasMacroOutsideBlocks("cmdline: ${CMDLINE}\n", "CMDLINE"));
 }
 
 test "sanitizeLine" {

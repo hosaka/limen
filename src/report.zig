@@ -217,7 +217,7 @@ pub fn warnRootSubvolume(ctx: *const Context, conf_display: []const u8, macro_va
 
 fn printInitHint(ctx: *const Context, conf_text: []const u8) void {
     const macro_name = ctx.config.cmdline_macro;
-    const has_macro = limine_conf.countMacroLines(conf_text, macro_name) > 0;
+    const has_macro = limine_conf.hasMacroOutsideBlocks(conf_text, macro_name);
     const value: ?[]const u8 = if (has_macro) null else ctx.running_cmdline orelse "<kernel command line>";
     const lines = init_mod.setupLines(ctx.arena, macro_name, value, true, false) catch return;
     ctx.err.print("Run 'limen init' to add it, or add these lines before the first entry:\n{s}", .{lines}) catch {};

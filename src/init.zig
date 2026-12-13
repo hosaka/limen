@@ -27,7 +27,7 @@ pub fn prepare(arena: Allocator, text: []const u8, macro_name: []const u8, cmdli
                 } };
             },
             .no_kernels_block => {
-                const has_macro = limine_conf.countMacroLines(text, macro_name) > 0;
+                const has_macro = limine_conf.hasMacroOutsideBlocks(text, macro_name);
                 const value: ?[]const u8 = if (has_macro) null else cmdline orelse return .needs_cmdline;
                 // An existing snapshots pair is the user's; adding a second one would duplicate it.
                 const with_snapshots = add_snapshots and !hasSnapshotsPair(text);
@@ -175,6 +175,16 @@ test "an indented entry counts as an entry" {
 
 test "no entry and no final newline" {
     try expectChange("timeout: 3", "v", "timeout: 3\n\n${CMDLINE}=v\n\n# BEGIN limen kernels\n# END limen kernels\n", true, true, false);
+}
+
+test "init adds the macro when the only one is inside the snapshots block" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = "/Windows\n\n# BEGIN limen snapshots\n${CMDLINE}=old\n# END limen snapshots\n";
+    const change = (try prepare(arena, text, "CMDLINE", "root=UUID=x rw", false)).change;
+    try testing.expect(change.added_macro);
+    try testing.expectEqualStrings("root=UUID=x rw", limine_conf.parse(change.new_text, "CMDLINE").ok.macro_value);
 }
 
 test "an existing macro is kept and needs no command line" {
@@ -376,20 +386,7 @@ fn fuzzPrepare(_: void, smith: *testing.Smith) anyerror!void {
         if (at < new_lines.items.len) try testing.expect(isBlank(new_lines.items[at]));
     }
 
-    // Known init bug, left for now: countMacroLines counts a macro inside a limen block, which parse ignores.
-    if (hasMacroInsideSnapshots(text)) return;
     try testing.expectEqual(.ready, std.meta.activeTag(try prepare(arena, new_text, "CMDLINE", cmdline, add_snapshots)));
-}
-
-fn hasMacroInsideSnapshots(text: []const u8) bool {
-    var inside = false;
-    var lines: limine_conf.LineIterator = .{ .text = text };
-    while (lines.next()) |line| {
-        if (limine_conf.isMarkerLine(line, limine_conf.snapshots_begin)) inside = true;
-        if (limine_conf.isMarkerLine(line, limine_conf.snapshots_end)) inside = false;
-        if (inside and limine_conf.countMacroLines(line.content, "CMDLINE") != 0) return true;
-    }
-    return false;
 }
 
 fn findSplit(new_text: []const u8, old_text: []const u8) ?usize {

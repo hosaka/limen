@@ -1,0 +1,3 @@
+kind: Fixed
+body: '`limen init` adds the `${CMDLINE}=` line when the only one is inside limen''s snapshots block, which limen ignores.'
+time: 2026-12-13T22:42:22.708144885+09:00

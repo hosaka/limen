@@ -1546,7 +1546,6 @@ Operation = Install
 Operation = Upgrade
 Operation = Remove
 Target = usr/lib/modules/*/vmlinuz
-Target = usr/share/limine/BOOT*.EFI
 
 [Action]
 Description = Checking that the kernel packages may change...

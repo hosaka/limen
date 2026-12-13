@@ -147,12 +147,8 @@ pub fn hasMacroOutsideBlocks(text: []const u8, macro_name: []const u8) bool {
     };
     var lines: LineIterator = .{ .text = text };
     while (lines.next()) |line| {
-        if (blocks.kernels) |span| {
-            if (insideBlock(line.start, span)) continue;
-        }
-        if (blocks.snapshots) |span| {
-            if (insideBlock(line.start, span)) continue;
-        }
+        if (blocks.kernels != null and insideBlock(line.start, blocks.kernels.?)) continue;
+        if (blocks.snapshots != null and insideBlock(line.start, blocks.snapshots.?)) continue;
         if (macroValue(line, macro_name) != null) return true;
     }
     return false;

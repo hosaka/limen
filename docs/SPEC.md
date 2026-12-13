@@ -1125,7 +1125,8 @@ damage earlier, and `verify --repair` fixes what it can.
   numbers. Store files that no record names are not read, because the next `sync` deletes them. A malformed record
   fails the run, as everywhere ([section 5.3](#53-state-on-the-esp)).
 - Every `vmlinuz-<ver>` and `initramfs-<ver>.img` in the ESP root that the kernel layout recognizes by its name,
-  whether or not a root has its modules, must not be empty. Live kernel entries carry no hash
+  whether or not a root has its modules, must not be empty. Fallback images (`initramfs-<x>-fallback.img`) are not
+  kernel files and are left alone. Live kernel entries carry no hash
   ([section 7](#7-kernel-entries)), so there is nothing to compare their content against.
 - In a normal boot with `update_efi = yes`, every `BOOT*.EFI` next to limine.conf must equal its counterpart in
   `efi_dir`, as `sync` checks it ([section 6.4](#64-efi-binary)). A difference is more often a limine

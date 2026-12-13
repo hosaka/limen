@@ -1,0 +1,15 @@
+--- tree
+boot/initramfs-linux.img <<< initramfs linux
+boot/initramfs-linux-fallback.img
+usr/lib/modules/6.18.3-arch1-1/modules.builtin
+usr/lib/modules/6.18.3-arch1-1/pkgbase <<< linux
+run/
+var/log/
+--- command
+verify
+--- limine.conf
+timeout: 3
+--- bzimage boot/vmlinuz-linux
+6.18.3-arch1-1
+--- stdout
+limen: checked 1 kernel: no problems

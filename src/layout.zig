@@ -75,7 +75,10 @@ pub fn targetFiles(arena: Allocator, input: Input, ver: []const u8) Allocator.Er
     };
 }
 
+const fallback_suffix = "-fallback.img";
+
 pub fn kernelFileName(name: []const u8) ?KernelFileName {
+    if (std.mem.endsWith(u8, name, fallback_suffix)) return null;
     return shared.kernelFileName(name);
 }
 
@@ -186,6 +189,13 @@ test "kernel file names give their version and role" {
     for ([_][]const u8{ "vmlinuz-", "initramfs-.img", "initramfs-6.18.67_1.img.old", "System.map-6.18.67_1" }) |name| {
         try testing.expect(kernelFileName(name) == null);
     }
+}
+
+test "fallback images are not kernel files" {
+    for ([_][]const u8{ "initramfs-linux-fallback.img", "initramfs-6.18.67_1-fallback.img" }) |name| {
+        try testing.expect(kernelFileName(name) == null);
+    }
+    try testing.expect(kernelFileName("initramfs-6.18.67_1.img") != null);
 }
 
 fn buildPkgbaseInput(

@@ -2,6 +2,7 @@ const std = @import("std");
 const Io = std.Io;
 const Dir = Io.Dir;
 const linux = std.os.linux;
+const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const record = @import("record.zig");
 const snapshots = @import("snapshots.zig");
@@ -32,6 +33,18 @@ pub fn tmpSocketPath(tmp: *testing.TmpDir, buf: []u8) ![]const u8 {
     var dir_buf: [Io.Dir.max_path_bytes]u8 = undefined;
     const dir_path = dir_buf[0..try tmp.dir.realPath(testing.io, &dir_buf)];
     return std.fmt.bufPrint(buf, "{s}/log", .{dir_path});
+}
+
+/// A boot image of which only the header fields that the version lookup reads are set.
+pub fn bzImage(arena: Allocator, version: []const u8) Allocator.Error![]u8 {
+    const image = try arena.alloc(u8, 0x600);
+    @memset(image, 0);
+    @memcpy(image[0x202..][0..4], "HdrS");
+    std.mem.writeInt(u16, image[0x206..][0..2], 0x020F, .little);
+    std.mem.writeInt(u16, image[0x20E..][0..2], 0x0300, .little);
+    const text = std.fmt.bufPrint(image[0x500..], "{s} (builder@host) #1 SMP", .{version}) catch unreachable;
+    image[0x500 + text.len] = 0;
+    return image;
 }
 
 pub fn writeFile(dir: Dir, path: []const u8, data: []const u8) !void {

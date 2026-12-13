@@ -1,9 +1,7 @@
 --- tree
-boot/vmlinuz-linux
 boot/initramfs-linux.img
 usr/lib/modules/6.18.3-arch1-1/modules.builtin
 usr/lib/modules/6.18.3-arch1-1/pkgbase <<< linux
-boot/vmlinuz-linux-zen
 run/
 var/log/
 --- limine.conf
@@ -35,4 +33,8 @@ ${CMDLINE}=root=UUID=abc rw
 limen: kernel 6.18.3-arch1-1 is the default, no other kernels
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 --- stderr
-limen: warning: skipped /boot/vmlinuz-linux-zen: no modules for linux-zen
+limen: warning: skipped /boot/vmlinuz-linux-zen: no modules for 6.18.3-zen1-1
+--- bzimage boot/vmlinuz-linux
+6.18.3-arch1-1
+--- bzimage boot/vmlinuz-linux-zen
+6.18.3-zen1-1

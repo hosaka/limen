@@ -1,11 +1,9 @@
 --- tree
-boot/vmlinuz-linux
 boot/initramfs-linux.img
 boot/initramfs-linux-fallback.img
 boot/amd-ucode.img
 usr/lib/modules/6.18.3-arch1-1/modules.builtin
 usr/lib/modules/6.18.3-arch1-1/pkgbase <<< linux
-boot/vmlinuz-linux-lts
 boot/initramfs-linux-lts.img
 usr/lib/modules/6.12.60-1-lts/modules.builtin
 usr/lib/modules/6.12.60-1-lts/pkgbase <<< linux-lts
@@ -46,3 +44,7 @@ ${CMDLINE}=root=UUID=abc rw
 --- stdout
 limen: kernel 6.18.3-arch1-1 is the default, other: 6.12.60-1-lts
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
+--- bzimage boot/vmlinuz-linux
+6.18.3-arch1-1
+--- bzimage boot/vmlinuz-linux-lts
+6.12.60-1-lts

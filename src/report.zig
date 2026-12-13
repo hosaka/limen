@@ -459,6 +459,9 @@ fn printInputWarnings(ctx: *const Context, target: state.Target, input: plan_mod
         }
         ctx.err.writeByte('\n') catch {};
     }
+    for (discovery.unreadable) |file| {
+        ctx.err.print("limen: warning: skipped {s}/{s}: cannot read its kernel version\n", .{ target.esp_display, file.name }) catch {};
+    }
     for (discovery.kernels) |kernel| {
         if (kernel.initramfs == null) {
             ctx.err.print("limen: warning: kernel {s} has no initramfs, its entry boots without one\n", .{kernel.version}) catch {};
@@ -850,6 +853,37 @@ test "a sync after a rename is worded as a sync of a written file" {
         true,
         "limen: could not sync /boot/limen/records/4 after writing it: input/output error, /boot/EFI/limine/limine.conf was updated without the new entries, run limen sync again\n",
     );
+}
+
+test "an unreadable vmlinuz header is a warning without the modules directory" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const input: plan_mod.SyncInput = .{
+        .conf_text = "",
+        .macro_name = "CMDLINE",
+        .title = "Linux",
+        .discovery = .{ .kernels = &.{}, .skipped = &.{}, .unreadable = &.{.{ .name = "vmlinuz-linux", .size = 1 }} },
+        .efi = &.{},
+    };
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "/mnt",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    const target: state.Target = .{ .root = tmp.dir, .root_display = "/mnt", .esp = tmp.dir, .esp_display = "/mnt/boot", .conf = null };
+    printInputWarnings(&ctx, target, input);
+    try testing.expectEqualStrings("limen: warning: skipped /mnt/boot/vmlinuz-linux: cannot read its kernel version\n", err.written());
 }
 
 test "the skipped warning names the modules directory under --root" {

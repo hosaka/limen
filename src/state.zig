@@ -6,6 +6,7 @@ const testing = std.testing;
 const config_file = @import("config.zig");
 const Config = config_file.Config;
 const layout = @import("layout.zig");
+const bzimage = @import("layout/bzimage.zig");
 const esp_files = @import("esp.zig");
 const os_release = @import("os_release.zig");
 const plan = @import("plan.zig");
@@ -23,6 +24,7 @@ const efi_limit: Io.Limit = .limited(16 * 1024 * 1024);
 const info_limit: Io.Limit = .limited(64 * 1024 + 1);
 const os_release_paths = [_][]const u8{ "etc/os-release", "usr/lib/os-release" };
 const default_title = "Linux";
+const vmlinuz_prefix = "vmlinuz-";
 
 pub const Conf = struct { dir: Dir, name: []const u8, display: []const u8 };
 pub const Target = struct { root: Dir, root_display: []const u8, esp: Dir, esp_display: []const u8, conf: ?Conf };
@@ -137,12 +139,41 @@ fn readPkgbases(io: Io, arena: Allocator, root: Dir, root_display: []const u8, v
     return pkgbases.items;
 }
 
+/// A header that is shorter than `bzimage.head_len` or not a boot image gives a null version.
+fn readVmlinuzVersions(io: Io, arena: Allocator, target: Target, files: []const layout.EspFile, failure: *ReadFailure) ![]const layout.VmlinuzVersion {
+    var versions: std.ArrayList(layout.VmlinuzVersion) = .empty;
+    const head = try arena.alloc(u8, bzimage.head_len);
+    for (files) |entry| {
+        if (!std.mem.startsWith(u8, entry.name, vmlinuz_prefix)) continue;
+        const display = try std.fmt.allocPrint(arena, "{s}/{s}", .{ target.esp_display, entry.name });
+        const read_len = readHead(io, target.esp, entry.name, head) catch |err| return noteFailure(failure, arena, &.{display}, err);
+        const found = bzimage.kernelVersion(head[0..read_len]);
+        try versions.append(arena, .{ .name = entry.name, .version = if (found) |ver| try arena.dupe(u8, ver) else null });
+    }
+    return versions.items;
+}
+
+fn readHead(io: Io, dir: Dir, name: []const u8, buffer: []u8) !usize {
+    const file = try dir.openFile(io, name, .{});
+    defer file.close(io);
+    var len: usize = 0;
+    while (len < buffer.len) {
+        const n = try file.readPositional(io, &.{buffer[len..]}, len);
+        if (n == 0) break;
+        len += n;
+    }
+    return len;
+}
+
 pub fn readLayoutInput(io: Io, arena: Allocator, target: Target, failure: *ReadFailure) !layout.Input {
     const versions = try readVersionsWithModules(io, arena, target.root, target.root_display, failure);
+    const files = try listFiles(io, arena, target.esp, target.esp_display, failure);
+    const pkgbases = try readPkgbases(io, arena, target.root, target.root_display, versions, failure);
     return .{
-        .esp_files = try listFiles(io, arena, target.esp, target.esp_display, failure),
+        .esp_files = files,
         .versions_with_modules = versions,
-        .pkgbases = try readPkgbases(io, arena, target.root, target.root_display, versions, failure),
+        .pkgbases = pkgbases,
+        .vmlinuz_versions = if (pkgbases.len > 0) try readVmlinuzVersions(io, arena, target, files, failure) else &.{},
     };
 }
 

@@ -1,0 +1,42 @@
+--- tree
+boot/vmlinuz-linux <<< not a boot image
+boot/initramfs-linux.img
+usr/lib/modules/6.18.3-arch1-1/modules.builtin
+usr/lib/modules/6.18.3-arch1-1/pkgbase <<< linux
+boot/initramfs-linux-lts.img
+usr/lib/modules/6.12.60-1-lts/modules.builtin
+usr/lib/modules/6.12.60-1-lts/pkgbase <<< linux-lts
+run/
+var/log/
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rw
+
+# BEGIN limen kernels
+stale
+# END limen kernels
+/Windows
+    protocol: efi
+
+--- expected
+timeout: 3
+${CMDLINE}=root=UUID=abc rw
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.12.60-1-lts (linux-lts)
+    protocol: linux
+    path: boot():/vmlinuz-linux-lts
+    module_path: boot():/initramfs-linux-lts.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+/Windows
+    protocol: efi
+
+--- stdout
+limen: kernel 6.12.60-1-lts is the default, no other kernels
+limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
+--- stderr
+limen: warning: skipped /boot/vmlinuz-linux: cannot read its kernel version
+--- bzimage boot/vmlinuz-linux-lts
+6.12.60-1-lts

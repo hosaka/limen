@@ -26,10 +26,12 @@ const store_path = "boot/limen/store";
 const unreachable_syslog_socket = "/nonexistent/limen-test/log";
 const section_prefix = "--- ";
 const file_section_prefix = "file ";
+const bzimage_section_prefix = "bzimage ";
 const expected_file_prefix = "expected ";
 
 // A case file is a list of sections, each started by a "--- name" line: tree (files, one per line, "path <<< content"
-// or a trailing "/" for a directory), "file <path>" (a file whose content is the whole section), config,
+// or a trailing "/" for a directory), "file <path>" (a file whose content is the whole section), "bzimage <path>" (a boot image of the kernel version in
+// the section's first line), config,
 // limine.conf (input), mountinfo and cmdline (the running system; without both the root is not the running
 // system), space ("<free> <total>" of the ESP in bytes), command (the command line after "limen", default sync), stdin
 // (makes stdin a terminal that holds the section's text, without it stdin is not a terminal), expected (final
@@ -92,6 +94,10 @@ fn parseCase(arena: Allocator, text: []const u8) !Case {
 fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const u8, content: []const u8) !void {
     if (std.mem.startsWith(u8, name, file_section_prefix)) {
         try files.input.append(arena, .{ .path = name[file_section_prefix.len..], .content = content });
+    } else if (std.mem.startsWith(u8, name, bzimage_section_prefix)) {
+        const version_line = std.mem.sliceTo(content, '\n');
+        const image = try test_support.bzImage(arena, version_line);
+        try files.input.append(arena, .{ .path = name[bzimage_section_prefix.len..], .content = image });
     } else if (std.mem.startsWith(u8, name, expected_file_prefix)) {
         try files.expected.append(arena, .{ .path = name[expected_file_prefix.len..], .content = content });
     } else if (std.mem.eql(u8, name, "tree")) {

@@ -634,9 +634,17 @@ This is the behavior of today's `60-limine` hook, which the kernels block must r
     optional, without it the entry has no `module_path`.
   - `pkgbase`, used when a modules directory with `modules.builtin` has a `pkgbase` file with a non-empty first line: every `<esp>/vmlinuz-<pkgbase>` file
     for which a modules directory with `modules.builtin` has that package in the first line of its `pkgbase`
-    file. The kernel's version is that directory's name, the newest one when several name the package. The
-    initramfs `<esp>/initramfs-<pkgbase>.img` is optional. A vmlinuz that no modules directory names is skipped
-    with a warning. `initramfs-<pkgbase>-fallback.img`, the `*-ucode.img` microcode images and every other file
+    file. The kernel's version is read from the file's x86 boot header, because a modules directory of an older
+    version may linger and a package can ship a kernel newer than its modules. The header needs `HdrS` at 0x202,
+    a protocol of at least 2.00 at 0x206 and a non-zero 16-bit offset at 0x20E. The version string starts at
+    0x200 plus that offset and ends at the first space or NUL. Limen reads only the first 0x10400 bytes, and the
+    version must be 1 to 64 printable bytes without a slash. The file is a kernel when a modules directory of
+    that version has `modules.builtin` and names the package in its `pkgbase` file. The initramfs
+    `<esp>/initramfs-<pkgbase>.img` is optional. A vmlinuz of which the header gives a version without such
+    modules is skipped with `limen: warning: skipped <esp>/vmlinuz-<pkgbase>: no modules for <version>`. A
+    vmlinuz without a readable header is neither a kernel nor skipped by version, and gives
+    `limen: warning: skipped <esp>/vmlinuz-<pkgbase>: cannot read its kernel version`.
+    `initramfs-<pkgbase>-fallback.img`, the `*-ucode.img` microcode images and every other file
     on the ESP are not kernels.
 - **Order:** newest first by version comparison equivalent to `sort -V`: split into runs of digits and
   non-digits, compare digit runs numerically and the rest bytewise. Test at least `6.18.9_1 < 6.18.10_1`,

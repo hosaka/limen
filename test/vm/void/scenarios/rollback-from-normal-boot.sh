@@ -26,7 +26,7 @@ vm_ok "mkdir /.snapshots/$N && btrfs subvolume snapshot -r / /.snapshots/$N/snap
 before=$(esp_and_subvolumes)
 vm_run "limen rollback $N"
 assert_eq 1 "$VM_STATUS" "the status of limen rollback $N with the nested layout"
-assert_eq "limen: rollback needs the snapshots in a subvolume of their own, outside /@ (appendix 17.6), nothing was changed" \
+assert_eq "limen: rollback needs the snapshots in a subvolume of their own, outside /@, see limen's README, nothing was changed" \
   "$VM_STDERR" "the errors of limen rollback $N with the nested layout"
 after=$(esp_and_subvolumes)
 assert_eq "$before" "$after" "limine.conf, /boot and the subvolumes after limen rollback $N with the nested layout"

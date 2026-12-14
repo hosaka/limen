@@ -1307,7 +1307,7 @@ relative to the top level of the btrfs file system that holds `snapshots_dir`.
    replaced, as with `--force`. Rolling back is the deliberate act, and the dry run shows which files get replaced.
 3. The snapshots subvolume lies outside P. With the nested layout, `/.snapshots` is inside the root subvolume, and
    the swap would move every snapshot into `<P>.old` with the old root:
-   `rollback needs the snapshots in a subvolume of their own, outside /@ (appendix 17.6)`.
+   `rollback needs the snapshots in a subvolume of their own, outside /@, see limen's README`.
 4. In a normal boot, `/` is P: `the running root is /@root, but ${CMDLINE} boots /@`. The last `rootflags` of
    `/proc/cmdline` names P too, because only then does limen recognize the time until the reboot (the replaced-root
    state below). A boot from an entry edited in Limine's menu, or one that names the root by `subvolid=` only, fails:

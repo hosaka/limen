@@ -1,3 +1,0 @@
-kind: Added
-body: On Arch, `dist/arch/hooks/00-limen-guard.hook` stops kernel package changes in a snapshot boot and before the reboot that finishes a rollback.
-time: 2026-12-13T19:36:46.27192117+09:00

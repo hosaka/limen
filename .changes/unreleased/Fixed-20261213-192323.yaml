@@ -1,3 +1,0 @@
-kind: Fixed
-body: '`rollback --undo` puts back a kernel or initramfs that `rollback` replaced, such as an initramfs rebuilt for a version both roots share.'
-time: 2026-12-13T19:23:23.620255623+09:00

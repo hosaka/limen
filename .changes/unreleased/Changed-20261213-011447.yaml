@@ -1,3 +1,0 @@
-kind: Changed
-body: The menu directory of the kernels besides the default is now `<title> (other kernels)`, and `sync` and the log say `other` where they said `older`.
-time: 2026-12-13T01:14:47.279886768+09:00

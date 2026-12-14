@@ -1,3 +1,0 @@
-kind: Added
-body: 'Every run that updates the Limine EFI binaries, and `verify`, warns when `efi_dir` exists but holds no Limine binary, whether configured or the default `/usr/share/limine`. Before, the binaries on the ESP silently stopped being updated.'
-time: 2026-12-14T18:38:33.245437376+09:00

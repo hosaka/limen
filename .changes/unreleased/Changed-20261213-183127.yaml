@@ -1,3 +1,0 @@
-kind: Changed
-body: '`restore-kernels` refuses in a normal boot, where it would overwrite the kernel the normal entry boots. It runs in a snapshot boot, before the reboot that finishes a rollback, or with `--root`. It also restores kernels named after their package.'
-time: 2026-12-13T18:31:27.127067444+09:00

@@ -10,6 +10,7 @@ const record = @import("record.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
 const test_support = @import("test_support.zig");
+const fuzz_support = @import("fuzz_support.zig");
 
 /// `path` is relative to the ESP, and `source` is the display path of the file `package_bytes` was read from.
 pub const EfiBinary = struct { path: []const u8, source: []const u8, package_bytes: []const u8, differs: bool, signed: bool = false, enrolled: bool = false };
@@ -47,6 +48,23 @@ pub const SyncInput = struct {
     limine: []const LimineBinary = &.{},
     /// limine.conf's path relative to the ESP.
     conf_path: []const u8 = "",
+    /// Set when `secure_boot` is on or the current kernels block names store files.
+    kernel_store: ?KernelStore = null,
+};
+
+/// A file in the ESP root, by its name there, with its digest.
+pub const NamedDigest = struct { name: []const u8, digest: record.Digest, size: u64 };
+
+/// What the store copies of the installed kernels are planned from.
+pub const KernelStore = struct {
+    /// The vmlinuz and initramfs of every kernel of the discovery. Empty with `secure_boot` off.
+    files: []const NamedDigest,
+    store: []const store.StoreFile,
+    /// The store names that a record or the rollback marker uses. Null when they cannot be read, which keeps every
+    /// copy.
+    referenced: ?[]const []const u8,
+    free: u64,
+    reserve: u64,
 };
 
 /// `source` is the file's name in the ESP root.
@@ -68,7 +86,7 @@ pub const Plan = struct {
     interim_conf: ?[]const u8 = null,
     kernels: []const layout.Kernel,
     skipped: []const layout.Kernel,
-    /// The captures' copies followed by the restores.
+    /// The installed kernels' copies, the captures' and the restores, each store name once.
     store_copies: []const StoreCopy = &.{},
     restores: []const snapshots.NewFile = &.{},
     /// Damaged store files deleted in the first phase, before their restores are copied.
@@ -85,9 +103,12 @@ pub const Plan = struct {
     /// Deletes the rollback marker after everything else.
     delete_marker: bool = false,
     binaries: enroll.Planned = .{},
+    /// Store copies that only the current kernels block names, deleted after the final limine.conf.
+    kernel_store_deletes: []const []const u8 = &.{},
 };
 
 pub const CaptureRefused = @FieldType(snapshots.Outcome, "capture_refused");
+pub const KernelCopiesRefused = @FieldType(snapshots.Outcome, "kernel_copies_refused");
 pub const Problem = union(enum) {
     conf: limine_conf.Problem,
     no_kernels,
@@ -95,6 +116,7 @@ pub const Problem = union(enum) {
     replaced_root: []const u8,
     capture_refused: CaptureRefused,
     binaries: enroll.Refusal,
+    kernel_copies_refused: KernelCopiesRefused,
 };
 pub const Result = union(enum) { ok: Plan, problem: Problem };
 
@@ -110,9 +132,11 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
     };
     if (input.discovery.kernels.len == 0) return .{ .problem = .no_kernels };
 
+    const kernel_copies = try planKernelCopies(arena, input, input.conf_text[parsed.kernels.start..parsed.kernels.end]);
     var entries: std.Io.Writer.Allocating = .init(arena);
     const title = try limine_conf.sanitizeLine(arena, input.title);
-    kernels_block.renderEntries(&entries.writer, title, input.macro_name, input.discovery.kernels) catch return error.OutOfMemory;
+    kernels_block.renderEntries(&entries.writer, title, input.macro_name, input.discovery.kernels, kernel_copies.digests) catch
+        return error.OutOfMemory;
 
     var plan: Plan = .{
         .efi_updates = &.{},
@@ -125,19 +149,30 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
     };
 
     var snapshot_entries: ?[]const u8 = null;
+    var kept: ?[]const store.Stored = null;
     if (parsed.snapshots != null) switch (input.snapshots) {
         .copy => {},
         .empty => snapshot_entries = "",
-        .active => |snapshot_input| {
+        .active => |active| {
+            var snapshot_input = active;
+            snapshot_input.kernel_names = try std.mem.concat(arena, []const u8, &.{ kernel_copies.rendered, kernel_copies.current });
+            snapshot_input.kernel_new = kernel_copies.new_files;
             const planned = switch (try snapshots.plan(arena, snapshot_input)) {
                 .ok => |planned| planned,
                 .capture_refused => |refused| return .{ .problem = .{ .capture_refused = refused } },
+                .kernel_copies_refused => |refused| return .{ .problem = .{ .kernel_copies_refused = refused } },
             };
             snapshot_entries = planned.entries;
+            kept = planned.kept;
             if (planned.interim_entries) |interim| {
-                plan.interim_conf = try replaceBlocks(arena, input.conf_text, parsed, entries.written(), interim);
+                // The new kernel copies land in the second phase, so until then limine.conf keeps naming the current
+                // ones, which every phase keeps.
+                plan.interim_conf = if (kernel_copies.new_files.len > 0)
+                    try limine_conf.replaceSnapshotsBlock(arena, input.conf_text, parsed, interim)
+                else
+                    try replaceBlocks(arena, input.conf_text, parsed, entries.written(), interim);
             }
-            plan.store_copies = try storeCopies(arena, snapshot_input.captures, planned.restores);
+            plan.store_copies = try storeCopies(arena, kernel_copies.new_files, snapshot_input.captures, planned.restores);
             plan.restores = planned.restores;
             plan.store_replaces = planned.replace_store;
             plan.record_writes = try recordWrites(arena, snapshot_input);
@@ -153,6 +188,16 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
             };
         },
     };
+    if (input.kernel_store) |kernel_store| {
+        if (kept == null) {
+            const needed = kernel_store.reserve + kernel_copies.new_bytes;
+            if (kernel_copies.new_bytes > 0 and kernel_store.free < needed) {
+                return .{ .problem = .{ .kernel_copies_refused = .{ .missing = needed - kernel_store.free } } };
+            }
+            plan.store_copies = try storeCopies(arena, kernel_copies.new_files, &.{}, &.{});
+        }
+        plan.kernel_store_deletes = try oldKernelCopies(arena, kernel_store, kernel_copies, kept orelse &.{});
+    }
 
     const text = try replaceBlocks(arena, input.conf_text, parsed, entries.written(), snapshot_entries);
     plan.new_conf = if (std.mem.eql(u8, text, input.conf_text)) null else text;
@@ -177,18 +222,120 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
     return .{ .ok = plan };
 }
 
-fn storeCopies(arena: Allocator, captures: []const snapshots.Capture, restores: []const snapshots.NewFile) Allocator.Error![]const StoreCopy {
-    var copies: std.ArrayList(StoreCopy) = .empty;
-    for (captures) |c| {
-        next_file: for (c.new_files) |new_file| {
-            for (copies.items) |*copy| {
-                if (std.mem.eql(u8, copy.digest[0..store.name_len], new_file.digest[0..store.name_len])) continue :next_file;
-            }
-            try copies.append(arena, .{ .source = new_file.source, .digest = new_file.digest });
+const KernelCopies = struct {
+    /// Set when the kernels block boots store copies, one per kernel of the discovery.
+    digests: ?[]const kernels_block.KernelDigests = null,
+    /// The store names the current kernels block names.
+    current: []const []const u8 = &.{},
+    /// The store names the new kernels block names.
+    rendered: []const []const u8 = &.{},
+    /// The copies of the new kernels block that the store lacks.
+    new_files: []const snapshots.NewFile = &.{},
+    new_bytes: u64 = 0,
+};
+
+fn planKernelCopies(arena: Allocator, input: SyncInput, current_block: []const u8) Allocator.Error!KernelCopies {
+    const kernel_store = input.kernel_store orelse return .{};
+    var copies: KernelCopies = .{ .current = try kernels_block.storeNames(arena, current_block) };
+    if (!input.secure_boot) return copies;
+
+    const digests = try arena.alloc(kernels_block.KernelDigests, input.discovery.kernels.len);
+    var rendered: std.ArrayList([]const u8) = .empty;
+    var new_files: std.ArrayList(snapshots.NewFile) = .empty;
+    for (input.discovery.kernels, digests) |installed, *kernel_digests| {
+        const vmlinuz = findNamed(kernel_store.files, installed.vmlinuz.name);
+        try addKernelFile(arena, kernel_store, vmlinuz, &rendered, &new_files, &copies.new_bytes);
+        kernel_digests.* = .{ .vmlinuz = vmlinuz.digest, .initramfs = null };
+        if (installed.initramfs) |initramfs_file| {
+            const initramfs = findNamed(kernel_store.files, initramfs_file.name);
+            try addKernelFile(arena, kernel_store, initramfs, &rendered, &new_files, &copies.new_bytes);
+            kernel_digests.initramfs = initramfs.digest;
         }
     }
-    for (restores) |restore| try copies.append(arena, .{ .source = restore.source, .digest = restore.digest });
+    copies.digests = digests;
+    copies.rendered = rendered.items;
+    copies.new_files = new_files.items;
+    return copies;
+}
+
+fn findNamed(files: []const NamedDigest, name: []const u8) *const NamedDigest {
+    for (files) |*file| {
+        if (std.mem.eql(u8, file.name, name)) return file;
+    }
+    unreachable;
+}
+
+fn addKernelFile(
+    arena: Allocator,
+    kernel_store: KernelStore,
+    file: *const NamedDigest,
+    rendered: *std.ArrayList([]const u8),
+    new_files: *std.ArrayList(snapshots.NewFile),
+    new_bytes: *u64,
+) Allocator.Error!void {
+    const name = file.digest[0..store.name_len];
+    if (contains(rendered.items, name)) return;
+    try rendered.append(arena, name);
+    if (store.hasFile(kernel_store.store, name, file.size)) return;
+    try new_files.append(arena, .{ .digest = file.digest, .size = file.size, .source = file.name });
+    new_bytes.* += file.size;
+}
+
+fn contains(names: []const []const u8, name: []const u8) bool {
+    for (names) |other| {
+        if (std.mem.eql(u8, other, name)) return true;
+    }
+    return false;
+}
+
+/// The store files only the current kernels block names: not the new block, a record the run keeps or writes,
+/// another record or the rollback marker.
+fn oldKernelCopies(arena: Allocator, kernel_store: KernelStore, copies: KernelCopies, kept: []const store.Stored) Allocator.Error![]const []const u8 {
+    const referenced = kernel_store.referenced orelse return &.{};
+    var deletes: std.ArrayList([]const u8) = .empty;
+    for (copies.current) |name| {
+        if (contains(copies.rendered, name) or contains(referenced, name)) continue;
+        if (namedByRecord(kept, name) or !inStore(kernel_store.store, name)) continue;
+        try deletes.append(arena, name);
+    }
+    return deletes.items;
+}
+
+fn namedByRecord(records: []const store.Stored, name: []const u8) bool {
+    for (records) |stored| {
+        if (std.mem.eql(u8, stored.record.vmlinuz[0..store.name_len], name)) return true;
+        if (std.mem.eql(u8, stored.record.initramfs[0..store.name_len], name)) return true;
+    }
+    return false;
+}
+
+fn inStore(files: []const store.StoreFile, name: []const u8) bool {
+    for (files) |file| {
+        if (std.mem.eql(u8, file.name, name)) return true;
+    }
+    return false;
+}
+
+fn storeCopies(
+    arena: Allocator,
+    kernel_new: []const snapshots.NewFile,
+    captures: []const snapshots.Capture,
+    restores: []const snapshots.NewFile,
+) Allocator.Error![]const StoreCopy {
+    var copies: std.ArrayList(StoreCopy) = .empty;
+    try appendCopies(arena, &copies, kernel_new);
+    for (captures) |c| try appendCopies(arena, &copies, c.new_files);
+    try appendCopies(arena, &copies, restores);
     return copies.items;
+}
+
+fn appendCopies(arena: Allocator, copies: *std.ArrayList(StoreCopy), files: []const snapshots.NewFile) Allocator.Error!void {
+    next_file: for (files) |new_file| {
+        for (copies.items) |*copy| {
+            if (std.mem.eql(u8, copy.digest[0..store.name_len], new_file.digest[0..store.name_len])) continue :next_file;
+        }
+        try copies.append(arena, .{ .source = new_file.source, .digest = new_file.digest });
+    }
 }
 
 fn sameRecord(a: record.Record, b: record.Record) bool {
@@ -583,6 +730,223 @@ test "a refused capture is a problem" {
     try testing.expectEqual(snapshots.DropReason.max_entries, refused.reason);
 }
 
+const digest_e: record.Digest = @splat('e');
+const digest_f: record.Digest = @splat('f');
+
+fn storeLine(comptime key: []const u8, comptime digest: record.Digest) []const u8 {
+    return "    " ++ key ++ ": boot():/limen/store/" ++ digest[0..32] ++ "#" ++ digest ++ "\n";
+}
+
+fn storeEntry(comptime vmlinuz: record.Digest, comptime initramfs: record.Digest) []const u8 {
+    return "/Linux\n    comment: kernel 6.18.67_1\n    protocol: linux\n" ++ storeLine("path", vmlinuz) ++
+        storeLine("module_path", initramfs) ++ "    cmdline: ${CMDLINE}\n";
+}
+
+const entry_ab = storeEntry(digest_a, digest_b);
+const entry_cd = storeEntry(digest_c, digest_d);
+
+fn kernelFiles(comptime vmlinuz: record.Digest, comptime initramfs: record.Digest) [2]NamedDigest {
+    return .{
+        .{ .name = "vmlinuz-6.18.67_1", .digest = vmlinuz, .size = 3 },
+        .{ .name = "initramfs-6.18.67_1.img", .digest = initramfs, .size = 5 },
+    };
+}
+
+const kernel_files_ab = kernelFiles(digest_a, digest_b);
+
+fn kernelStore(files: []const NamedDigest, store_files: []const store.StoreFile) KernelStore {
+    return .{ .files = files, .store = store_files, .referenced = &.{}, .free = 1 << 30, .reserve = 0 };
+}
+
+fn switchedOn(conf: []const u8, kernel_store: KernelStore) SyncInput {
+    var input = kernelsOnly(conf);
+    input.secure_boot = true;
+    input.kernel_store = kernel_store;
+    return input;
+}
+
+test "with the switch on the kernels block boots store copies, and the store gets the missing ones" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ synced_kernels ++ "/Windows\n";
+    const store_files = [_]store.StoreFile{.{ .name = digest_a[0..32], .size = 3 }};
+    const plan = (try planSync(arena_state.allocator(), switchedOn(conf, kernelStore(&kernel_files_ab, &store_files)))).ok;
+    try testing.expectEqualStrings(conf_prefix ++ block_head ++ entry_ab ++ conf_suffix, plan.new_conf.?);
+    try testing.expectEqual(1, plan.store_copies.len);
+    try testing.expectEqualStrings("initramfs-6.18.67_1.img", plan.store_copies[0].source);
+    try testing.expectEqualSlices(u8, &digest_b, &plan.store_copies[0].digest);
+    try testing.expectEqual(0, plan.kernel_store_deletes.len);
+}
+
+test "a store file of another size is copied again" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ block_head ++ entry_ab ++ conf_suffix;
+    const store_files = [_]store.StoreFile{ .{ .name = digest_a[0..32], .size = 3 }, .{ .name = digest_b[0..32], .size = 4 } };
+    const plan = (try planSync(arena_state.allocator(), switchedOn(conf, kernelStore(&kernel_files_ab, &store_files)))).ok;
+    try testing.expect(plan.new_conf == null);
+    try testing.expectEqual(1, plan.store_copies.len);
+    try testing.expectEqualSlices(u8, &digest_b, &plan.store_copies[0].digest);
+}
+
+test "current copies plan nothing" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ block_head ++ entry_ab ++ conf_suffix;
+    const store_files = [_]store.StoreFile{ .{ .name = digest_a[0..32], .size = 3 }, .{ .name = digest_b[0..32], .size = 5 } };
+    const plan = (try planSync(arena_state.allocator(), switchedOn(conf, kernelStore(&kernel_files_ab, &store_files)))).ok;
+    try testing.expect(plan.new_conf == null);
+    try testing.expectEqual(0, plan.store_copies.len);
+    try testing.expectEqual(0, plan.kernel_store_deletes.len);
+}
+
+test "the copies only the current kernels block names go after the run" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ block_head ++ entry_cd ++ "    path: boot():/limen/store/" ++ digest_e[0..32] ++ "\n" ++ conf_suffix;
+    const store_files = [_]store.StoreFile{
+        .{ .name = digest_a[0..32], .size = 3 }, .{ .name = digest_b[0..32], .size = 5 },
+        .{ .name = digest_c[0..32], .size = 3 }, .{ .name = digest_d[0..32], .size = 5 },
+    };
+    var kernel_store = kernelStore(&kernel_files_ab, &store_files);
+    kernel_store.referenced = &.{digest_d[0..32]};
+    const plan = (try planSync(arena_state.allocator(), switchedOn(conf, kernel_store))).ok;
+    try testing.expectEqualStrings(conf_prefix ++ block_head ++ entry_ab ++ conf_suffix, plan.new_conf.?);
+    try testing.expectEqual(0, plan.store_copies.len);
+    // d is a record's or the rollback marker's, and e is not in the store.
+    try testing.expectEqual(1, plan.kernel_store_deletes.len);
+    try testing.expectEqualStrings(digest_c[0..32], plan.kernel_store_deletes[0]);
+}
+
+test "unreadable records keep every old copy" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ block_head ++ entry_cd ++ conf_suffix;
+    const store_files = [_]store.StoreFile{
+        .{ .name = digest_a[0..32], .size = 3 }, .{ .name = digest_b[0..32], .size = 5 },
+        .{ .name = digest_c[0..32], .size = 3 }, .{ .name = digest_d[0..32], .size = 5 },
+    };
+    var kernel_store = kernelStore(&kernel_files_ab, &store_files);
+    kernel_store.referenced = null;
+    const plan = (try planSync(arena_state.allocator(), switchedOn(conf, kernel_store))).ok;
+    try testing.expectEqualStrings(conf_prefix ++ block_head ++ entry_ab ++ conf_suffix, plan.new_conf.?);
+    try testing.expectEqual(0, plan.kernel_store_deletes.len);
+}
+
+test "the snapshot plan keeps the copies both kernels blocks name" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ block_head ++ entry_cd ++ "# END limen kernels\n" ++ snapshots_block;
+    // Record 1's snapshot is gone, and it shares c with the current kernels block, a with the new one.
+    const records = [_]store.Stored{
+        .{ .num = 1, .record = .{ .kernel = "6.18.60_1", .vmlinuz = digest_a, .initramfs = digest_c } },
+        .{ .num = 2, .record = .{ .kernel = "6.18.60_1", .vmlinuz = digest_e, .initramfs = digest_f } },
+    };
+    const files = [_]store.StoreFile{
+        .{ .name = digest_a[0..32], .size = 3 }, .{ .name = digest_b[0..32], .size = 5 },
+        .{ .name = digest_c[0..32], .size = 3 }, .{ .name = digest_d[0..32], .size = 5 },
+        .{ .name = digest_e[0..32], .size = 1 }, .{ .name = digest_f[0..32], .size = 1 },
+    };
+    var input = switchedOn(conf, kernelStore(&kernel_files_ab, &files));
+    input.kernel_store.?.referenced = &.{ digest_a[0..32], digest_c[0..32], digest_e[0..32], digest_f[0..32] };
+    input.snapshots = .{ .active = snapshotInput(&.{snapshot(2)}, &records, &files) };
+    const plan = (try planSync(arena_state.allocator(), input)).ok;
+    try testing.expectEqualSlices(u32, &.{1}, plan.record_deletes);
+    try testing.expectEqual(0, plan.store_deletes.len);
+    try testing.expectEqual(1, plan.kernel_store_deletes.len);
+    try testing.expectEqualStrings(digest_d[0..32], plan.kernel_store_deletes[0]);
+}
+
+test "kernel copies and a capture's copies of the same files are copied once" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ synced_kernels ++ snapshots_block;
+    const new_files = [_]snapshots.NewFile{
+        .{ .digest = digest_a, .size = 3, .source = "vmlinuz-6.18.67_1" },
+        .{ .digest = digest_b, .size = 5, .source = "initramfs-6.18.67_1.img" },
+    };
+    const captures = [_]snapshots.Capture{.{ .num = 2, .record = .{ .kernel = "6.18.67_1", .vmlinuz = digest_a, .initramfs = digest_b }, .new_files = &new_files }};
+    var snapshot_input = snapshotInput(&.{snapshot(2)}, &.{}, &.{});
+    snapshot_input.captures = &captures;
+    var input = switchedOn(conf, kernelStore(&kernel_files_ab, &.{}));
+    input.snapshots = .{ .active = snapshot_input };
+    const plan = (try planSync(arena_state.allocator(), input)).ok;
+    try testing.expectEqual(2, plan.store_copies.len);
+    try testing.expectEqualStrings("vmlinuz-6.18.67_1", plan.store_copies[0].source);
+    try testing.expectEqualStrings("initramfs-6.18.67_1.img", plan.store_copies[1].source);
+}
+
+test "the interim limine.conf keeps the current kernels block while new kernel copies wait for the second phase" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const current_kernels = block_head ++ entry_cd ++ "# END limen kernels\n";
+    const conf = conf_prefix ++ current_kernels ++ snapshots_block;
+    const records = [_]store.Stored{.{ .num = 1, .record = .{ .kernel = "6.18.60_1", .vmlinuz = digest_e, .initramfs = digest_f } }};
+    const files = [_]store.StoreFile{
+        .{ .name = digest_c[0..32], .size = 3 }, .{ .name = digest_d[0..32], .size = 5 },
+        .{ .name = digest_e[0..32], .size = 1 }, .{ .name = digest_f[0..32], .size = 1 },
+    };
+    var input = switchedOn(conf, kernelStore(&kernel_files_ab, &files));
+    input.snapshots = .{ .active = snapshotInput(&.{}, &records, &files) };
+    const plan = (try planSync(arena_state.allocator(), input)).ok;
+    try testing.expectEqual(2, plan.store_copies.len);
+    try testing.expectEqual(2, plan.store_deletes.len);
+    try testing.expect(std.mem.startsWith(u8, plan.interim_conf.?, conf_prefix ++ current_kernels ++ "# BEGIN limen snapshots\n"));
+    try testing.expect(std.mem.startsWith(u8, plan.new_conf.?, conf_prefix ++ block_head ++ entry_ab));
+    try testing.expectEqual(2, plan.kernel_store_deletes.len);
+}
+
+test "without an active snapshots block the kernel copies must fit above the reserve" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const conf = conf_prefix ++ synced_kernels ++ "/Windows\n";
+    var kernel_store = kernelStore(&kernel_files_ab, &.{});
+    kernel_store.free = 20;
+    kernel_store.reserve = 13;
+    try testing.expectEqual(1, (try planSync(arena, switchedOn(conf, kernel_store))).problem.kernel_copies_refused.missing);
+    kernel_store.reserve = 12;
+    try testing.expectEqual(2, (try planSync(arena, switchedOn(conf, kernel_store))).ok.store_copies.len);
+
+    // Nothing to copy needs no room.
+    const store_files = [_]store.StoreFile{ .{ .name = digest_a[0..32], .size = 3 }, .{ .name = digest_b[0..32], .size = 5 } };
+    var current = kernelStore(&kernel_files_ab, &store_files);
+    current.free = 0;
+    current.reserve = 100;
+    try testing.expect((try planSync(arena, switchedOn(conf, current))).ok.new_conf != null);
+}
+
+test "an active snapshots block refuses kernel copies that pruning cannot make room for" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ synced_kernels ++ snapshots_block;
+    const files = [_]store.StoreFile{ three_files[0], three_files[2] };
+    var snapshot_input = snapshotInput(&.{snapshot(1)}, two_records[0..1], &files);
+    snapshot_input.free = 5;
+    snapshot_input.reserve = 9;
+    const kernel_files_ef = kernelFiles(digest_e, digest_f);
+    var input = switchedOn(conf, kernelStore(&kernel_files_ef, &files));
+    input.snapshots = .{ .active = snapshot_input };
+    // 5 free + 10 of record 1's files - 8 of copies = 7 of 9.
+    try testing.expectEqual(2, (try planSync(arena_state.allocator(), input)).problem.kernel_copies_refused.missing);
+}
+
+test "switching off boots the ESP root again and deletes the copies nothing else names" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ block_head ++ entry_ab ++ conf_suffix;
+    const store_files = [_]store.StoreFile{ .{ .name = digest_a[0..32], .size = 3 }, .{ .name = digest_b[0..32], .size = 5 } };
+    var kernel_store = kernelStore(&.{}, &store_files);
+    kernel_store.referenced = &.{digest_a[0..32]};
+    var input = kernelsOnly(conf);
+    input.kernel_store = kernel_store;
+    const plan = (try planSync(arena_state.allocator(), input)).ok;
+    try testing.expectEqualStrings(conf_prefix ++ block_head ++ entry_6_18_67 ++ conf_suffix, plan.new_conf.?);
+    try testing.expectEqual(0, plan.store_copies.len);
+    try testing.expectEqual(1, plan.kernel_store_deletes.len);
+    try testing.expectEqualStrings(digest_b[0..32], plan.kernel_store_deletes[0]);
+}
+
 const binary_path = "EFI/limine/BOOTX64.EFI";
 const conf_path = "EFI/limine/limine.conf";
 
@@ -632,4 +996,105 @@ test "a signed binary is kept from its update, which is left out of the EFI upda
     try testing.expectEqual(0, plan.efi_updates.len);
     try testing.expectEqual(1, plan.binaries.kept.len);
     try testing.expectEqual(enroll.Kept.Reason.signed, plan.binaries.kept[0].reason);
+}
+
+test "fuzz: kernel store plan" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzKernelStorePlan, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+const fuzz_letters = "abcd";
+const fuzz_digests: [fuzz_letters.len]record.Digest = blk: {
+    var digests: [fuzz_letters.len]record.Digest = undefined;
+    for (&digests, fuzz_letters) |*digest, letter| digest.* = @splat(letter);
+    break :blk digests;
+};
+
+fn fuzzKernelStorePlan(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var current: std.Io.Writer.Allocating = .init(arena);
+    try current.writer.writeAll(block_head ++ "/Linux\n");
+    while (smith.valueRangeAtMost(u8, 0, 3) != 0) {
+        const key = if (smith.value(bool)) "path" else "module_path";
+        if (smith.value(bool)) {
+            try current.writer.print("    {s}: boot():/vmlinuz-6.18.67_1\n", .{key});
+        } else {
+            const digest = &fuzz_digests[smith.index(fuzz_digests.len)];
+            try current.writer.print("    {s}: boot():/limen/store/{s}#{s}\n", .{ key, digest[0..32], digest });
+        }
+    }
+    try current.writer.writeAll(conf_suffix);
+    const conf = try std.mem.concat(arena, u8, &.{ conf_prefix, current.written() });
+
+    // A digest stands for one content, so it has one size.
+    var sizes: [fuzz_digests.len]u64 = undefined;
+    for (&sizes) |*size| size.* = smith.valueRangeAtMost(u64, 0, 9);
+    const vmlinuz_at = smith.index(fuzz_digests.len);
+    const initramfs_at = smith.index(fuzz_digests.len);
+    const vmlinuz = &fuzz_digests[vmlinuz_at];
+    const initramfs = &fuzz_digests[initramfs_at];
+    const files = [_]NamedDigest{
+        .{ .name = kernel.vmlinuz.name, .digest = vmlinuz.*, .size = sizes[vmlinuz_at] },
+        .{ .name = kernel.initramfs.?.name, .digest = initramfs.*, .size = sizes[initramfs_at] },
+    };
+    var store_files: std.ArrayList(store.StoreFile) = .empty;
+    var referenced: ?std.ArrayList([]const u8) = if (smith.value(bool)) .empty else null;
+    for (&fuzz_digests) |*digest| {
+        if (smith.value(bool)) try store_files.append(arena, .{ .name = digest[0..32], .size = smith.valueRangeAtMost(u64, 0, 9) });
+        if (referenced) |*names| if (smith.value(bool)) try names.append(arena, digest[0..32]);
+    }
+    var input = kernelsOnly(conf);
+    input.secure_boot = smith.value(bool);
+    input.kernel_store = .{
+        .files = if (input.secure_boot) &files else &.{},
+        .store = store_files.items,
+        .referenced = if (referenced) |names| names.items else null,
+        .free = smith.valueRangeAtMost(u64, 0, 30),
+        .reserve = smith.valueRangeAtMost(u64, 0, 30),
+    };
+
+    const plan = switch (try planSync(arena, input)) {
+        .ok => |plan| plan,
+        .problem => |problem| {
+            try testing.expect(input.secure_boot);
+            try testing.expect(problem.kernel_copies_refused.missing > 0);
+            return;
+        },
+    };
+    const text = plan.new_conf orelse conf;
+    const parsed = limine_conf.parse(text, "CMDLINE").ok;
+    const named = try kernels_block.storeNames(arena, text[parsed.kernels.start..parsed.kernels.end]);
+    const current_names = try kernels_block.storeNames(arena, current.written());
+
+    if (!input.secure_boot) try testing.expectEqual(0, named.len);
+    for (named) |name| {
+        try testing.expect(std.mem.eql(u8, name, vmlinuz[0..32]) or std.mem.eql(u8, name, initramfs[0..32]));
+        var copied = false;
+        for (plan.store_copies) |copy| {
+            if (std.mem.eql(u8, copy.digest[0..32], name)) copied = true;
+        }
+        var stored = false;
+        for (files) |f| {
+            if (!std.mem.eql(u8, f.digest[0..32], name)) continue;
+            for (store_files.items) |s| {
+                if (std.mem.eql(u8, s.name, name) and s.size == f.size) stored = true;
+            }
+        }
+        try testing.expect(copied != stored);
+    }
+    if (referenced == null) try testing.expectEqual(0, plan.kernel_store_deletes.len);
+    for (plan.kernel_store_deletes) |name| {
+        try testing.expect(contains(current_names, name));
+        try testing.expect(!contains(named, name));
+        try testing.expect(!contains(referenced.?.items, name));
+        var in_store = false;
+        for (store_files.items) |s| {
+            if (std.mem.eql(u8, s.name, name)) in_store = true;
+        }
+        try testing.expect(in_store);
+    }
 }

@@ -160,6 +160,7 @@ pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf,
         try publishBinaries(io, arena, target, p.binaries.final, prepared.final, p.new_conf != null, failure);
         if (p.new_conf) |new_conf| try replaceConf(io, arena, conf, p.current_conf, new_conf, true, failure);
         try deleteUnreferenced(io, arena, target, p, failure);
+        try deleteOldKernelCopies(io, arena, target, p, failure);
     }
     // The marker records the rollback until the run that ends it has done everything else.
     if (p.delete_marker) {
@@ -193,6 +194,7 @@ fn executeFreeingFirst(io: Io, arena: Allocator, target: state.Target, conf: sta
     try publishBinaries(io, arena, target, p.binaries.final, prepared.final, final_written, failure);
     // limine.conf.old keeps the text from before the run, so only the first write copies it.
     if (final_written) try replaceConf(io, arena, conf, interim, final, !interim_written, failure);
+    try deleteOldKernelCopies(io, arena, target, p, failure);
 }
 
 fn writeStore(io: Io, arena: Allocator, target: state.Target, p: plan.Plan, failure: *Failure) error{Failed}!void {
@@ -279,6 +281,22 @@ fn deleteUnreferenced(io: Io, arena: Allocator, target: state.Target, p: plan.Pl
     for (p.store_deletes) |name| try deleteFromEsp(io, arena, target, try storePath(arena, name, failure), failure);
     for (p.store_replaces) |name| try deleteFromEsp(io, arena, target, try storePath(arena, name, failure), failure);
     for (p.temporary_deletes) |path| try deleteFromEsp(io, arena, target, path, failure);
+}
+
+// Every phase's limine.conf names the current kernels block's copies, so they go only after the final one. A deletion
+// lost in a crash would leave a copy that no kernels block names, which only a planned snapshots block collects, so
+// the store directory is synced after them.
+fn deleteOldKernelCopies(io: Io, arena: Allocator, target: state.Target, p: plan.Plan, failure: *Failure) error{Failed}!void {
+    if (p.kernel_store_deletes.len == 0) return;
+    failure.deleting = true;
+    for (p.kernel_store_deletes) |name| try deleteFromEsp(io, arena, target, try storePath(arena, name, failure), failure);
+    failure.syncing = true;
+    // A directory fsync needs a real handle, which on this platform means opening it with iterate.
+    var dir = target.esp.openDir(io, store.store_dir, .{ .iterate = true }) catch |err|
+        return failAt(failure, arena, target, store.store_dir, err);
+    defer dir.close(io);
+    esp.syncDir(io, dir) catch |err| return failAt(failure, arena, target, store.store_dir, err);
+    failure.syncing = false;
 }
 
 fn syncDeletions(io: Io, arena: Allocator, target: state.Target, deleted_in_esp_root: bool, failure: *Failure) error{Failed}!void {
@@ -750,6 +768,69 @@ test "kernel files the plan deletes go after limine.conf" {
     try testing.expect(failure.interim);
     try testing.expectEqualStrings("interim\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
     try testing.expect(!try exists(tmp.dir, "vmlinuz-x"));
+}
+
+test "old kernel copies go after the final limine.conf" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    const target = testTarget(&tmp);
+    var failure: Failure = undefined;
+    const old_copy: [32]u8 = @splat('b');
+    const old_copy_path = store.store_dir ++ "/" ++ old_copy;
+    try populateLimen(tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = old_copy_path, .data = "old kernel" });
+
+    var p = testPlan(&.{}, "new\n");
+    p.kernel_store_deletes = &.{&old_copy};
+    try tmp.dir.createDir(io, "limine.conf.old", .default_dir);
+    try testing.expectError(error.Failed, execute(io, arena, target, target.conf.?, p, &no_binaries, &failure));
+    try testing.expect(try exists(tmp.dir, old_copy_path));
+    try tmp.dir.deleteDir(io, "limine.conf.old");
+    try execute(io, arena, target, target.conf.?, p, &no_binaries, &failure);
+    try testing.expectEqualStrings("new\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
+    try testing.expect(!try exists(tmp.dir, old_copy_path));
+
+    // The interim limine.conf names the old copies, so the first phase keeps them. A digest the source does not have
+    // makes the copy fail, which shows what happened before it.
+    try populateLimen(tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = old_copy_path, .data = "old kernel" });
+    var two_phase = try twoPhasePlan(arena, @splat('0'));
+    two_phase.kernel_store_deletes = &.{&old_copy};
+    try testing.expectError(error.Failed, execute(io, arena, target, target.conf.?, two_phase, &no_binaries, &failure));
+    try testing.expect(failure.interim);
+    try testing.expect(try exists(tmp.dir, old_copy_path));
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "limine.conf", .data = "old\n" });
+    two_phase = try twoPhasePlan(arena, try store.hashFile(io, tmp.dir, "vmlinuz-6.18.67_1"));
+    two_phase.kernel_store_deletes = &.{&old_copy};
+    try execute(io, arena, target, target.conf.?, two_phase, &no_binaries, &failure);
+    try testing.expectEqualStrings("new\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
+    try testing.expect(!try exists(tmp.dir, old_copy_path));
+}
+
+test "a failed deletion of an old kernel copy is reported after limine.conf was replaced" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    const target = testTarget(&tmp);
+    const old_copy: [32]u8 = @splat('b');
+    try populateLimen(tmp.dir);
+    try tmp.dir.createDirPath(io, store.store_dir ++ "/" ++ old_copy ++ "/x");
+    var p = testPlan(&.{}, "new\n");
+    p.kernel_store_deletes = &.{&old_copy};
+    var failure: Failure = undefined;
+    try testing.expectError(error.Failed, execute(io, arena, target, target.conf.?, p, &no_binaries, &failure));
+    try testing.expect(failure.deleting);
+    try testing.expect(!failure.syncing);
+    try testing.expect(failure.conf_replaced);
+    try testing.expectEqualStrings("/boot/limen/store/" ++ old_copy, failure.path);
 }
 
 test "an interim text equal to limine.conf leaves the backup to the final write" {

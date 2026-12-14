@@ -824,9 +824,10 @@ This is the behavior of today's `60-limine` hook, which the kernels block must r
   `/etc/os-release`, "Void Linux"). The other kernels go into a directory `<title> (other kernels)`, one
   sub-entry per kernel, titled with the version on `versioned` and with the package on `pkgbase`. On `pkgbase`
   the top entry's comment names the package and the sub-entries carry the version as a comment.
-  Live kernel paths never get a `#hash` suffix: `dracut -f` or
+  With `secure_boot = no`, the default, live kernel paths never get a `#hash` suffix: `dracut -f` or
   `xbps-reconfigure -f` regenerates the initramfs in place, and a stale hash would make limine refuse to boot
-  it (`hash_mismatch_panic` defaults to yes).
+  it (`hash_mismatch_panic` defaults to yes). With `secure_boot = yes` the entries boot store copies instead, see
+  below.
 
 ```
 # BEGIN limen kernels
@@ -866,6 +867,26 @@ On `pkgbase`, with `title` from os-release's `PRETTY_NAME`:
 ```
 
 `boot():` is the partition that holds limine.conf, i.e. the ESP root.
+
+**With `secure_boot = yes`.** The entries boot copies in limen's store with their full digests, as snapshot entries
+do ([section 8.7](#87-rendering-the-snapshots-block)), so an enrolled Limine checks the kernels it boots:
+
+```
+    path: boot():/limen/store/4dda06d531b134faa5e633931bea5494#<128 hex digest>
+    module_path: boot():/limen/store/c4d8cd0e00463475c347484431ed5fb2#<128 hex digest>
+```
+
+Each run hashes the vmlinuz and initramfs of every kernel it renders, and copies a file into the store when its digest
+has no copy there yet. Copies are named by content, so a snapshot of the same kernel shares them, and a store file of
+the same size is taken to be the same file, as in a capture ([section 8.4](#84-capture-and-eliminate)). A rebuild
+outside limen's hooks, such as a `dracut -f` by hand, leaves the entry on the previous copy, which still boots.
+limen's next run copies the new file and renders its digest. The copies come first in the space guard
+([section 8.5](#85-space-guard-and-pruning)). A copy that the kernels block named and no longer names is deleted after
+the last limine.conf write, unless a record or the rollback marker names it.
+
+**Turning `secure_boot` off.** The next sync renders the entries with the ESP root files again and deletes the copies
+nothing else names. An enrolled binary would then refuse that write ([section 6.4](#64-efi-binaries)), so the
+enrollment is reset first.
 
 **Warning check:** while `/` is btrfs, the macro value must name the root subvolume by path, a `rootflags=` with a non-empty `subvol=` and no `subvolid=`. A `subvolid=` goes stale after a rollback just as the host-only initramfs's baked-in `subvolid=256` does (see [appendix 17.5](#175-manual-rollback-replace-method)), and only a `rootflags=` on the command line overrides it. The warning shows in `sync`, `kernel-hook` and `init`, on stderr only. It does not reach the log, `list` or the snapper plugin, and it is not given under `--root`.
 
@@ -1053,8 +1074,20 @@ Planning, in this order:
    oldest record, reason "below the space reserve".
 6. `sync` (for example after a kernel install made the ESP fuller) prunes the same way.
 
-A store file is referenced while a record or the rollback marker ([section 5.3](#53-state-on-the-esp)) names its
-digest. The files the marker lists wait in the store for `rollback --undo`, so they are never deleted as
+With `secure_boot = yes`, the store copies of the installed kernels ([section 7](#7-kernel-entries)) come first. Their
+new bytes count in step 5, and every snapshot entry is pruned before them. When they do not fit above the reserve
+even with every record dropped, the run fails and changes nothing, and the previous copies keep booting:
+
+```
+limen: the store copies of the installed kernels need 42 MiB more free space on /boot than the reserve leaves, nothing was changed
+```
+
+Without an active snapshots block there is nothing to prune, and the copies need free space of the reserve plus their
+bytes. The shortfall is rounded up. The snapper plugin exits 0 and logs the message instead
+([section 9.2](#92-snapper-plugin)).
+
+A store file is referenced while a record, the rollback marker ([section 5.3](#53-state-on-the-esp)) or the kernels
+block names its digest. The files the marker lists wait in the store for `rollback --undo`, so they are never deleted as
 unreferenced, and step 5 never counts their bytes as freed. `rollback --finish` plans as if there were no marker,
 which it deletes, so the store files that only the marker names go in the same run.
 
@@ -1784,7 +1817,8 @@ Exit codes:
   without the snapshots pair (checked before anything else in limine.conf, so installing the plugin before
   `limen init` never fails snapper); snapshot support off or inactive; snapshot mode or the replaced-root state
   ([section 8.11](#811-rolling-back)); a type in `skip_types`; a limine.conf write an enrolled Limine binary would
-  not match ([section 6.4](#64-efi-binaries)).
+  not match ([section 6.4](#64-efi-binaries)); store copies of the installed kernels that find no room above the
+  reserve ([section 8.5](#85-space-guard-and-pruning)).
   Where the call got as far as the lock, the reason is in limen's log ([section 9.3](#93-logging)).
 - **1** on a real failure: a capture refused by the reserve or `max_entries`, no kernel on the ESP with modules
   in the snapshot, an invalid `info.xml`, a malformed record, a broken limine.conf that has the snapshots pair,
@@ -2070,7 +2104,7 @@ The executor must preserve these. Tests should assert them.
 2. `sync` never writes the kernels block empty; only `init` writes it empty, when it adds the marker lines.
 3. limine.conf never references a file that doesn't exist. Order of execution: copy store files and write
    records, then write limine.conf, then delete records and store files that are no longer referenced.
-4. Live kernel paths never get a hash suffix; store paths always do.
+4. With `secure_boot = no`, live kernel paths never get a hash suffix. Store paths always do.
 5. limen never lets ESP free space drop below the reserve through its own writes, except through
    `restore-kernels` and `rollback`, which need only the free space for their copies, not the reserve. The next
    `sync` prunes back above it.

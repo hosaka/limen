@@ -168,7 +168,7 @@ fn readListedSnapshots(
     const input = try commands.activeSnapshotInput(ctx, read, free, "", managed.macro_value, managed.subvol_prefix);
     const planned = switch (try snapshots.plan(ctx.arena, input)) {
         .ok => |planned| planned,
-        .capture_refused => unreachable,
+        .capture_refused, .kernel_copies_refused => unreachable,
     };
     const listed = try ctx.arena.alloc(list_mod.ListedSnapshot, read.snapshots.len);
     for (read.snapshots, listed) |snapshot, *row| {

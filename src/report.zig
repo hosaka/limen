@@ -286,6 +286,13 @@ pub fn failProblem(
                 return outcome.fail(ctx, plan_out_of_memory, .{});
             return outcome.refuse(ctx, mode, "{s}, nothing was changed", .{text});
         },
+        .kernel_copies_refused => |refused| {
+            var missing: Io.Writer.Allocating = .init(ctx.arena);
+            list_mod.formatSizeRoundedUp(&missing.writer, refused.missing) catch
+                return outcome.fail(ctx, plan_out_of_memory, .{});
+            const message = "the store copies of the installed kernels need {s} more free space on {s} than the reserve leaves, nothing was changed";
+            return outcome.refuse(ctx, mode, message, .{ missing.written(), target.esp_display });
+        },
     }
 }
 
@@ -661,10 +668,10 @@ fn printPlannedRemovals(arena: Allocator, w: *Io.Writer, target: state.Target, p
         const path = try std.fmt.allocPrint(arena, "{s}/{d}", .{ store.records_dir, num });
         try w.print("limen: would delete {s}\n", .{try state.espDisplayPath(arena, target, path)});
     }
-    for (plan.store_deletes) |name| {
+    for ([_][]const []const u8{ plan.store_deletes, plan.kernel_store_deletes }) |names| for (names) |name| {
         const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ store.store_dir, name });
         try w.print("limen: would delete {s}\n", .{try state.espDisplayPath(arena, target, path)});
-    }
+    };
     for (plan.temporary_deletes) |path| try w.print("limen: would delete {s}\n", .{try state.espDisplayPath(arena, target, path)});
 }
 

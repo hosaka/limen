@@ -165,7 +165,7 @@ pub fn planKernels(arena: Allocator, input: KernelsInput) Allocator.Error!Planne
         .problem => |problem| switch (problem) {
             .no_kernels => return .no_kernels,
             .binaries => |refusal| return .{ .binaries = refusal },
-            .conf, .snapshot_boot, .replaced_root, .capture_refused => unreachable,
+            .conf, .snapshot_boot, .replaced_root, .capture_refused, .kernel_copies_refused => unreachable,
         },
     };
     return .{ .ok = .{ .sync_input = sync_input, .plan = planned } };

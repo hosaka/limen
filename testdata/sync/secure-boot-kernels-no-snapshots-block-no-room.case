@@ -1,0 +1,30 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+usr/lib/modules/6.18.67_1/modules.builtin
+run/
+var/log/
+--- config
+secure_boot = yes
+--- space
+113 4294967296
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- error
+limen: the store copies of the installed kernels need 1 MiB more free space on /boot than the reserve leaves, nothing was changed
+--- log
+sync: error: the store copies of the installed kernels need 1 MiB more free space on /boot than the reserve leaves, nothing was changed
+--- remaining

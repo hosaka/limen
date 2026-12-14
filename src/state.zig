@@ -14,6 +14,7 @@ const initramfs_image = @import("initramfs/image.zig");
 const os_release = @import("os_release.zig");
 const plan = @import("plan.zig");
 const record = @import("record.zig");
+const reserve = @import("reserve.zig");
 const restore = @import("restore.zig");
 const rollback_marker = @import("rollback_marker.zig");
 const snapper = @import("snapper.zig");
@@ -643,6 +644,58 @@ pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Confi
         .initramfs = initramfs.variant(exists(io, target.root, initramfs.volatile_root)),
         .marker = marker,
     };
+}
+
+/// Reads what the store copies of the kernels in `discovery` are planned from. Only with `secure_boot` on are their
+/// files hashed. A record or rollback marker that cannot be read leaves `referenced` null, so that the kernel hook still
+/// puts a changed kernel in the menu, as it does when it leaves the snapshot entries as they are.
+pub fn readKernelStore(
+    io: Io,
+    arena: Allocator,
+    target: Target,
+    discovery: layout.Discovery,
+    config: Config,
+    space_override: ?esp_files.Space,
+    failure: *ReadFailure,
+) !plan.KernelStore {
+    var files: std.ArrayList(plan.NamedDigest) = .empty;
+    if (config.secure_boot) for (discovery.kernels) |kernel| {
+        try files.append(arena, try hashKernelFile(io, arena, target, kernel.vmlinuz, failure));
+        if (kernel.initramfs) |initramfs_file| try files.append(arena, try hashKernelFile(io, arena, target, initramfs_file, failure));
+    };
+    const listing = store.listStore(io, arena, target.esp) catch |err|
+        return noteFailure(failure, arena, &.{try espDisplayPath(arena, target, store.store_dir)}, err);
+    const esp_root = try listFiles(io, arena, target.esp, target.esp_display, failure);
+    const space = space_override orelse esp_files.space(target.esp) catch |err|
+        return noteFailure(failure, arena, &.{target.esp_display}, err);
+    return .{
+        .files = files.items,
+        .store = listing.files,
+        .referenced = referencedByState(io, arena, target, failure) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => null,
+        },
+        .free = space.free,
+        .reserve = reserve.bytes(config.reserve, layout.largestFiles(.{ .esp_files = esp_root, .versions_with_modules = &.{} })),
+    };
+}
+
+fn referencedByState(io: Io, arena: Allocator, target: Target, failure: *ReadFailure) ![]const []const u8 {
+    var referenced: std.ArrayList([]const u8) = .empty;
+    for ((try readRecords(io, arena, target, failure)).records) |*stored| {
+        try referenced.append(arena, stored.record.vmlinuz[0..store.name_len]);
+        try referenced.append(arena, stored.record.initramfs[0..store.name_len]);
+    }
+    if (try readMarker(io, arena, target, failure)) |entries| for (entries) |*entry| {
+        try referenced.append(arena, entry.digest[0..store.name_len]);
+    };
+    return referenced.items;
+}
+
+fn hashKernelFile(io: Io, arena: Allocator, target: Target, file: layout.EspFile, failure: *ReadFailure) !plan.NamedDigest {
+    const digest = store.hashFile(io, target.esp, file.name) catch |err|
+        return noteFailure(failure, arena, &.{try espDisplayPath(arena, target, file.name)}, err);
+    return .{ .name = file.name, .digest = digest, .size = file.size };
 }
 
 /// Snapshot `num`'s versions with modules. Unlike capture, a restore cannot do without them, so a modules directory

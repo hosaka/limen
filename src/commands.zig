@@ -25,6 +25,7 @@ const verify_mod = @import("verify.zig");
 const rollback = @import("rollback.zig");
 const rollback_marker = @import("rollback_marker.zig");
 const reason = @import("reason.zig").reason;
+const kernels_block = @import("kernels.zig");
 
 /// The snapshot environment of the running system, whose `snapshots_dir` lies under the root.
 pub fn snapshotEnvironment(ctx: *const Context) Allocator.Error!snapshots.Environment {
@@ -218,6 +219,21 @@ pub fn readSnapshotInput(
     };
 }
 
+/// Reads the store copies of the installed kernels when the kernels block boots them or did: with `secure_boot` on, or
+/// when the current block names store files. Otherwise, and when planning would refuse anyway, null.
+pub fn readKernelStore(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput, failure: *state.ReadFailure) !?plan_mod.KernelStore {
+    if (input.booted != .normal) return null;
+    const parsed = switch (limine_conf.parse(input.conf_text, input.macro_name)) {
+        .ok => |parsed| parsed,
+        .problem => return null,
+    };
+    if (!ctx.config.secure_boot) {
+        const names = try kernels_block.storeNames(ctx.arena, input.conf_text[parsed.kernels.start..parsed.kernels.end]);
+        if (names.len == 0) return null;
+    }
+    return try state.readKernelStore(ctx.io, ctx.arena, target, input.discovery, ctx.config, ctx.space_override, failure);
+}
+
 pub fn activeSnapshotInput(
     ctx: *const Context,
     read: state.SnapshotState,
@@ -298,6 +314,8 @@ pub fn readAndPlan(
         preface.log_suffix = std.fmt.allocPrint(ctx.arena, ", snapshot entries left as they are (could not read {s}: {s})", .{ read_failure.path, reason_text }) catch "";
         break :fallback SnapshotRead{};
     };
+    input.kernel_store = readKernelStore(ctx, target, input, &read_failure) catch |err|
+        return .{ .exit = withLogSuffix(ctx, outcome, preface.*, report.failRead(ctx, outcome, err, read_failure)) };
     const records_planned = snapshot_read.snapshots == .active;
     const largest = amendInput(ctx, &input, &snapshot_read, amend) catch
         return .{ .exit = withLogSuffix(ctx, outcome, preface.*, report.failOutOfMemory(ctx, outcome)) };

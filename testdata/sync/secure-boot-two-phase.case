@@ -66,8 +66,8 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Linux
     comment: kernel 6.18.67_1
     protocol: linux
-    path: boot():/vmlinuz-6.18.67_1
-    module_path: boot():/initramfs-6.18.67_1.img
+    path: boot():/limen/store/4dda06d531b134faa5e633931bea5494#4dda06d531b134faa5e633931bea54942e3af1419530e0722aba477ec3cf05e0a8e54ec979eafc0919e6be6bb0170e402d7a791b5061523c1d1f2d88f9a98cd3
+    module_path: boot():/limen/store/c4d8cd0e00463475c347484431ed5fb2#c4d8cd0e00463475c347484431ed5fb21076782a34633ebc436fcba7ae0d3adefb16c5577d51098782c5b84f58377c41e0d69efe357c80817771abc523358b09
     cmdline: ${CMDLINE}
 # END limen kernels
 

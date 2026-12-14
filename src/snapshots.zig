@@ -121,6 +121,10 @@ pub const Input = struct {
     restorable: []const NewFile = &.{},
     /// The digests of the kernel files the rollback marker lists, whose store files stay for `rollback --undo`.
     marker_digests: []const record.Digest = &.{},
+    /// The store files the current and the new kernels block name, which stay through every phase of the run.
+    kernel_names: []const []const u8 = &.{},
+    /// The copies of the installed kernels' files that the new kernels block names and the store lacks.
+    kernel_new: []const NewFile = &.{},
 };
 
 pub const DropReason = enum { snapshot_deleted, no_modules, store_file_missing, store_file_damaged, max_entries, reserve };
@@ -147,6 +151,8 @@ pub const Planned = struct {
 pub const Outcome = union(enum) {
     ok: Planned,
     capture_refused: struct { num: u32, reason: DropReason, missing: u64 },
+    /// The installed kernels' copies do not fit above the reserve even with every snapshot entry pruned.
+    kernel_copies_refused: struct { missing: u64 },
 };
 
 const description_limit = 60;
@@ -189,6 +195,9 @@ fn findCapture(input: Input, num: u32) ?Capture {
 fn isReferenced(input: Input, kept: []const Candidate, name: []const u8) bool {
     for (input.marker_digests) |*digest| {
         if (std.mem.eql(u8, nameOf(digest), name)) return true;
+    }
+    for (input.kernel_names) |kernel_name| {
+        if (std.mem.eql(u8, kernel_name, name)) return true;
     }
     for (kept) |*c| {
         if (std.mem.eql(u8, nameOf(&c.stored.record.vmlinuz), name)) return true;
@@ -261,30 +270,27 @@ fn replaceFiles(arena: Allocator, restores: []const NewFile, input: Input) Alloc
     return names.items;
 }
 
-fn newBytes(arena: Allocator, kept: []const Candidate, input: Input) Allocator.Error!u64 {
-    var seen: std.ArrayList([]const u8) = .empty;
-    var total: u64 = 0;
-    for (kept) |*c| {
-        if (!c.is_capture) continue;
-        for (findCapture(input, c.stored.num).?.new_files) |*f| {
-            const name = nameOf(&f.digest);
-            for (seen.items) |other| {
-                if (std.mem.eql(u8, other, name)) break;
-            } else {
-                try seen.append(arena, name);
-                total += f.size;
-            }
-        }
-    }
-    for (try restoreFiles(arena, kept, input)) |*f| {
+/// Counts what each file of `files` adds to `total`, once per store name across the calls that share `seen`.
+fn addNewBytes(arena: Allocator, seen: *std.ArrayList([]const u8), total: *u64, files: []const NewFile) Allocator.Error!void {
+    for (files) |*f| {
         const name = nameOf(&f.digest);
         for (seen.items) |other| {
             if (std.mem.eql(u8, other, name)) break;
         } else {
             try seen.append(arena, name);
-            total += f.size;
+            total.* += f.size;
         }
     }
+}
+
+fn newBytes(arena: Allocator, kept: []const Candidate, input: Input) Allocator.Error!u64 {
+    var seen: std.ArrayList([]const u8) = .empty;
+    var total: u64 = 0;
+    try addNewBytes(arena, &seen, &total, input.kernel_new);
+    for (kept) |*c| {
+        if (c.is_capture) try addNewBytes(arena, &seen, &total, findCapture(input, c.stored.num).?.new_files);
+    }
+    try addNewBytes(arena, &seen, &total, try restoreFiles(arena, kept, input));
     return total;
 }
 
@@ -391,6 +397,13 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
         try drops.append(arena, .{ .num = oldest.stored.num, .reason = .max_entries });
     }
 
+    // The installed kernels' copies come before every snapshot entry, so they must fit with all of them pruned.
+    const kernel_bytes = try newBytes(arena, &.{}, input);
+    if (kernel_bytes > 0) {
+        const available = @as(i128, input.free) + unreferencedBytes(&.{}, input) - kernel_bytes;
+        if (available < input.reserve) return .{ .kernel_copies_refused = .{ .missing = @intCast(@as(i128, input.reserve) - available) } };
+    }
+
     while (kept.items.len > 0) {
         const freed = unreferencedBytes(kept.items, input) + try replacedBytes(arena, kept.items, input);
         const available = @as(i128, input.free) + freed - try newBytes(arena, kept.items, input);
@@ -419,7 +432,7 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
 
     const restores = try restoreFiles(arena, kept.items, input);
     const replace_store = try replaceFiles(arena, restores, input);
-    const adds_files = addsFiles(kept.items, input) or restores.len > 0;
+    const adds_files = addsFiles(kept.items, input) or restores.len > 0 or input.kernel_new.len > 0;
 
     return .{ .ok = .{
         .kept = kept_records,
@@ -992,6 +1005,102 @@ test "a restore counts as new bytes and the damaged file as freed in the reserve
     try testing.expectEqualStrings(storeName('b'), short.delete_store[1]);
 }
 
+test "store files the kernels block names are kept and not counted as freed" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{snap(2, null)};
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'c', 'd') };
+    const files = [_]store.StoreFile{ file('a', 5), file('b', 7), file('c', 1), file('d', 1), file('e', 11) };
+    var in = baseInput(&snaps, &records, &files);
+    in.kernel_names = &.{ storeName('b'), storeName('e') };
+    const planned = try planOk(arena_state.allocator(), in);
+    try expectDrops(&.{1}, .snapshot_deleted, planned);
+    try testing.expectEqual(1, planned.delete_store.len);
+    try testing.expectEqualStrings(storeName('a'), planned.delete_store[0]);
+    try testing.expectEqual(5, planned.freed_bytes);
+}
+
+test "the kernel copies are refused when even pruning every entry leaves too little room" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{ snap(1, null), snap(2, null) };
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'c', 'd') };
+    const files = [_]store.StoreFile{ file('a', 10 * mib), file('b', 10 * mib), file('c', 10 * mib), file('d', 10 * mib), file('e', 5 * mib) };
+    const kernel_new = [_]NewFile{ newFile('f', 30 * mib), newFile('g', 30 * mib) };
+    var in = baseInput(&snaps, &records, &files);
+    in.kernel_names = &.{ storeName('e'), storeName('f'), storeName('g') };
+    in.kernel_new = &kernel_new;
+    in.free = 50 * mib;
+    in.reserve = 70 * mib;
+    // 50 free + 40 of the records' files - 60 of new copies = 30 of 70 MiB, the kernels' own file e stays.
+    const outcome = try plan(arena_state.allocator(), in);
+    try testing.expectEqual(40 * mib, outcome.kernel_copies_refused.missing);
+
+    in.reserve = 30 * mib;
+    const fits = try planOk(arena_state.allocator(), in);
+    try expectDrops(&.{ 1, 2 }, .reserve, fits);
+    try testing.expectEqual(4, fits.delete_store.len);
+    try testing.expectEqual(60 * mib, fits.new_bytes);
+}
+
+test "snapshot entries are pruned before the kernel copies" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var snaps: [4]Snapshot = undefined;
+    var records: [4]store.Stored = undefined;
+    var files: [8]store.StoreFile = undefined;
+    reserveFixture(&snaps, &records, &files);
+    const kernel_new = [_]NewFile{ newFile('y', 30 * mib), newFile('z', 30 * mib) };
+    var in = baseInput(&snaps, &records, &files);
+    in.kernel_names = &.{ storeName('y'), storeName('z') };
+    in.kernel_new = &kernel_new;
+    in.free = 100 * mib;
+    in.reserve = 100 * mib;
+    // Each pruned entry frees its two 50 MiB files: 100 + 100 - 60 holds the reserve after the first.
+    const planned = try planOk(arena_state.allocator(), in);
+    try expectDrops(&.{1}, .reserve, planned);
+    try testing.expectEqual(60 * mib, planned.new_bytes);
+}
+
+test "kernel copies a capture shares count once" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const snaps = [_]Snapshot{snap(5, null)};
+    const new_files = [_]NewFile{ newFile('c', 10 * mib), newFile('d', 20 * mib) };
+    const captures = [_]Capture{.{ .num = 5, .record = storedRecord(5, 'c', 'd').record, .new_files = &new_files }};
+    const kernel_new = [_]NewFile{ newFile('c', 10 * mib), newFile('d', 20 * mib), newFile('e', 4 * mib) };
+    var in = baseInput(&snaps, &.{}, &.{});
+    in.captures = &captures;
+    in.kernel_names = &.{ storeName('c'), storeName('d'), storeName('e') };
+    in.kernel_new = &kernel_new;
+    in.free = 34 * mib;
+    const planned = try planOk(arena_state.allocator(), in);
+    try testing.expectEqual(34 * mib, planned.new_bytes);
+    try testing.expectEqual(1, planned.kept.len);
+    try testing.expectEqual(0, planned.drops.len);
+}
+
+test "kernel copies that land while other store files go need two phases" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const snaps = [_]Snapshot{snap(2, null)};
+    const records = [_]store.Stored{ storedRecord(1, 'a', 'b'), storedRecord(2, 'c', 'd') };
+    const files = [_]store.StoreFile{ file('a', 1), file('b', 1), file('c', 1), file('d', 1) };
+    const kernel_new = [_]NewFile{newFile('e', 1)};
+    var in = baseInput(&snaps, &records, &files);
+    in.kernel_names = &.{storeName('e')};
+    in.kernel_new = &kernel_new;
+    const planned = try planOk(arena, in);
+    const interim = planned.interim_entries.?;
+    try testing.expect(std.mem.find(u8, interim, "//2  ") != null);
+
+    var nothing_deleted = baseInput(&snaps, records[1..], files[2..]);
+    nothing_deleted.kernel_names = &.{storeName('e')};
+    nothing_deleted.kernel_new = &kernel_new;
+    try testing.expect((try planOk(arena, nothing_deleted)).interim_entries == null);
+}
+
 test "invalid metadata keeps the record without an entry" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -1272,7 +1381,7 @@ test "a subvolume that only starts with the snapshots prefix is not a snapshot" 
     try testing.expectEqual(@as(?u32, 4), snapshotNumber("/4/snapshot", "/"));
 }
 
-test "fuzz: a restoring plan keeps only records whose files are intact or restored and writes no interim entry for them" {
+test "fuzz: a plan keeps the kernels' store files and only records whose files are intact or restored, with no interim entry for them" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     try testing.fuzz({}, fuzzRestorePlan, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
@@ -1313,7 +1422,33 @@ fn fuzzRestorePlan(_: void, smith: *testing.Smith) anyerror!void {
     input.free = drawSize(smith);
     input.reserve = drawSize(smith);
 
-    const planned = (try plan(arena, input)).ok;
+    const kernel_letters = "aefg";
+    var kernel_names: std.ArrayList([]const u8) = .empty;
+    var kernel_new: std.ArrayList(NewFile) = .empty;
+    for (kernel_letters) |letter| {
+        if (!smith.value(bool)) continue;
+        try kernel_names.append(arena, storeName(letter));
+        if (!inStore(input, storeName(letter))) try kernel_new.append(arena, newFile(letter, drawSize(smith)));
+    }
+    input.kernel_names = kernel_names.items;
+    input.kernel_new = kernel_new.items;
+
+    var kernel_bytes: u64 = 0;
+    for (input.kernel_new) |f| kernel_bytes += f.size;
+    const room_for_kernels = @as(i128, input.free) + unreferencedBytes(&.{}, input) - kernel_bytes;
+    const planned = switch (try plan(arena, input)) {
+        .ok => |planned| planned,
+        .kernel_copies_refused => |refused| {
+            try testing.expect(kernel_bytes > 0);
+            try testing.expectEqual(@as(i128, input.reserve) - room_for_kernels, refused.missing);
+            return;
+        },
+        .capture_refused => unreachable,
+    };
+    if (kernel_bytes > 0) try testing.expect(room_for_kernels >= input.reserve);
+    for (planned.delete_store) |deleted| {
+        for (input.kernel_names) |name| try testing.expect(!std.mem.eql(u8, deleted, name));
+    }
 
     for (planned.replace_store) |name| {
         try testing.expect(isDamaged(input, name));

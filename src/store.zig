@@ -193,9 +193,17 @@ pub fn moveIn(io: Io, src: Dir, src_name: []const u8, store: Dir, digest: record
 }
 
 pub const StoreFile = struct { name: []const u8, size: u64 };
+
+// A store file of the same size is taken to be the same file, so the common capture writes nothing (spec 8.4).
+pub fn hasFile(files: []const StoreFile, name: []const u8, size: u64) bool {
+    for (files) |f| {
+        if (std.mem.eql(u8, f.name, name) and f.size == size) return true;
+    }
+    return false;
+}
 pub const Listing = struct { files: []const StoreFile, temporary: []const []const u8 };
 
-fn isStoreName(name: []const u8) bool {
+pub fn isStoreName(name: []const u8) bool {
     if (name.len != name_len) return false;
     for (name) |c| if (!std.ascii.isDigit(c) and (c < 'a' or c > 'f')) return false;
     return true;

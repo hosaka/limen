@@ -137,6 +137,8 @@ fn prepare(ctx: *const Context, mode: Mode, target: state.Target, conf: state.Co
         .active => |active| active,
         .copy, .empty => return .{ .exit = outcome.refuse(ctx, mode, no_block, .{conf.display}) },
     };
+    input.kernel_store = commands.readKernelStore(ctx, target, input, &read_failure) catch |err|
+        return .{ .exit = report.failRead(ctx, outcome, err, read_failure) };
     return .{ .ready = .{ .input = input, .snapshots = snapshot_input, .largest = snapshot_read.largest } };
 }
 
@@ -279,7 +281,8 @@ const CaptureJob = struct {
         }
         if (picked.items.len == 0) return .{ .exit = reportAlready(ctx, already.items, outcome) };
 
-        const hashing = hashSources(ctx, target, ready.snapshots, picked.items, outcome) catch |err| switch (err) {
+        const hashed_kernels: []const plan_mod.NamedDigest = if (ready.input.kernel_store) |kernel_store| kernel_store.files else &.{};
+        const hashing = hashSources(ctx, target, ready.snapshots, hashed_kernels, picked.items, outcome) catch |err| switch (err) {
             error.Reported => return .{ .exit = .failure },
             error.OutOfMemory => return .{ .exit = report.failOutOfMemory(ctx, outcome) },
         };
@@ -355,11 +358,13 @@ const CaptureJob = struct {
     const Hashing = union(enum) { hashed: Hashed, refused: []const u8 };
 
     // The sources are hashed here, reading only, so that the plan knows what the store lacks; the copy hashes them
-    // again and fails if they changed in between (spec 8.4).
+    // again and fails if they changed in between (spec 8.4). The files of the kernels block's copies are hashed
+    // already, in `hashed_kernels`.
     fn hashSources(
         ctx: *const Context,
         target: state.Target,
         input: snapshots.Input,
+        hashed_kernels: []const plan_mod.NamedDigest,
         picked: []const Picked,
         outcome: *Outcome,
     ) error{ Reported, OutOfMemory }!Hashing {
@@ -374,13 +379,13 @@ const CaptureJob = struct {
             var new_files: std.ArrayList(snapshots.NewFile) = .empty;
             var new_bytes: u64 = 0;
             for (sources, &digests, 0..) |source, *digest, i| {
-                digest.* = store.hashFile(ctx.io, target.esp, source.name) catch |err| {
+                digest.* = hashedDigest(hashed_kernels, source.name) orelse store.hashFile(ctx.io, target.esp, source.name) catch |err| {
                     const path = state.espDisplayPath(ctx.arena, target, source.name) catch source.name;
                     _ = report.failRead(ctx, outcome, err, .{ .path = path, .err = err });
                     return error.Reported;
                 };
                 const name = digest[0..store.name_len];
-                if (storeHasFile(store_files, name, source.size)) continue;
+                if (store.hasFile(store_files, name, source.size)) continue;
                 if (i == initramfs_source and input.initramfs == .systemd) {
                     if (try overlayRefusal(ctx, target, p, source.name, outcome)) |why| return .{ .refused = why };
                 }
@@ -404,6 +409,13 @@ const CaptureJob = struct {
 
     const initramfs_source = 1;
 
+    fn hashedDigest(hashed: []const plan_mod.NamedDigest, name: []const u8) ?record.Digest {
+        for (hashed) |file| {
+            if (std.mem.eql(u8, file.name, name)) return file.digest;
+        }
+        return null;
+    }
+
     /// Why the initramfs of a new capture cannot boot a snapshot entry, when it cannot.
     fn overlayRefusal(ctx: *const Context, target: state.Target, p: Picked, name: []const u8, outcome: *Outcome) error{ Reported, OutOfMemory }!?[]const u8 {
         var failure: state.ReadFailure = undefined;
@@ -423,14 +435,6 @@ const CaptureJob = struct {
         };
     }
 };
-
-// A store file of the same size is taken to be the same file, so the common capture writes nothing (spec 8.4).
-fn storeHasFile(store_files: []const store.StoreFile, name: []const u8, size: u64) bool {
-    for (store_files) |f| {
-        if (std.mem.eql(u8, f.name, name) and f.size == size) return true;
-    }
-    return false;
-}
 
 fn contains(names: []const []const u8, name: []const u8) bool {
     for (names) |other| {

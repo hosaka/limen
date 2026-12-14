@@ -49,6 +49,30 @@ Microcode comes from the initramfs (mkinitcpio's `microcode` hook, dracut's defa
 
 limine-entry-tool and limine-snapper-sync are not compatible with limen and must not be used together.
 
+## Setting up on CachyOS
+
+CachyOS is set up like Arch, with a few differences. Its installer sets up Limine with limine-mkinitcpio-hook, which includes limine-entry-tool, and with limine-snapper-sync. These are not compatible with limen and must not be used together. Before Arch's steps, disable limine-snapper-sync's service, delete the installer's mkinitcpio drop-in for their initramfs hook, and remove both packages:
+
+```sh
+sudo systemctl disable --now limine-snapper-sync.service
+sudo rm /etc/mkinitcpio.conf.d/10-limine-snapper-sync.conf
+sudo pacman -R limine-snapper-sync limine-mkinitcpio-hook
+```
+
+Then move snapper's `/.snapshots`, which CachyOS nests in `@`, into a top-level `@snapshots` with the commands under [Rolling back to a snapshot](#rolling-back-to-a-snapshot).
+
+In Arch's step 3, the ESP is already at `/boot`. Install both kernels again, so that mkinitcpio's hook writes them to the ESP root:
+
+```sh
+sudo pacman -S linux-cachyos linux-cachyos-lts
+```
+
+After Arch's step 4, delete the installer's `default_entry: 2` and `remember_last_entry: yes`, which `limen init` warns about, so that Limine boots limen's entry, the first in the menu:
+
+```sh
+sudo sed -i -e '/^default_entry:/d' -e '/^remember_last_entry:/d' /boot/limine.conf
+```
+
 ## Files in dist/
 
 The build does not install anything outside the binary. Deploy these files yourself:

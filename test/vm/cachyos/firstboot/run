@@ -1,0 +1,32 @@
+#!/bin/bash
+set -euo pipefail
+exec >/dev/console 2>&1
+
+# The script powers the VM off when it succeeds, the unit when it fails. Without the done line the build fails.
+trap 'echo "limen-firstboot: failed: $BASH_COMMAND"' ERR
+
+# The installer runs limine-install on the target (src/modules/bootloader/main.py), which adds the firmware entry
+# "Limine" for \EFI\limine\limine_x64.efi. The build's chroot has no EFI variables for it. The entry is what matters
+# for the scenarios, so efibootmgr adds it when limine-install fails, and the build reports that.
+if ! limine-install; then
+  echo "limen-firstboot: limine-install failed"
+  efibootmgr --create --disk /dev/vda --part 1 --label Limine --loader '\EFI\limine\limine_x64.efi'
+fi
+efibootmgr
+pacman-key --init
+pacman-key --populate
+# The build's chroot named the VM's drivers for an initramfs built on other hardware. Here autodetect sees the VM's.
+rm /etc/mkinitcpio.conf.d/10-limen-vm.conf
+limine-update
+# systemd made them at this boot, nested in @, and the README's steps replace them.
+for path in /var/lib/machines /var/lib/portables; do
+  btrfs subvolume show "$path" >/dev/null
+done
+# This boot has no network, like the scenarios, which install these again with pacman -S: the image's databases and
+# pacman's cache have to resolve and verify them on their own.
+pacman -Sw --noconfirm --noprogressbar linux-cachyos linux-cachyos-lts limine
+# pacman-key's gpg left its daemons running in this unit, and the unit's stop would otherwise have to kill them.
+gpgconf --homedir /etc/pacman.d/gnupg --kill all
+echo "limen-firstboot: done"
+# Power off from here rather than through SuccessAction=, which waits until the unit has stopped.
+systemctl poweroff --no-block

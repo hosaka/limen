@@ -1,0 +1,10 @@
+[Unit]
+Description=Finish the limen test image
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/limen-firstboot
+FailureAction=poweroff
+
+[Install]
+WantedBy=multi-user.target

@@ -205,7 +205,7 @@ The Arch scenarios are in `test/vm/arch/scenarios/`:
   `limine.conf` as they were and the hook reports no failure.
 - `limine-upgrade`: reinstalling `limine` runs the hook, which copies `BOOTX64.EFI` over the ESP's differing one.
   A second reinstall leaves the ESP's file and `limine.conf` as they were, and the VM reboots.
-- `limine-binaries`: with `limine.conf` next to the ESP's root and no `BOOTX64.EFI` beside it, `limen verify` reports
+- `limine-binaries`: with `limine.conf` at the ESP's root and no `BOOTX64.EFI` beside it, `limen verify` reports
   the two changed copies of Limine's binary, in `EFI/BOOT` and `EFI/limine`, and counts them in its summary.
   Reinstalling `limine` updates both and leaves another `.efi` file alone, and the VM reboots through the firmware
   entry for `limine_x64.efi`.

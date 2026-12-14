@@ -54,11 +54,18 @@ test "no CPU type without MZ or with the PE header outside the file" {
     std.mem.writeInt(u32, far[pe_offset_at..][0..4], 0xFFFF_FFF0, .little);
     try testing.expect(limineMachine(far) == null);
 
-    const near_end = try state.allocator().dupe(u8, image);
-    std.mem.writeInt(u32, near_end[pe_offset_at..][0..4], @intCast(image.len - 5), .little);
-    try testing.expect(limineMachine(near_end) == null);
-
     try testing.expect(limineMachine(image[0..0x3B]) == null);
+}
+
+test "no CPU type when the machine field runs past the end" {
+    var state = arena();
+    defer state.deinit();
+    const image = try test_support.peImage(state.allocator(), 0x8664, true, "v1");
+    for ([_][]const u8{ signature ++ "x", signature }) |tail| {
+        const truncated = try std.mem.concat(state.allocator(), u8, &.{ image, tail });
+        std.mem.writeInt(u32, truncated[pe_offset_at..][0..4], @intCast(image.len), .little);
+        try testing.expect(limineMachine(truncated) == null);
+    }
 }
 
 test "fuzz: Limine binary recognition" {
@@ -74,7 +81,7 @@ fn fuzzLimineMachine(_: void, smith: *testing.Smith) anyerror!void {
         @memcpy(buf[0..2], "MZ");
         const pe_at = smith.valueRangeAtMost(u32, 0, @intCast(len));
         std.mem.writeInt(u32, buf[pe_offset_at..][0..4], pe_at, .little);
-        if (pe_at + 6 <= len and smith.value(bool)) @memcpy(buf[pe_at..][0..signature.len], signature);
+        if (pe_at + 4 <= len and smith.value(bool)) @memcpy(buf[pe_at..][0..signature.len], signature);
         if (smith.value(bool) and len >= 0x40 + marker.len) @memcpy(buf[len - marker.len ..][0..marker.len], marker);
     }
     const bytes = buf[0..len];

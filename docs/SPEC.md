@@ -2073,7 +2073,8 @@ enough to accept for now.
   `tree` with their dependencies, all checked against the Arch Linux keyring. Images are built on the privileged CI
   runner (loop devices) only when their recipe changes; each test run boots one through a throwaway overlay and
   needs only QEMU. CI runs on a self-hosted Forgejo runner with nested virtualization. The harness is described in
-  docs/superpowers/specs/2026-12-08-vm-test-harness-design.md.
+  docs/superpowers/specs/2026-12-08-vm-test-harness-design.md. CachyOS was checked once on a local image built from
+  CachyOS's installer defaults. Its recipe is in git history (`git log --diff-filter=D -- test/vm/cachyos`).
 
 ## 14. Milestones
 
@@ -2246,6 +2247,16 @@ the refusal of `restore-kernels` in a normal boot:
   directories as the README says, the rollback warns about no nested subvolume, the boot after it makes none, and
   `--finish` needs nothing moved. `restore-kernels` refuses in a normal boot and without `--force` replaces nothing,
   and `verify --repair` restores a damaged store kernel from the ESP.
+
+**M9: CachyOS.** The README's CachyOS setup, with the Limine binaries found anywhere under `<esp>/EFI/` and next to
+limine.conf, each paired with the CPU type of the binary it replaces, `snapshots_dir` required to be a btrfs
+subvolume for snapshot support, and the README's commands for moving nested snapshots, which `rollback` points at
+when it refuses them. Acceptance:
+
+- in the Arch VM, `limine-binaries` and `rollback-nested-snapshots` pass, and every other Arch and Void scenario
+  still passes;
+- once, on the local CachyOS image, `readme-setup` and `readme-rollback` passed;
+- `zig build test` and `just lint` are clean.
 
 ## 15. Later
 

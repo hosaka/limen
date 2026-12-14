@@ -5,6 +5,8 @@ conf=/boot/limine.conf
 package_efi=/usr/share/limine/BOOTX64.EFI
 binaries="/boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/limine/limine_x64.efi"
 
+# An installed CachyOS that has had a kernel upgrade lacks them, so the README's reinstall has to write them.
+vm_ok "rm -f /boot/vmlinuz-linux-cachyos* /boot/initramfs-linux-cachyos*.img /etc/mkinitcpio.d/linux-cachyos*.preset"
 cachyos_readme_setup
 
 # pacman prints a failed hook as an error line and still exits 0.

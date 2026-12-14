@@ -38,7 +38,7 @@ pub const help_text =
     \\
     \\Commands:
     \\  sync                 Rebuild limine.conf from the current state: update the EFI
-    \\                       binary and render the kernels and snapshots blocks.
+    \\                       binaries and render the kernels and snapshots blocks.
     \\  list                 Show the ESP, limine.conf, the installed kernels, the
     \\                       snapshots with and without entries and the store's size.
     \\                       --all also shows every entry of limine.conf in
@@ -56,7 +56,7 @@ pub const help_text =
     \\                       rollback. --force replaces a different file with the same
     \\                       name.
     \\  verify               Re-hash the store files of the snapshot entries and check
-    \\                       the kernel files and the EFI binary. --repair restores
+    \\                       the kernel files and the EFI binaries. --repair restores
     \\                       damaged store files from matching ESP files, drops the
     \\                       entries it cannot repair and does what sync does.
     \\  rollback [<N>]       Make a writable copy of snapshot N the root subvolume,

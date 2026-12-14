@@ -1767,7 +1767,7 @@ A sketch to start from; refine names and output while implementing, but keep the
 limen [options] <command> [arguments]
 
 Commands:
-  sync                 Rebuild limine.conf from the current state: update the EFI binary, render the
+  sync                 Rebuild limine.conf from the current state: update the EFI binaries, render the
                        kernels and snapshots blocks, drop records of deleted snapshots, prune to
                        max_entries and the space reserve, delete unreferenced store files.
   list                 Show kernels, snapshots with and without entries, store size, ESP free space
@@ -1784,7 +1784,7 @@ Commands:
                        kernel entries match N's modules, for a rollback. --force replaces a
                        different file with the same name.
   verify               Re-hash the store files of the snapshot entries and check the kernel files
-                       and the EFI binary. --repair restores damaged store files from matching ESP
+                       and the EFI binaries. --repair restores damaged store files from matching ESP
                        files, drops the entries it cannot repair and does what sync does.
   rollback [<N>]       Make a writable copy of snapshot N the root subvolume, keep the old root as
                        <root>.old and restore N's kernels (without N: the booted snapshot).

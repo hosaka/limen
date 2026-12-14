@@ -101,13 +101,13 @@ limen [options] <command>
 
 | Command                        | Purpose                                                              |
 | ------------------------------ | -------------------------------------------------------------------- |
-| `sync`                         | Rebuild limine.conf: update the EFI binary and render the kernels and snapshots blocks. |
+| `sync`                         | Rebuild limine.conf: update the EFI binaries and render the kernels and snapshots blocks. |
 | `list`                         | Show the ESP, limine.conf, the kernels, the snapshots and the store. |
 | `init`                         | Add the kernels block, the command line macro and, where snapshot entries can work, the snapshots block to limine.conf. |
 | `capture <N>...`               | Give snapper snapshot N an entry: store its kernel and initramfs on the ESP and add the entry. |
 | `eliminate <N>...`             | Remove the entry of snapshot N. The snapshot itself is kept.         |
 | `restore-kernels <N>`          | Copy snapshot N's kernel and initramfs back to the ESP root and make the kernel entries match N's modules, for a rollback done by hand, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
-| `verify`                       | Re-read the store files of the snapshot entries from the ESP and check the kernel files and the EFI binary, see [Checking the store](#checking-the-store). |
+| `verify`                       | Re-read the store files of the snapshot entries from the ESP and check the kernel files and the EFI binaries, see [Checking the store](#checking-the-store). |
 | `rollback [<N>]`               | Make snapshot N the root subvolume again, keep the old root as `<root>.old` and restore N's kernels, see [Rolling back to a snapshot](#rolling-back-to-a-snapshot). |
 | `scan`                         | Print a Limine entry for each other system in the firmware's boot menu, to paste into limine.conf, see [Dual boot](#dual-boot). |
 | `kernel-hook [<argument>...]`  | Entry point for kernel hook scripts, not meant to be typed.          |

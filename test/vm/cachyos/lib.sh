@@ -33,9 +33,11 @@ cachyos_readme_setup() {
   arch_assert_hook_clean || return
   # The removal rebuilds the initramfs with Arch's hook, which fails while a drop-in names a hook that is gone.
   [[ $VM_STDOUT$VM_STDERR != *ERROR* ]] || fail "removing the packages printed an error: $VM_STDOUT $VM_STDERR" || return
+  vm_ok "yes | pacman -S linux-cachyos linux-cachyos-lts" || return
+  # shellcheck disable=SC2034 # readme-setup.sh checks it
+  cachyos_reinstall_output=$VM_STDOUT$'\n'$VM_STDERR
   arch_move_snapshots_out || return
   arch_install_hook || return
-  vm_ok "yes | pacman -S linux-cachyos linux-cachyos-lts" || return
   vm_ok "limen init" || return
   vm_ok "limen sync" || return
   vm_ok "sed -i -e '/^default_entry:/d' -e '/^remember_last_entry:/d' /boot/limine.conf" || return

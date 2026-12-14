@@ -59,15 +59,15 @@ sudo rm /etc/mkinitcpio.conf.d/10-limine-snapper-sync.conf
 sudo pacman -R limine-snapper-sync limine-mkinitcpio-hook
 ```
 
-Then move snapper's `/.snapshots`, which CachyOS nests in `@`, into a top-level `@snapshots` with the commands under [Rolling back to a snapshot](#rolling-back-to-a-snapshot).
-
-In Arch's step 3, the ESP is already at `/boot`. Install both kernels again, so that mkinitcpio's hook writes them to the ESP root:
+Removing limine-mkinitcpio-hook unmasks mkinitcpio's own pacman hook, and installing both kernels again makes that hook write them to the ESP root:
 
 ```sh
 sudo pacman -S linux-cachyos linux-cachyos-lts
 ```
 
-After Arch's step 4, delete the installer's `default_entry: 2` and `remember_last_entry: yes`, which `limen init` warns about, so that Limine boots limen's entry, the first in the menu:
+Then move snapper's `/.snapshots`, which CachyOS nests in `@`, into a top-level `@snapshots` with the commands under [Rolling back to a snapshot](#rolling-back-to-a-snapshot).
+
+The ESP is already at `/boot`, as Arch's step 3 needs. After Arch's step 4, delete the installer's `default_entry: 2` and `remember_last_entry: yes`, which `limen init` warns about, so that Limine boots limen's entry, the first in the menu:
 
 ```sh
 sudo sed -i -e '/^default_entry:/d' -e '/^remember_last_entry:/d' /boot/limine.conf

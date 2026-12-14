@@ -7,6 +7,10 @@ binaries="/boot/EFI/BOOT/BOOTX64.EFI /boot/EFI/limine/limine_x64.efi"
 
 cachyos_readme_setup
 
+# pacman prints a failed hook as an error line and still exits 0.
+reinstall_errors=$(grep -i error <<<"${cachyos_reinstall_output:?}" || true)
+assert_eq "" "$reinstall_errors" "the error lines of the kernels' reinstall"
+
 vm_run "mkinitcpio -P 2>&1"
 assert_eq 0 "$VM_STATUS" "the status of mkinitcpio -P: $VM_STDOUT"
 errors=$(grep -e ERROR -e 'cannot be found' <<<"$VM_STDOUT" || true)

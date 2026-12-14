@@ -138,14 +138,14 @@ fn checkKernelFiles(ctx: *const Context, esp_root: []const layout.EspFile) Alloc
     return .{ .empty = empty.items, .kernels = versions.items.len };
 }
 
-const EfiFindings = struct { checks: []const verify_mod.EfiCheck, missing_dir: ?[]const u8, unreadable: []const plan_mod.Unreadable };
-const no_efi: EfiFindings = .{ .checks = &.{}, .missing_dir = null, .unreadable = &.{} };
+const EfiFindings = struct { checks: []const verify_mod.EfiCheck, dir_problem: ?plan_mod.EfiDirProblem, unreadable: []const plan_mod.Unreadable };
+const no_efi: EfiFindings = .{ .checks = &.{}, .dir_problem = null, .unreadable = &.{} };
 
 fn checkEfi(ctx: *const Context, target: state.Target, conf: state.Conf, failure: *state.ReadFailure) !EfiFindings {
     const read = try state.readEfiBinaries(ctx.io, ctx.arena, target, conf, ctx.config.efi_dir, true, failure);
     const checks = try ctx.arena.alloc(verify_mod.EfiCheck, read.binaries.len);
     for (read.binaries, checks) |binary, *check| check.* = .{ .path = binary.path, .source = binary.source, .differs = binary.differs };
-    return .{ .checks = checks, .missing_dir = read.missing_dir, .unreadable = read.unreadable };
+    return .{ .checks = checks, .dir_problem = read.dir_problem, .unreadable = read.unreadable };
 }
 
 pub fn readFindings(ctx: *const Context, target: state.Target, conf: ?state.Conf, env: snapshots.Environment, failure: *state.ReadFailure) !verify_mod.Findings {
@@ -164,7 +164,7 @@ pub fn readFindings(ctx: *const Context, target: state.Target, conf: ?state.Conf
         .empty = kernel_files.empty,
         .kernels = kernel_files.kernels,
         .efi = efi.checks,
-        .efi_dir_missing = efi.missing_dir,
+        .efi_dir_problem = efi.dir_problem,
         .efi_unreadable = efi.unreadable,
     };
 }
@@ -207,9 +207,7 @@ pub fn verify(ctx: *const Context, repair: bool) Exit {
     };
     const paths = reportPaths(target);
     const repairable: verify_mod.Repairable = .{ .store = storeRepairable(ctx, target, env), .efi = env.booted == .normal };
-    if (findings.efi_dir_missing) |dir| {
-        ctx.err.print("limen: warning: efi_dir {s} does not exist, the EFI binary was not checked\n", .{dir}) catch {};
-    }
+    report.warnEfiDir(ctx.err, findings.efi_dir_problem, "checked");
     report.warnEfiUnreadable(ctx.err, findings.efi_unreadable);
     verify_mod.writeReport(ctx.out, findings, paths, repairable) catch return .failure;
     return if (verify_mod.problemCount(findings) > 0) .failure else .ok;

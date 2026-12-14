@@ -14,6 +14,9 @@ pub const EfiBinary = struct { path: []const u8, source: []const u8, package_byt
 /// A file or directory that could not be read while looking for EFI binaries, by its display path.
 pub const Unreadable = struct { path: []const u8, kind: enum { file, directory }, err: anyerror };
 
+/// An `efi_dir` that no EFI binary could come from, by its display path.
+pub const EfiDirProblem = struct { dir: []const u8, kind: enum { missing, no_limine } };
+
 /// What becomes of the snapshots block: `copy` leaves it, the records and the store as they are (support inactive,
 /// or no snapshots pair), `empty` renders it empty (`snapshots = off`), `active` plans it.
 pub const Snapshots = union(enum) { copy, empty, active: snapshots.Input };
@@ -24,8 +27,7 @@ pub const SyncInput = struct {
     title: []const u8,
     discovery: layout.Discovery,
     efi: []const EfiBinary,
-    /// The display path of a configured `efi_dir` that does not exist.
-    efi_dir_missing: ?[]const u8 = null,
+    efi_dir_problem: ?EfiDirProblem = null,
     efi_unreadable: []const Unreadable = &.{},
     booted: snapshots.Booted = .normal,
     snapshots: Snapshots = .copy,

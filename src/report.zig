@@ -470,10 +470,18 @@ fn printInputWarnings(ctx: *const Context, target: state.Target, input: plan_mod
             ctx.err.print("limen: warning: kernel {s} has no initramfs, its entry boots without one\n", .{kernel.version}) catch {};
         }
     }
-    if (input.efi_dir_missing) |dir| {
-        ctx.err.print("limen: warning: efi_dir {s} does not exist, the EFI binary was not updated\n", .{dir}) catch {};
-    }
+    warnEfiDir(ctx.err, input.efi_dir_problem, "updated");
     warnEfiUnreadable(ctx.err, input.efi_unreadable);
+}
+
+/// `not_done` names what was not done to the EFI binaries, `updated` or `checked`.
+pub fn warnEfiDir(w: *Io.Writer, problem: ?plan_mod.EfiDirProblem, not_done: []const u8) void {
+    const found = problem orelse return;
+    const what = switch (found.kind) {
+        .missing => "does not exist",
+        .no_limine => "holds no Limine binary",
+    };
+    w.print("limen: warning: efi_dir {s} {s}, the EFI binaries were not {s}\n", .{ found.dir, what, not_done }) catch {};
 }
 
 pub fn warnEfiUnreadable(w: *Io.Writer, unreadable: []const plan_mod.Unreadable) void {

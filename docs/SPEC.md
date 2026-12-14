@@ -580,8 +580,11 @@ limen: warning: could not list /boot/EFI/Vendor (permission denied), its files w
 
 **Settings.** This runs on every `sync`, kernel hook and snapper plugin run, with `update_efi = yes`, the default.
 `update_efi = no` turns it all off. A configured `efi_dir` that does not exist gets the warning `limen: warning:
-efi_dir <path> does not exist, the EFI binary was not updated`, and the rest of the sync goes on. A missing default
-`efi_dir` is quiet.
+efi_dir <path> does not exist, the EFI binaries were not updated`, and the rest of the sync goes on. A missing default
+`efi_dir` is quiet, as on a system whose Limine was not installed from a package. An `efi_dir` that exists but holds
+no Limine binary, configured or the default, gets `limen: warning: efi_dir <path> holds no Limine binary, the EFI
+binaries were not updated`. That is a wrong path, or a limine package that no longer ships the binaries limen
+recognises, and either way nothing would keep the ESP's binaries current.
 
 **What it costs.** Each run reads every `.efi` under `EFI/`, which on an ESP shared with Windows is a few MB. Several
 Linux systems sharing one ESP, each with its own Limine, would all get this system's Limine. One Limine per ESP is the
@@ -1191,8 +1194,9 @@ damage earlier, and `verify --repair` fixes what it can.
   the message says that the next `sync` replaces the file. The summary counts every Limine binary that has a packaged
   binary of its type. A candidate that cannot be read, or a directory that cannot be listed, gets the warning of
   section 6.4 and counts no problem, because limen cannot tell whether it is Limine and `--repair` could not fix it.
-  A configured `efi_dir` that does not exist gets a warning, as in `sync`, and the EFI binaries are not checked. In a
-  snapshot boot this check is left out, because `efi_dir` is then the snapshot's.
+  A configured `efi_dir` that does not exist, or an `efi_dir` that holds no Limine binary, gets the warning of `sync`,
+  ending in `were not checked`, and the EFI binaries are not checked. In a snapshot boot this check is left out,
+  because `efi_dir` is then the snapshot's.
 
 **The report** comes from the reading step alone, not from a plan. For each record, the reading step hashes its
 store files, and for a record with a damaged or missing one, the ESP files its kernel would be restored from,

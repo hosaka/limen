@@ -31,7 +31,7 @@ pub const Findings = struct {
     empty: []const EmptyFile,
     kernels: usize,
     efi: []const EfiCheck,
-    efi_dir_missing: ?[]const u8 = null,
+    efi_dir_problem: ?plan.EfiDirProblem = null,
     efi_unreadable: []const plan.Unreadable = &.{},
 };
 pub const Paths = struct { esp: []const u8 };

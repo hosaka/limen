@@ -36,6 +36,6 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 --- config
 efi_dir = /opt/limine/bin
 --- stderr
-limen: warning: efi_dir /opt/limine/bin does not exist, the EFI binary was not checked
+limen: warning: efi_dir /opt/limine/bin does not exist, the EFI binaries were not checked
 --- stdout
 limen: checked 4 store files (0 MiB) and 2 kernels: no problems

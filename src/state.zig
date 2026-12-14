@@ -249,7 +249,7 @@ fn readInstalled(io: Io, arena: Allocator, dir: Dir, name: []const u8, from_devi
     };
 }
 
-pub const EfiRead = struct { binaries: []const plan.EfiBinary, missing_dir: ?[]const u8, unreadable: []const plan.Unreadable };
+pub const EfiRead = struct { binaries: []const plan.EfiBinary, dir_problem: ?plan.EfiDirProblem, unreadable: []const plan.Unreadable };
 
 /// The display path of the directory the EFI binaries come from, `efi_dir` or the default.
 fn efiDirDisplay(arena: Allocator, root_display: []const u8, efi_dir: ?[]const u8) Allocator.Error![]const u8 {
@@ -356,17 +356,18 @@ fn byPath(_: void, a: plan.Unreadable, b: plan.Unreadable) bool {
 
 /// Pairs every Limine binary under `EFI/` and next to limine.conf with the packaged binary of its CPU type. One
 /// without such a packaged binary is left out, and so is every file that is not Limine. A missing `efi_dir` gives no
-/// binaries, and is reported in `missing_dir` only when `efi_dir` names it, so that a typo does not pass silently
-/// while a system without the default directory stays quiet.
+/// binaries, and is reported in `dir_problem` only when `efi_dir` names it, so that a typo does not pass silently
+/// while a system without the default directory stays quiet. An `efi_dir` that exists but holds no Limine binary is
+/// reported in both cases, because the directory is there and still nothing would keep the ESP's binaries current.
 pub fn readEfiBinaries(io: Io, arena: Allocator, target: Target, conf: Conf, efi_dir: ?[]const u8, from_device: bool, failure: *ReadFailure) !EfiRead {
     const source_display = try efiDirDisplay(arena, target.root_display, efi_dir);
     const maybe_source_dir = openDirIfPresent(io, target.root, relative(efi_dir orelse config_file.default_efi_dir)) catch |err|
         return noteFailure(failure, arena, &.{source_display}, err);
     const source_dir = maybe_source_dir orelse
-        return .{ .binaries = &.{}, .missing_dir = if (efi_dir != null) source_display else null, .unreadable = &.{} };
+        return .{ .binaries = &.{}, .dir_problem = if (efi_dir != null) .{ .dir = source_display, .kind = .missing } else null, .unreadable = &.{} };
     defer source_dir.close(io);
     const packaged = try readPackaged(io, arena, source_dir, source_display, failure);
-    if (packaged.len == 0) return .{ .binaries = &.{}, .missing_dir = null, .unreadable = &.{} };
+    if (packaged.len == 0) return .{ .binaries = &.{}, .dir_problem = .{ .dir = source_display, .kind = .no_limine }, .unreadable = &.{} };
 
     var found = try findCandidates(io, arena, target, conf);
     var binaries: std.ArrayList(plan.EfiBinary) = .empty;
@@ -388,7 +389,7 @@ pub fn readEfiBinaries(io: Io, arena: Allocator, target: Target, conf: Conf, efi
         });
     }
     std.mem.sort(plan.Unreadable, found.unreadable.items, {}, byPath);
-    return .{ .binaries = binaries.items, .missing_dir = null, .unreadable = found.unreadable.items };
+    return .{ .binaries = binaries.items, .dir_problem = null, .unreadable = found.unreadable.items };
 }
 
 pub fn readConfText(io: Io, arena: Allocator, conf: Conf, failure: *ReadFailure) ![]const u8 {
@@ -405,14 +406,14 @@ pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, co
     const efi: EfiRead = if (config.update_efi)
         try readEfiBinaries(io, arena, target, conf, config.efi_dir, false, failure)
     else
-        .{ .binaries = &.{}, .missing_dir = null, .unreadable = &.{} };
+        .{ .binaries = &.{}, .dir_problem = null, .unreadable = &.{} };
     return .{
         .conf_text = conf_text,
         .macro_name = config.cmdline_macro,
         .title = try readTitle(io, arena, target.root, target.root_display, config, failure),
         .discovery = try layout.discover(arena, try readLayoutInput(io, arena, target, failure)),
         .efi = efi.binaries,
-        .efi_dir_missing = efi.missing_dir,
+        .efi_dir_problem = efi.dir_problem,
         .efi_unreadable = efi.unreadable,
     };
 }
@@ -884,7 +885,7 @@ test "no EFI directory gives no candidates and no warning" {
     const read = try readEfiFixture(arena, tmp.dir, "");
     try testing.expectEqual(0, read.binaries.len);
     try testing.expectEqual(0, read.unreadable.len);
-    try testing.expect(read.missing_dir == null);
+    try testing.expect(read.dir_problem == null);
 }
 
 test "outside EFI/, only limine.conf's own directory is looked at" {

@@ -55,7 +55,7 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
 
     if (change.added_block) {
         if (limine_menu.globalOption(text, "default_entry") != null) {
-            ctx.err.print("limen: warning: {s} sets default_entry; the new first entry can change which entry it selects\n", .{conf.display}) catch {};
+            ctx.err.print("limen: warning: {s} sets default_entry, the new first entry can change which entry it selects\n", .{conf.display}) catch {};
         }
         if (limine_menu.setsRememberLastEntry(text)) {
             ctx.err.print("limen: warning: {s} sets remember_last_entry, so Limine boots the last chosen entry until limen's is picked once\n", .{conf.display}) catch {};
@@ -345,7 +345,7 @@ test "init warns about default_entry" {
     const result = try runInit(arena, tmp.dir, false, null, "root=UUID=x rw");
     try testing.expectEqual(Exit.ok, result.exit);
     try testing.expectEqualStrings(
-        "limen: warning: /boot/EFI/limine/limine.conf sets default_entry; the new first entry can change which entry it selects\n",
+        "limen: warning: /boot/EFI/limine/limine.conf sets default_entry, the new first entry can change which entry it selects\n",
         result.err,
     );
 }
@@ -389,7 +389,7 @@ test "init warns about remember_last_entry" {
 test "init warns about both default_entry and remember_last_entry" {
     try expectInitWarnings(
         "default_entry: 2\nremember_last_entry: yes\n\n/Windows\n",
-        "limen: warning: /boot/EFI/limine/limine.conf sets default_entry; the new first entry can change which entry it selects\n" ++
+        "limen: warning: /boot/EFI/limine/limine.conf sets default_entry, the new first entry can change which entry it selects\n" ++
             "limen: warning: /boot/EFI/limine/limine.conf sets remember_last_entry, so Limine boots the last chosen entry until limen's is picked once\n",
     );
 }

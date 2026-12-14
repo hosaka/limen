@@ -15,7 +15,7 @@ x64 limine new
 --- expected efi boot/EFI/limine/BOOTX64.EFI
 x64 limine old
 --- stderr
-limen: warning: efi_dir /opt/limine/bin does not exist, the EFI binary was not updated
+limen: warning: efi_dir /opt/limine/bin does not exist, the EFI binaries were not updated
 --- config
 efi_dir = /opt/limine/bin
 --- limine.conf

@@ -30,7 +30,7 @@ const reason = @import("reason.zig").reason;
 pub fn snapshotEnvironment(ctx: *const Context) Allocator.Error!snapshots.Environment {
     const dir_kind: snapshots.DirKind = if (ctx.live == null)
         .missing
-    else if (ctx.snapshots_dir_is_subvolume) |is_subvolume|
+    else if (ctx.snapshots_dir_subvolume_override) |is_subvolume|
         if (!state.exists(ctx.io, ctx.root, ctx.config.snapshots_dir)) .missing else if (is_subvolume) .subvolume else .directory
     else
         state.snapshotsDirKind(ctx.io, ctx.root, ctx.config.snapshots_dir);

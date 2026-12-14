@@ -332,7 +332,7 @@ const Setup = struct {
     live: ?snapshots.Live,
     space: ?esp_files.Space,
     top_level: ?rollback.Top,
-    snapshots_dir_is_subvolume: bool,
+    snapshots_dir_subvolume: bool,
     stdin: ?[]const u8,
 };
 
@@ -370,7 +370,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .live = setup.live,
         .space_override = setup.space,
         .top_level_override = top_level_override,
-        .snapshots_dir_is_subvolume = setup.snapshots_dir_is_subvolume,
+        .snapshots_dir_subvolume_override = setup.snapshots_dir_subvolume,
         .confirm = confirm,
         .osrelease = "6.18.67_1",
         .syslog_socket = unreachable_syslog_socket,
@@ -434,7 +434,7 @@ fn runCase(arena: Allocator, case: Case) !void {
         .live = if (case.mountinfo) |mountinfo| .{ .mountinfo = mountinfo, .cmdline = case.cmdline.? } else null,
         .space = if (case.space) |text| try parseSpace(text) else null,
         .top_level = if (case.top_level) |text| try parseTopLevel(arena, text) else null,
-        .snapshots_dir_is_subvolume = !std.mem.eql(u8, std.mem.trimEnd(u8, case.snapshots_dir orelse "", "\n"), "directory"),
+        .snapshots_dir_subvolume = !std.mem.eql(u8, std.mem.trimEnd(u8, case.snapshots_dir orelse "", "\n"), "directory"),
         .stdin = case.stdin,
     };
     const expected_exit: ?context.Exit = if (case.exit) |text| try parseExit(text) else null;

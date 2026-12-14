@@ -38,7 +38,8 @@ pub const Context = struct {
     live: ?snapshots.Live = null,
     space_override: ?esp_files.Space = null,
     top_level_override: ?TopLevelOverride = null,
-    snapshots_dir_is_subvolume: ?bool = null,
+    /// Whether an existing `snapshots_dir` is a btrfs subvolume, given instead of reading its inode number.
+    snapshots_dir_subvolume_override: ?bool = null,
     privileged: bool = true,
     // Yes by default, because main always sets it and tests build contexts without a terminal to ask on.
     confirm: Confirm = .yes,

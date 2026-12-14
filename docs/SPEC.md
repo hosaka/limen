@@ -411,6 +411,7 @@ src/snapshots.zig     snapshot support and boot detection, capture/prune/gc plan
 src/reserve.zig       the reserve in bytes (pure)
 src/store.zig         store copy with hashing, store and record listing (I/O)
 src/esp.zig           limine.conf discovery, ESP listing, statfs, atomic writes (I/O)
+src/efi_binary.zig    recognising a Limine EFI binary and its CPU type (pure)
 src/list.zig          list output (pure)
 src/time.zig          UTC parsing, local time via std.tz
 src/lock.zig          the lock file (I/O)

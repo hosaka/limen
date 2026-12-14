@@ -229,4 +229,5 @@ test {
     _ = @import("join.zig");
     _ = @import("scan.zig");
     _ = @import("scan_command.zig");
+    _ = @import("efi_binary.zig");
 }

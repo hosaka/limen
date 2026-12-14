@@ -39,7 +39,7 @@ exclude = '^testdata/'
 id = "no-distro-names"
 name = "no distribution names in the binary"
 language = "system"
-entry = "bash -c '! grep -HnE \"Void|VOID|xbps|\\bArch\\b|pacman\" \"$@\"' --"
+entry = "bash -c '! grep -HnE \"Void|VOID|xbps|\\bArch\\b|pacman|CachyOS\" \"$@\"' --"
 files = '^src/'
 
 [[repos.hooks]]

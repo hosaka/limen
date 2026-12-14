@@ -4,6 +4,7 @@ const Dir = Io.Dir;
 const linux = std.os.linux;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const efi_binary = @import("efi_binary.zig");
 const record = @import("record.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
@@ -33,6 +34,20 @@ pub fn tmpSocketPath(tmp: *testing.TmpDir, buf: []u8) ![]const u8 {
     var dir_buf: [Io.Dir.max_path_bytes]u8 = undefined;
     const dir_path = dir_buf[0..try tmp.dir.realPath(testing.io, &dir_buf)];
     return std.fmt.bufPrint(buf, "{s}/log", .{dir_path});
+}
+
+/// A PE image of which only the fields that the Limine check reads are set, with `tag` to tell two images apart.
+pub fn peImage(arena: Allocator, machine: u16, limine: bool, tag: []const u8) Allocator.Error![]u8 {
+    const pe_at = 0x40;
+    var image: std.ArrayList(u8) = .empty;
+    try image.appendNTimes(arena, 0, pe_at);
+    @memcpy(image.items[0..2], "MZ");
+    std.mem.writeInt(u32, image.items[0x3C..][0..4], pe_at, .little);
+    try image.appendSlice(arena, "PE\x00\x00");
+    try image.appendSlice(arena, &std.mem.toBytes(std.mem.nativeToLittle(u16, machine)));
+    try image.appendSlice(arena, tag);
+    if (limine) try image.appendSlice(arena, efi_binary.marker);
+    return image.items;
 }
 
 /// A boot image of which only the header fields that the version lookup reads are set.

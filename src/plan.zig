@@ -50,6 +50,9 @@ pub const SyncInput = struct {
     conf_path: []const u8 = "",
     /// Set when `secure_boot` is on or the current kernels block names store files.
     kernel_store: ?KernelStore = null,
+    /// Keeps the current kernels block when the store copies the new one names find no room, for a change that must
+    /// happen anyway, such as the removal of a stale record.
+    keep_kernels_block_without_room: bool = false,
 };
 
 /// A file in the ESP root, by its name there, with its digest.
@@ -133,10 +136,21 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
     if (input.discovery.kernels.len == 0) return .{ .problem = .no_kernels };
 
     const kernel_copies = try planKernelCopies(arena, input, input.conf_text[parsed.kernels.start..parsed.kernels.end]);
-    var entries: std.Io.Writer.Allocating = .init(arena);
-    const title = try limine_conf.sanitizeLine(arena, input.title);
-    kernels_block.renderEntries(&entries.writer, title, input.macro_name, input.discovery.kernels, kernel_copies.digests) catch
-        return error.OutOfMemory;
+    const result = try planBlocks(arena, input, parsed, kernel_copies);
+    if (input.keep_kernels_block_without_room and result == .problem and result.problem == .kernel_copies_refused) {
+        return planBlocks(arena, input, parsed, .{ .keep_block = true, .current = kernel_copies.current, .rendered = kernel_copies.current });
+    }
+    return result;
+}
+
+fn planBlocks(arena: Allocator, input: SyncInput, parsed: limine_conf.Parsed, kernel_copies: KernelCopies) Allocator.Error!Result {
+    const kernel_entries: ?[]const u8 = if (kernel_copies.keep_block) null else rendered: {
+        var entries: std.Io.Writer.Allocating = .init(arena);
+        const title = try limine_conf.sanitizeLine(arena, input.title);
+        kernels_block.renderEntries(&entries.writer, title, input.macro_name, input.discovery.kernels, kernel_copies.digests) catch
+            return error.OutOfMemory;
+        break :rendered entries.written();
+    };
 
     var plan: Plan = .{
         .efi_updates = &.{},
@@ -167,10 +181,7 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
             if (planned.interim_entries) |interim| {
                 // The new kernel copies land in the second phase, so until then limine.conf keeps naming the current
                 // ones, which every phase keeps.
-                plan.interim_conf = if (kernel_copies.new_files.len > 0)
-                    try limine_conf.replaceSnapshotsBlock(arena, input.conf_text, parsed, interim)
-                else
-                    try replaceBlocks(arena, input.conf_text, parsed, entries.written(), interim);
+                plan.interim_conf = try replaceBlocks(arena, input.conf_text, parsed, if (kernel_copies.new_files.len > 0) null else kernel_entries, interim);
             }
             plan.store_copies = try storeCopies(arena, kernel_copies.new_files, snapshot_input.captures, planned.restores);
             plan.restores = planned.restores;
@@ -199,7 +210,7 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
         plan.kernel_store_deletes = try oldKernelCopies(arena, kernel_store, kernel_copies, kept orelse &.{});
     }
 
-    const text = try replaceBlocks(arena, input.conf_text, parsed, entries.written(), snapshot_entries);
+    const text = try replaceBlocks(arena, input.conf_text, parsed, kernel_entries, snapshot_entries);
     plan.new_conf = if (std.mem.eql(u8, text, input.conf_text)) null else text;
 
     var efi_updates: std.ArrayList(EfiBinary) = .empty;
@@ -223,6 +234,8 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
 }
 
 const KernelCopies = struct {
+    /// Leaves the current kernels block as it is.
+    keep_block: bool = false,
     /// Set when the kernels block boots store copies, one per kernel of the discovery.
     digests: ?[]const kernels_block.KernelDigests = null,
     /// The store names the current kernels block names.
@@ -387,14 +400,19 @@ fn recordDeletes(arena: Allocator, input: snapshots.Input, drops: []const snapsh
     return deletes.items;
 }
 
-fn replaceBlocks(arena: Allocator, text: []const u8, parsed: limine_conf.Parsed, kernel_entries: []const u8, snapshot_entries: ?[]const u8) Allocator.Error![]const u8 {
-    const entries = snapshot_entries orelse return limine_conf.replaceKernelsBlock(arena, text, parsed, kernel_entries);
+/// A null block is left as it is.
+fn replaceBlocks(arena: Allocator, text: []const u8, parsed: limine_conf.Parsed, kernel_entries: ?[]const u8, snapshot_entries: ?[]const u8) Allocator.Error![]const u8 {
+    const kernels = kernel_entries orelse {
+        const entries = snapshot_entries orelse return text;
+        return limine_conf.replaceSnapshotsBlock(arena, text, parsed, entries);
+    };
+    const entries = snapshot_entries orelse return limine_conf.replaceKernelsBlock(arena, text, parsed, kernels);
     // The later block is replaced first, so the earlier block's span still points at the same bytes.
     if (parsed.snapshots.?.start > parsed.kernels.start) {
         const with_snapshots = try limine_conf.replaceSnapshotsBlock(arena, text, parsed, entries);
-        return limine_conf.replaceKernelsBlock(arena, with_snapshots, parsed, kernel_entries);
+        return limine_conf.replaceKernelsBlock(arena, with_snapshots, parsed, kernels);
     }
-    const with_kernels = try limine_conf.replaceKernelsBlock(arena, text, parsed, kernel_entries);
+    const with_kernels = try limine_conf.replaceKernelsBlock(arena, text, parsed, kernels);
     return limine_conf.replaceSnapshotsBlock(arena, with_kernels, parsed, entries);
 }
 
@@ -931,6 +949,39 @@ test "an active snapshots block refuses kernel copies that pruning cannot make r
     try testing.expectEqual(2, (try planSync(arena_state.allocator(), input)).problem.kernel_copies_refused.missing);
 }
 
+test "a removal that must happen keeps the kernels block when its copies find no room" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ synced_kernels ++ snapshots_block;
+    const files = [_]store.StoreFile{ three_files[0], three_files[2] };
+    var snapshot_input = snapshotInput(&.{snapshot(1)}, two_records[0..1], &files);
+    snapshot_input.free = 5;
+    snapshot_input.reserve = 9;
+    snapshot_input.eliminated = &.{1};
+    const kernel_files_ef = kernelFiles(digest_e, digest_f);
+    var input = switchedOn(conf, kernelStore(&kernel_files_ef, &files));
+    input.snapshots = .{ .active = snapshot_input };
+    try testing.expectEqual(2, (try planSync(arena_state.allocator(), input)).problem.kernel_copies_refused.missing);
+
+    input.keep_kernels_block_without_room = true;
+    const plan = (try planSync(arena_state.allocator(), input)).ok;
+    try testing.expectEqualStrings(conf_prefix ++ synced_kernels ++ "# BEGIN limen snapshots\n# END limen snapshots\n", plan.new_conf.?);
+    try testing.expectEqual(0, plan.store_copies.len);
+    try testing.expectEqual(0, plan.kernel_store_deletes.len);
+    try testing.expectEqual(2, plan.store_deletes.len);
+}
+
+test "with room a removal that must happen renders the kernels block" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ synced_kernels ++ "/Windows\n";
+    var input = switchedOn(conf, kernelStore(&kernel_files_ab, &.{}));
+    input.keep_kernels_block_without_room = true;
+    const plan = (try planSync(arena_state.allocator(), input)).ok;
+    try testing.expectEqualStrings(conf_prefix ++ block_head ++ entry_ab ++ conf_suffix, plan.new_conf.?);
+    try testing.expectEqual(2, plan.store_copies.len);
+}
+
 test "switching off boots the ESP root again and deletes the copies nothing else names" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -1062,6 +1113,12 @@ fn fuzzKernelStorePlan(_: void, smith: *testing.Smith) anyerror!void {
         .problem => |problem| {
             try testing.expect(input.secure_boot);
             try testing.expect(problem.kernel_copies_refused.missing > 0);
+            // Kept, the kernels block is all limine.conf has to change, so nothing changes.
+            input.keep_kernels_block_without_room = true;
+            const kept = (try planSync(arena, input)).ok;
+            try testing.expect(kept.new_conf == null);
+            try testing.expectEqual(0, kept.store_copies.len);
+            try testing.expectEqual(0, kept.kernel_store_deletes.len);
             return;
         },
     };

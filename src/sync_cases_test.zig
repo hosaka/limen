@@ -76,6 +76,8 @@ const Case = struct {
     expected: ?[]const u8 = null,
     @"error": ?[]const u8 = null,
     exit: ?[]const u8 = null,
+    /// The error of the sync after a failed run, for a failure that a sync meets as well. It must change nothing.
+    second_error: ?[]const u8 = null,
     stdout: ?[]const u8 = null,
     stderr: ?[]const u8 = null,
     log: ?[]const u8 = null,
@@ -216,6 +218,8 @@ fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const 
         result.@"error" = content;
     } else if (std.mem.eql(u8, name, "exit")) {
         result.exit = content;
+    } else if (std.mem.eql(u8, name, "second error")) {
+        result.second_error = content;
     } else if (std.mem.eql(u8, name, "stdout")) {
         result.stdout = content;
     } else if (std.mem.eql(u8, name, "stderr")) {
@@ -591,7 +595,11 @@ fn runCase(arena: Allocator, case: Case) !void {
     }
     const settled_tree = try snapshotTree(arena, root);
     const second = try run(arena, root, setup);
-    try testing.expectEqual(context.Exit.ok, second.exit);
+    if (case.second_error) |expected_error| {
+        try testing.expect(failed);
+        try testing.expectEqual(context.Exit.failure, second.exit);
+        try testing.expectEqualStrings(expected_error, second.err);
+    } else try testing.expectEqual(context.Exit.ok, second.exit);
     try testing.expectEqualStrings(settled_tree, try snapshotTree(arena, root));
     if (!dry_run) {
         // A second init finds limine.conf set up already and says so.

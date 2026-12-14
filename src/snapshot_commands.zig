@@ -299,6 +299,9 @@ const CaptureJob = struct {
                 .capture_refused => |refused| return .{
                     .refused = report.describeRefusal(ctx, target, ready.input, refused) catch return .{ .exit = report.failOutOfMemory(ctx, outcome) },
                 },
+                .kernel_copies_refused => |refused| return .{
+                    .refused = report.describeKernelCopiesRefusal(ctx, target, refused) catch return .{ .exit = report.failOutOfMemory(ctx, outcome) },
+                },
                 else => return .{ .exit = report.failProblem(ctx, target, conf, self.mode, ready.input, problem, outcome) },
             },
         };
@@ -448,6 +451,8 @@ fn removeStaleRecord(ctx: *const Context, target: state.Target, conf: state.Conf
     const numbers = [_]u32{num};
     ready.snapshots.captures = &.{};
     ready.snapshots.eliminated = &numbers;
+    // Its entry boots the new snapshot with the old kernel, so it goes even when the kernels block cannot change.
+    ready.input.keep_kernels_block_without_room = true;
     // The refused capture fails the run either way. Planned as the plugin, a refusal of the removal would not fail,
     // and the run would report a removal that did not happen.
     const exit = planAndFinish(ctx, .interactive, target, conf, ready, .{ .eliminated = &numbers }, outcome);

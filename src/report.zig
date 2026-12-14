@@ -287,11 +287,9 @@ pub fn failProblem(
             return outcome.refuse(ctx, mode, "{s}, nothing was changed", .{text});
         },
         .kernel_copies_refused => |refused| {
-            var missing: Io.Writer.Allocating = .init(ctx.arena);
-            list_mod.formatSizeRoundedUp(&missing.writer, refused.missing) catch
+            const text = describeKernelCopiesRefusal(ctx, target, refused) catch
                 return outcome.fail(ctx, plan_out_of_memory, .{});
-            const message = "the store copies of the installed kernels need {s} more free space on {s} than the reserve leaves, nothing was changed";
-            return outcome.refuse(ctx, mode, message, .{ missing.written(), target.esp_display });
+            return outcome.fail(ctx, "{s}, nothing was changed", .{text});
         },
     }
 }
@@ -320,6 +318,16 @@ pub fn describeRefusal(ctx: *const Context, target: state.Target, input: plan_mo
     };
     var text: Io.Writer.Allocating = .init(ctx.arena);
     writeRefusal(&text.writer, ctx.config, target, refused, reserve_bytes) catch return error.OutOfMemory;
+    return text.written();
+}
+
+/// Why the store copies of the installed kernels cannot be written, without saying what changed.
+pub fn describeKernelCopiesRefusal(ctx: *const Context, target: state.Target, refused: plan_mod.KernelCopiesRefused) Allocator.Error![]const u8 {
+    var text: Io.Writer.Allocating = .init(ctx.arena);
+    const w = &text.writer;
+    w.writeAll("the store copies of the installed kernels need ") catch return error.OutOfMemory;
+    list_mod.formatSizeRoundedUp(w, refused.missing) catch return error.OutOfMemory;
+    w.print(" more free space on {s} than the reserve leaves", .{target.esp_display}) catch return error.OutOfMemory;
     return text.written();
 }
 

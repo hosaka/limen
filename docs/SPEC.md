@@ -1083,8 +1083,7 @@ limen: the store copies of the installed kernels need 42 MiB more free space on 
 ```
 
 Without an active snapshots block there is nothing to prune, and the copies need free space of the reserve plus their
-bytes. The shortfall is rounded up. The snapper plugin exits 0 and logs the message instead
-([section 9.2](#92-snapper-plugin)).
+bytes. The shortfall is rounded up. The snapper plugin fails the same way ([section 9.2](#92-snapper-plugin)).
 
 A store file is referenced while a record, the rollback marker ([section 5.3](#53-state-on-the-esp)) or the kernels
 block names its digest. The files the marker lists wait in the store for `rollback --undo`, so they are never deleted as
@@ -1805,10 +1804,12 @@ At `create-snapshot-post`, `info.xml` holds the description and the snapshot sub
 Any record N is stale then: snapper numbers a new snapshot after the highest existing one, so deleting the
 newest snapshot frees its number for the next, and a record of the deleted one survives when its
 `delete-snapshot-post` failed or the plugin was not installed yet. Its entry would boot the new snapshot with the
-old one's kernel, so a refused capture (no room above the reserve, no modules for a kernel on the ESP) still removes
-it in the same run and then exits 1, for example with `not enough space on /boot for snapshot 5: 2 MiB short of
-the reserve of 262 MiB, removed the old entry of snapshot 5`. At `delete-snapshot-post` the snapshot is already
-gone, so N's record goes even if an empty `/.snapshots/N` is left; a missing record is no error.
+old one's kernel, so a refused capture (no room above the reserve, for the snapshot or for the store copies of the
+installed kernels, no modules for a kernel on the ESP) still removes it in the same run and then exits 1, for example
+with `not enough space on /boot for snapshot 5: 2 MiB short of the reserve of 262 MiB, removed the old entry of
+snapshot 5`. Where the store copies find no room, the removal leaves the kernels block as it is. At
+`delete-snapshot-post` the snapshot is already gone, so N's record goes even if an empty `/.snapshots/N` is left; a
+missing record is no error.
 
 Exit codes:
 
@@ -1817,10 +1818,10 @@ Exit codes:
   without the snapshots pair (checked before anything else in limine.conf, so installing the plugin before
   `limen init` never fails snapper); snapshot support off or inactive; snapshot mode or the replaced-root state
   ([section 8.11](#811-rolling-back)); a type in `skip_types`; a limine.conf write an enrolled Limine binary would
-  not match ([section 6.4](#64-efi-binaries)); store copies of the installed kernels that find no room above the
-  reserve ([section 8.5](#85-space-guard-and-pruning)).
+  not match ([section 6.4](#64-efi-binaries)).
   Where the call got as far as the lock, the reason is in limen's log ([section 9.3](#93-logging)).
-- **1** on a real failure: a capture refused by the reserve or `max_entries`, no kernel on the ESP with modules
+- **1** on a real failure: a capture refused by the reserve or `max_entries`, store copies of the installed kernels
+  that find no room above the reserve ([section 8.5](#85-space-guard-and-pruning)), no kernel on the ESP with modules
   in the snapshot, an invalid `info.xml`, a malformed record, a broken limine.conf that has the snapshots pair,
   an I/O error. snapper then prints `Server-side plugin '/usr/lib/snapper/plugins/50-limen' failed.` and exits
   1, but still creates or deletes the snapshot. A snapshot left without an entry gets one with

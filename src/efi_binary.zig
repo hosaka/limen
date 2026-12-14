@@ -344,15 +344,37 @@ fn fuzzReading(_: void, smith: *testing.Smith) anyerror!void {
         std.mem.writeInt(u32, buf[pe_offset_at..][0..4], pe_at, .little);
         @memcpy(buf[pe_at..][0..signature.len], signature);
         std.mem.writeInt(u16, buf[pe_at + 20 ..][0..2], smith.valueRangeAtMost(u16, 0, 0x100), .little);
-        const magic: u16 = if (smith.value(bool)) 0x10b else 0x20b;
-        std.mem.writeInt(u16, buf[pe_at + 24 ..][0..2], magic, .little);
-        if (smith.value(bool) and len >= 0x40 + marker.len) @memcpy(buf[len - marker.len ..][0..marker.len], marker);
+        const pe32 = smith.value(bool);
+        std.mem.writeInt(u16, buf[pe_at + 24 ..][0..2], if (pe32) 0x10b else 0x20b, .little);
+        if (smith.value(bool)) {
+            const entry_at = pe_at + 24 + (if (pe32) @as(u32, 96) else 112) + 32;
+            std.mem.writeInt(u32, buf[entry_at..][0..4], fuzzedTableField(smith, len), .little);
+            std.mem.writeInt(u32, buf[entry_at + 4 ..][0..4], fuzzedTableField(smith, len), .little);
+        }
+    }
+    if (len >= 0x1d0 and smith.value(bool)) {
+        const at: usize = smith.valueRangeAtMost(u32, 0x100, @intCast(len - marker.len - slot_len - 1));
+        @memcpy(buf[at..][0..marker.len], marker);
+        const text = buf[at + marker.len ..][0 .. slot_len + 1];
+        if (smith.value(bool)) @memset(text[0..slot_len], '0') else smith.bytes(text[0..slot_len]);
+        text[slot_len] = if (smith.value(bool)) 0 else "09afAF"[smith.index(6)];
     }
     const bytes = buf[0..len];
     switch (readSlot(bytes)) {
         .none => {},
-        .plain, .enrolled => |at| try testing.expect(at + slot_len <= bytes.len),
-        .wider => |wider| try testing.expect(wider.at + slot_len < bytes.len),
+        .plain => |at| {
+            try testing.expect(at + slot_len <= bytes.len);
+            try testing.expect(std.mem.allEqual(u8, slotText(bytes, at), '0'));
+        },
+        .enrolled => |at| {
+            try testing.expect(at + slot_len <= bytes.len);
+            try testing.expect(!std.mem.allEqual(u8, slotText(bytes, at), '0'));
+        },
+        .wider => |wider| {
+            try testing.expect(wider.at + slot_len < bytes.len);
+            try testing.expect(std.ascii.isHex(bytes[wider.at + slot_len]));
+            try testing.expectEqual(!std.mem.allEqual(u8, slotText(bytes, wider.at), '0'), wider.enrolled);
+        },
     }
     if (certificateTable(bytes)) |table| {
         try testing.expect(table.entry_at + 8 <= bytes.len);
@@ -364,6 +386,14 @@ fn fuzzReading(_: void, smith: *testing.Smith) anyerror!void {
     const unsigned = try unsignedImage(state.allocator(), bytes);
     try testing.expect(unsigned.len <= bytes.len);
     try testing.expect(!isSigned(unsigned));
+}
+
+fn fuzzedTableField(smith: *testing.Smith, len: usize) u32 {
+    return switch (smith.index(3)) {
+        0 => smith.valueRangeAtMost(u32, 0, @intCast(len)),
+        1 => 0xFFFF_FFFF - smith.valueRangeAtMost(u32, 0, 16),
+        else => smith.value(u32),
+    };
 }
 
 test "fuzz: signature-blind comparison" {

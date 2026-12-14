@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const efi_binary = @import("efi_binary.zig");
 const layout = @import("layout.zig");
 const limine_conf = @import("limine_conf.zig");
 const kernels_block = @import("kernels.zig");
@@ -9,7 +10,10 @@ const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
 
 /// `path` is relative to the ESP, and `source` is the display path of the file `package_bytes` was read from.
-pub const EfiBinary = struct { path: []const u8, source: []const u8, package_bytes: []const u8, differs: bool };
+pub const EfiBinary = struct { path: []const u8, source: []const u8, package_bytes: []const u8, differs: bool, signed: bool = false, enrolled: bool = false };
+
+/// A Limine binary on the ESP, with the limine.conf it reads, whether or not a packaged binary exists for it.
+pub const LimineBinary = struct { path: []const u8, bytes: []const u8, machine: u16, slot: efi_binary.Slot, signed: bool, reads: ?[]const u8 };
 
 /// A file or directory that could not be read while looking for EFI binaries, by its display path.
 pub const Unreadable = struct { path: []const u8, kind: enum { file, directory }, err: anyerror };

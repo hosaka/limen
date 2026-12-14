@@ -354,23 +354,14 @@ fn byPath(_: void, a: plan.Unreadable, b: plan.Unreadable) bool {
     return std.mem.lessThan(u8, a.path, b.path);
 }
 
-/// Pairs every Limine binary under `EFI/` and next to limine.conf with the packaged binary of its CPU type. One
-/// without such a packaged binary is left out, and so is every file that is not Limine. A missing `efi_dir` gives no
-/// binaries, and is reported in `dir_problem` only when `efi_dir` names it, so that a typo does not pass silently
-/// while a system without the default directory stays quiet. An `efi_dir` that exists but holds no Limine binary is
-/// reported in both cases, because the directory is there and still nothing would keep the ESP's binaries current.
-pub fn readEfiBinaries(io: Io, arena: Allocator, target: Target, conf: Conf, efi_dir: ?[]const u8, from_device: bool, failure: *ReadFailure) !EfiRead {
-    const source_display = try efiDirDisplay(arena, target.root_display, efi_dir);
-    const maybe_source_dir = openDirIfPresent(io, target.root, relative(efi_dir orelse config_file.default_efi_dir)) catch |err|
-        return noteFailure(failure, arena, &.{source_display}, err);
-    const source_dir = maybe_source_dir orelse
-        return .{ .binaries = &.{}, .dir_problem = if (efi_dir != null) .{ .dir = source_display, .kind = .missing } else null, .unreadable = &.{} };
-    defer source_dir.close(io);
-    const packaged = try readPackaged(io, arena, source_dir, source_display, failure);
-    if (packaged.len == 0) return .{ .binaries = &.{}, .dir_problem = .{ .dir = source_display, .kind = .no_limine }, .unreadable = &.{} };
+pub const LimineRead = struct { binaries: []const plan.LimineBinary, unreadable: []const plan.Unreadable };
 
+/// Reads every Limine binary under `EFI/` and next to limine.conf, with or without a packaged binary of its CPU type.
+/// Files that are not Limine are left out.
+pub fn readLimineBinaries(io: Io, arena: Allocator, target: Target, conf: Conf, from_device: bool, failure: *ReadFailure) !LimineRead {
+    _ = failure;
     var found = try findCandidates(io, arena, target, conf);
-    var binaries: std.ArrayList(plan.EfiBinary) = .empty;
+    var binaries: std.ArrayList(plan.LimineBinary) = .empty;
     for (found.paths.items) |path| {
         const installed = readInstalled(io, arena, target.esp, path, from_device) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -380,16 +371,55 @@ pub fn readEfiBinaries(io: Io, arena: Allocator, target: Target, conf: Conf, efi
             },
         };
         const machine = efi_binary.limineMachine(installed) orelse continue;
-        const pair = findPackaged(packaged, machine) orelse continue;
         try binaries.append(arena, .{
             .path = path,
-            .source = pair.source,
-            .package_bytes = pair.bytes,
-            .differs = !std.mem.eql(u8, pair.bytes, installed),
+            .bytes = installed,
+            .machine = machine,
+            .slot = efi_binary.readSlot(installed),
+            .signed = efi_binary.isSigned(installed),
+            .reads = esp_files.limineReads(io, arena, target.esp, path) catch null,
         });
     }
     std.mem.sort(plan.Unreadable, found.unreadable.items, {}, byPath);
-    return .{ .binaries = binaries.items, .dir_problem = null, .unreadable = found.unreadable.items };
+    return .{ .binaries = binaries.items, .unreadable = found.unreadable.items };
+}
+
+fn isEnrolled(slot: efi_binary.Slot) bool {
+    return switch (slot) {
+        .none, .plain => false,
+        .enrolled => true,
+        .wider => |wider| wider.enrolled,
+    };
+}
+
+/// Pairs every Limine binary of `limine` with the packaged binary of its CPU type. One without such a packaged
+/// binary is left out. A missing `efi_dir` gives no binaries, and is reported in `dir_problem` only when `efi_dir`
+/// names it, so that a typo does not pass silently while a system without the default directory stays quiet. An
+/// `efi_dir` that exists but holds no Limine binary is reported in both cases, because the directory is there and
+/// still nothing would keep the ESP's binaries current.
+pub fn readEfiBinaries(io: Io, arena: Allocator, target: Target, efi_dir: ?[]const u8, limine: LimineRead, failure: *ReadFailure) !EfiRead {
+    const source_display = try efiDirDisplay(arena, target.root_display, efi_dir);
+    const maybe_source_dir = openDirIfPresent(io, target.root, relative(efi_dir orelse config_file.default_efi_dir)) catch |err|
+        return noteFailure(failure, arena, &.{source_display}, err);
+    const source_dir = maybe_source_dir orelse
+        return .{ .binaries = &.{}, .dir_problem = if (efi_dir != null) .{ .dir = source_display, .kind = .missing } else null, .unreadable = &.{} };
+    defer source_dir.close(io);
+    const packaged = try readPackaged(io, arena, source_dir, source_display, failure);
+    if (packaged.len == 0) return .{ .binaries = &.{}, .dir_problem = .{ .dir = source_display, .kind = .no_limine }, .unreadable = &.{} };
+
+    var binaries: std.ArrayList(plan.EfiBinary) = .empty;
+    for (limine.binaries) |installed| {
+        const pair = findPackaged(packaged, installed.machine) orelse continue;
+        try binaries.append(arena, .{
+            .path = installed.path,
+            .source = pair.source,
+            .package_bytes = pair.bytes,
+            .differs = !std.mem.eql(u8, pair.bytes, installed.bytes),
+            .signed = installed.signed,
+            .enrolled = isEnrolled(installed.slot),
+        });
+    }
+    return .{ .binaries = binaries.items, .dir_problem = null, .unreadable = limine.unreadable };
 }
 
 pub fn readConfText(io: Io, arena: Allocator, conf: Conf, failure: *ReadFailure) ![]const u8 {
@@ -404,7 +434,7 @@ pub fn readSyncInput(io: Io, arena: Allocator, target: Target, conf: Conf, confi
 /// Reads the rest of what a sync plans from, for limine.conf's text `conf_text`.
 pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, conf_text: []const u8, config: Config, failure: *ReadFailure) !plan.SyncInput {
     const efi: EfiRead = if (config.update_efi)
-        try readEfiBinaries(io, arena, target, conf, config.efi_dir, false, failure)
+        try readEfiBinaries(io, arena, target, config.efi_dir, try readLimineBinaries(io, arena, target, conf, false, failure), failure)
     else
         .{ .binaries = &.{}, .dir_problem = null, .unreadable = &.{} };
     return .{
@@ -772,7 +802,8 @@ fn readEfiFixtureFrom(arena: Allocator, root: Dir, root_display: []const u8, fro
     const target = (try openTarget(testing.io, arena, root, root_display, .{}, &failure)).?;
     defer target.esp.close(testing.io);
     defer target.conf.?.dir.close(testing.io);
-    return readEfiBinaries(testing.io, arena, target, target.conf.?, null, from_device, &failure);
+    const limine = try readLimineBinaries(testing.io, arena, target, target.conf.?, from_device, &failure);
+    return readEfiBinaries(testing.io, arena, target, null, limine, &failure);
 }
 
 /// An x64 Limine binary padded with zeros to `size` bytes.
@@ -1394,4 +1425,75 @@ test "copied vmlinuz files take the header version of their store file" {
     const gone = [_]restore.Copy{.{ .name = "vmlinuz-linux", .digest = missing, .size = 1, .replaced = null }};
     try testing.expectError(error.FileNotFound, readCopiedVmlinuzVersions(io, arena, target, &gone, &failure));
     try testing.expectEqualStrings("/boot/limen/store/00000000000000000000000000000000", failure.path);
+}
+
+const read_conf_text = "conf text\n";
+
+fn readLimineFixture(arena: Allocator, root: Dir) !LimineRead {
+    var failure: ReadFailure = undefined;
+    const target = (try openTarget(testing.io, arena, root, "", .{}, &failure)).?;
+    defer target.esp.close(testing.io);
+    defer target.conf.?.dir.close(testing.io);
+    return readLimineBinaries(testing.io, arena, target, target.conf.?, false, &failure);
+}
+
+test "every Limine binary is read, with or without a packaged one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
+    try test_support.writeFile(tmp.dir, "boot/EFI/limine/BOOTX64.EFI", try test_support.peImage(arena, x64, true, "old"));
+    try test_support.writeFile(tmp.dir, "boot/EFI/a64/BOOTAA64.EFI", try test_support.peImage(arena, 0xAA64, true, "arm"));
+    const read = try readLimineFixture(arena, tmp.dir);
+    try testing.expectEqual(2, read.binaries.len);
+    try testing.expectEqualStrings("EFI/a64/BOOTAA64.EFI", read.binaries[0].path);
+    try testing.expectEqual(@as(u16, 0xAA64), read.binaries[0].machine);
+    try testing.expectEqualStrings("EFI/limine/BOOTX64.EFI", read.binaries[1].path);
+    try testing.expectEqualStrings("EFI/limine/limine.conf", read.binaries[1].reads.?);
+}
+
+test "a signed enrolled binary is read as such" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
+    const image = try test_support.peImageWith(arena, x64, "old", .{ .limine = true, .slot = .{ .enrolled = read_conf_text }, .signed = true });
+    try test_support.writeFile(tmp.dir, "boot/EFI/limine/BOOTX64.EFI", image);
+    const read = try readLimineFixture(arena, tmp.dir);
+    try testing.expectEqual(1, read.binaries.len);
+    try testing.expect(read.binaries[0].signed);
+    try testing.expect(read.binaries[0].slot == .enrolled);
+    try testing.expectEqualStrings("EFI/limine/limine.conf", read.binaries[0].reads.?);
+}
+
+test "binaries that are not Limine are left out" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
+    try test_support.writeFile(tmp.dir, "boot/EFI/other/grub.efi", try test_support.peImageWith(arena, x64, "other", .{ .limine = false, .signed = true }));
+    const read = try readLimineFixture(arena, tmp.dir);
+    try testing.expectEqual(0, read.binaries.len);
+}
+
+test "readEfiBinaries marks a signed or enrolled pair" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
+    const image = try test_support.peImageWith(arena, x64, "old", .{ .limine = true, .slot = .{ .enrolled = read_conf_text }, .signed = true });
+    try test_support.writeFile(tmp.dir, "boot/EFI/limine/BOOTX64.EFI", image);
+    try test_support.writeFile(tmp.dir, "boot/EFI/BOOT/BOOTX64.EFI", try test_support.peImage(arena, x64, true, "plain"));
+    const read = try readEfiFixture(arena, tmp.dir, "");
+    try testing.expectEqual(2, read.binaries.len);
+    try testing.expect(!read.binaries[0].signed and !read.binaries[0].enrolled);
+    try testing.expect(read.binaries[1].signed and read.binaries[1].enrolled);
 }

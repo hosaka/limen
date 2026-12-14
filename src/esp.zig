@@ -17,6 +17,9 @@ fn exists(io: Io, dir: Dir, path: []const u8) !bool {
     return true;
 }
 
+/// Where Limine looks for its configuration after the directory of its own binary.
+pub const limine_conf_search = [_][]const u8{ "boot/limine/limine.conf", "boot/limine.conf", "limine/limine.conf", "limine.conf" };
+
 fn candidateExists(io: Io, esp: Dir, path: []const u8, failed: *[]const u8) !bool {
     return exists(io, esp, path) catch |err| {
         failed.* = path;
@@ -30,6 +33,21 @@ pub fn findLimineConf(io: Io, esp: Dir, override: ?[]const u8, failed: *[]const 
         if (try candidateExists(io, esp, path, failed)) return path;
     }
     return null;
+}
+
+/// The ESP path of the limine.conf that the Limine binary at `binary_path` reads, or null when there is none.
+pub fn limineReads(io: Io, arena: Allocator, esp: Dir, binary_path: []const u8) !?[]const u8 {
+    const beside = try std.fs.path.join(arena, &.{ std.fs.path.dirname(binary_path) orelse "", "limine.conf" });
+    if (try exists(io, esp, beside)) return beside;
+    for (limine_conf_search) |path| {
+        if (try exists(io, esp, path)) return path;
+    }
+    return null;
+}
+
+/// FAT matches names without regard to case.
+pub fn sameEspPath(a: []const u8, b: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(a, b);
 }
 
 pub fn listFiles(io: Io, arena: Allocator, dir: Dir) ![]layout.EspFile {
@@ -188,4 +206,46 @@ test "writeAndRename reports the rename only once the name holds the new bytes" 
     var count: usize = 0;
     while (try it.next(io)) |_| count += 1;
     try testing.expectEqual(2, count);
+}
+
+test "Limine reads limine.conf next to its binary first" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try test_support.writeFile(tmp.dir, "EFI/limine/limine.conf", "");
+    try test_support.writeFile(tmp.dir, "limine.conf", "");
+    try testing.expectEqualStrings("EFI/limine/limine.conf", (try limineReads(testing.io, arena_state.allocator(), tmp.dir, "EFI/limine/BOOTX64.EFI")).?);
+}
+
+test "Limine falls back to the ESP root" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try test_support.writeFile(tmp.dir, "limine.conf", "");
+    try testing.expectEqualStrings("limine.conf", (try limineReads(testing.io, arena_state.allocator(), tmp.dir, "EFI/BOOT/BOOTX64.EFI")).?);
+}
+
+test "Limine tries boot/limine before the root" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try test_support.writeFile(tmp.dir, "boot/limine/limine.conf", "");
+    try test_support.writeFile(tmp.dir, "limine.conf", "");
+    try testing.expectEqualStrings("boot/limine/limine.conf", (try limineReads(testing.io, arena_state.allocator(), tmp.dir, "EFI/BOOT/BOOTX64.EFI")).?);
+}
+
+test "no limine.conf anywhere gives null" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try testing.expectEqual(@as(?[]const u8, null), try limineReads(testing.io, arena_state.allocator(), tmp.dir, "EFI/BOOT/BOOTX64.EFI"));
+}
+
+test "ESP paths compare without case" {
+    try testing.expect(sameEspPath("EFI/Limine/limine.conf", "efi/limine/LIMINE.CONF"));
+    try testing.expect(!sameEspPath("EFI/limine/limine.conf", "limine.conf"));
 }

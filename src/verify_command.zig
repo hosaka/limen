@@ -142,7 +142,8 @@ const EfiFindings = struct { checks: []const verify_mod.EfiCheck, dir_problem: ?
 const no_efi: EfiFindings = .{ .checks = &.{}, .dir_problem = null, .unreadable = &.{} };
 
 fn checkEfi(ctx: *const Context, target: state.Target, conf: state.Conf, failure: *state.ReadFailure) !EfiFindings {
-    const read = try state.readEfiBinaries(ctx.io, ctx.arena, target, conf, ctx.config.efi_dir, true, failure);
+    const limine = try state.readLimineBinaries(ctx.io, ctx.arena, target, conf, true, failure);
+    const read = try state.readEfiBinaries(ctx.io, ctx.arena, target, ctx.config.efi_dir, limine, failure);
     const checks = try ctx.arena.alloc(verify_mod.EfiCheck, read.binaries.len);
     for (read.binaries, checks) |binary, *check| check.* = .{ .path = binary.path, .source = binary.source, .differs = binary.differs };
     return .{ .checks = checks, .dir_problem = read.dir_problem, .unreadable = read.unreadable };

@@ -444,11 +444,14 @@ echo "$installation_snapshot" >"$mnt/etc/cachyos/installation-snapshot"
 step "keeping the packages for reinstalls"
 # pacman --root keeps its downloads in the bootstrap's cache.
 for name in linux-cachyos linux-cachyos-lts limine; do
-  file=$name-$(installed_version "$name")-x86_64.pkg.tar.zst
-  if [ ! -f "$mnt/var/cache/pacman/pkg/$file" ]; then
-    [ -f "$bootstrap/var/cache/pacman/pkg/$file" ] || error "pacman's cache has no $file"
-    cp "$bootstrap/var/cache/pacman/pkg/$file" "$mnt/var/cache/pacman/pkg/"
-  fi
+  package=$name-$(installed_version "$name")-x86_64.pkg.tar.zst
+  # pacman downloads a cached package again when its signature is not cached next to it.
+  for file in "$package" "$package.sig"; do
+    if [ ! -f "$mnt/var/cache/pacman/pkg/$file" ]; then
+      [ -f "$bootstrap/var/cache/pacman/pkg/$file" ] || error "pacman's cache has no $file"
+      cp "$bootstrap/var/cache/pacman/pkg/$file" "$mnt/var/cache/pacman/pkg/"
+    fi
+  done
 done
 
 step "removing the bootstrap"

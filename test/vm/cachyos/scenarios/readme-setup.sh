@@ -57,12 +57,14 @@ for path in $binaries; do
   vm_run "cmp $path $package_efi"
   assert_eq 1 "$VM_STATUS" "the status of cmp on $path before reinstalling limine"
 done
+log_lines=$(vm_ok "wc -l </var/log/limen.log")
 vm_ok "pacman -S --noconfirm limine"
 arch_assert_hook_clean
-transaction=$VM_STDOUT
+# snap-pac's pre snapshot runs limen's snapper plugin, which replaces the changed binaries before limen's pacman hook
+# runs, so the update shows in limen's log and not in pacman's output.
+updates=$(vm_ok "tail -n +$((log_lines + 1)) /var/log/limen.log | grep -c ', 2 EFI updated,' || true")
+assert_eq 1 "$updates" "the runs of limen that updated both Limine binaries while reinstalling limine"
 for path in $binaries; do
-  [[ $transaction == *"limen: updated $path from $package_efi"* ]] ||
-    fail "the transaction did not update $path: $transaction"
   vm_ok "cmp $path $package_efi"
 done
 

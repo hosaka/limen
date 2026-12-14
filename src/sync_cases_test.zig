@@ -19,6 +19,7 @@ const esp_files = @import("esp.zig");
 const lock = @import("lock.zig");
 const log = @import("log.zig");
 const snapshots = @import("snapshots.zig");
+const sign = @import("sign.zig");
 const test_support = @import("test_support.zig");
 
 const cases_dir = build_options.testdata_dir ++ "/sync";
@@ -49,9 +50,12 @@ const expected_file_prefix = "expected ";
 // of the first run, log (the first run's log line without its timestamp; empty when the run logs nothing), remaining
 // (every file under boot/limen after the first run, sorted), absent (paths, one per line, that no longer exist after
 // the first run) and "top level" (the btrfs top level a rollback finds in top/, one fact per line: "subvolume <path>
-// <id>", "directory <path>" or "default <id>", of which each run sees those whose path exists under top/) and
+// <id>", "directory <path>" or "default <id>", of which each run sees those whose path exists under top/),
 // "snapshots dir" (the line "directory" makes the snapshots directory a plain directory, otherwise it is a btrfs
-// subvolume).
+// subvolume) and signer (one line per signing call of both runs, in order: "ok" signs as test_support.fakeSign does,
+// "fail <text>" fails with the text, and a call with no line left fails, so a case without the section fails on any
+// signing). A section that ends with the line "\ No newline at end of file", as diff prints it, loses that line and
+// the line break before it.
 const File = struct { path: []const u8, content: []const u8 };
 
 /// An efi section's line, built once every section is read, as it may enroll the text of a later one.
@@ -79,6 +83,7 @@ const Case = struct {
     absent: []const u8 = "",
     top_level: ?[]const u8 = null,
     snapshots_dir: ?[]const u8 = null,
+    signer: []const []const u8 = &.{},
 };
 
 const CaseFiles = struct {
@@ -164,7 +169,13 @@ fn efiFromLine(arena: Allocator, line: []const u8, case: Case) ![]u8 {
     return test_support.peImageWith(arena, @backingInt(machine), tag, .{ .limine = kind == .limine, .slot = slot, .signed = signed });
 }
 
-fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const u8, content: []const u8) !void {
+const no_final_newline = "\n\\ No newline at end of file\n";
+
+fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const u8, section: []const u8) !void {
+    const content = if (std.mem.endsWith(u8, section, no_final_newline))
+        section[0 .. section.len - no_final_newline.len]
+    else
+        std.mem.cutSuffix(u8, section, no_final_newline[0 .. no_final_newline.len - 1]) orelse section;
     if (std.mem.startsWith(u8, name, file_section_prefix)) {
         try files.input.append(arena, .{ .path = name[file_section_prefix.len..], .content = content });
     } else if (std.mem.startsWith(u8, name, bzimage_section_prefix)) {
@@ -219,10 +230,43 @@ fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const 
         result.top_level = content;
     } else if (std.mem.eql(u8, name, "snapshots dir")) {
         result.snapshots_dir = content;
+    } else if (std.mem.eql(u8, name, "signer")) {
+        result.signer = try parseSigner(arena, content);
     } else {
         return error.UnknownSection;
     }
 }
+
+fn parseSigner(arena: Allocator, text: []const u8) ![]const []const u8 {
+    var answers: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.eql(u8, line, "ok") and !std.mem.startsWith(u8, line, FakeSigner.fail_prefix)) return error.InvalidCaseSigner;
+        try answers.append(arena, line);
+    }
+    return answers.items;
+}
+
+/// Answers each signing call with the case's next signer line.
+const FakeSigner = struct {
+    answers: []const []const u8,
+    next: usize = 0,
+
+    const fail_prefix = "fail ";
+
+    fn signer(self: *FakeSigner) sign.Signer {
+        return .{ .context = self, .signFn = signFn };
+    }
+
+    fn signFn(self_opaque: ?*anyopaque, request: sign.Request) Allocator.Error!sign.Signed {
+        const self: *FakeSigner = @ptrCast(@alignCast(self_opaque.?));
+        if (self.next == self.answers.len) return .{ .failed = "unexpected signing" };
+        const answer = self.answers[self.next];
+        self.next += 1;
+        if (std.mem.cutPrefix(u8, answer, fail_prefix)) |text| return .{ .failed = text };
+        return .{ .ok = try test_support.fakeSign(request.arena, request.bytes) };
+    }
+};
 
 fn parseCommand(arena: Allocator, text: []const u8) !cli.Invocation {
     var args: std.ArrayList([]const u8) = .empty;
@@ -366,6 +410,7 @@ const Setup = struct {
     top_level: ?rollback.Top,
     snapshots_dir_subvolume: bool,
     stdin: ?[]const u8,
+    signer: sign.Signer,
 };
 
 const Run = struct { exit: context.Exit, out: []const u8, err: []const u8 };
@@ -406,6 +451,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .confirm = confirm,
         .osrelease = "6.18.67_1",
         .syslog_socket = unreachable_syslog_socket,
+        .signer = setup.signer,
     };
     const options = setup.invocation.options;
     const exit = switch (setup.invocation.command) {
@@ -442,6 +488,14 @@ fn expectNoLogOrLock(root: Dir) !void {
     try testing.expect(!try exists(root, lock.path));
 }
 
+fn expectRemainingAndAbsent(arena: Allocator, root: Dir, case: Case) !void {
+    var absent = std.mem.tokenizeScalar(u8, case.absent, '\n');
+    while (absent.next()) |path| try testing.expect(!try exists(root, path));
+    if (case.remaining) |remaining| {
+        try testing.expectEqualStrings(remaining, (try listTree(arena, root, limen_path, false)).text);
+    }
+}
+
 fn lastLine(text: []const u8) []const u8 {
     const trimmed = std.mem.trimEnd(u8, text, "\n");
     return trimmed[(std.mem.findScalarLast(u8, trimmed, '\n') orelse return trimmed) + 1 ..];
@@ -458,6 +512,8 @@ fn runCase(arena: Allocator, case: Case) !void {
     try test_support.writeFile(root, case.conf_path, input);
 
     if ((case.mountinfo == null) != (case.cmdline == null)) return error.MountinfoWithoutCmdline;
+    // Both runs share it, so a second run that signs again fails the case unless a line is left for it.
+    var fake_signer: FakeSigner = .{ .answers = case.signer };
     var setup: Setup = .{
         .config = if (case.config) |text| switch (try config_file.parse(arena, text)) {
             .ok => |parsed| parsed,
@@ -469,6 +525,7 @@ fn runCase(arena: Allocator, case: Case) !void {
         .top_level = if (case.top_level) |text| try parseTopLevel(arena, text) else null,
         .snapshots_dir_subvolume = !std.mem.eql(u8, std.mem.trimEnd(u8, case.snapshots_dir orelse "", "\n"), "directory"),
         .stdin = case.stdin,
+        .signer = fake_signer.signer(),
     };
     const expected_exit: ?context.Exit = if (case.exit) |text| try parseExit(text) else null;
     const dry_run = setup.invocation.options.dry_run;
@@ -486,6 +543,7 @@ fn runCase(arena: Allocator, case: Case) !void {
         if (case.expected == null) {
             try testing.expectEqualStrings(input, final_conf);
             try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
+            try expectRemainingAndAbsent(arena, root, case);
             if ((setup.invocation.command == .verify or setup.invocation.command == .kernel_guard) and !setup.invocation.options.repair) try expectNoLogOrLock(root);
             return;
         }
@@ -513,13 +571,9 @@ fn runCase(arena: Allocator, case: Case) !void {
     }
     if (case.stdout) |stdout| try testing.expectEqualStrings(stdout, first.out);
     for (case.expected_files) |file| try testing.expectEqualStrings(file.content, try readAll(arena, root, file.path));
-    var absent = std.mem.tokenizeScalar(u8, case.absent, '\n');
-    while (absent.next()) |path| try testing.expect(!try exists(root, path));
+    try expectRemainingAndAbsent(arena, root, case);
     if (case.log) |expected_log| try expectLogLine(arena, root, expected_log);
     const store_listing = try listTree(arena, root, store_path, false);
-    if (case.remaining) |remaining| {
-        try testing.expectEqualStrings(remaining, (try listTree(arena, root, limen_path, false)).text);
-    }
     // Repeating a rollback or an undo is not a no-op by design, and a sync after one would render the kernels for the
     // fixture's live root, whose mountinfo does not show the exchange.
     if (command == .rollback and !setup.invocation.options.finish and !dry_run and !failed) return;
@@ -540,8 +594,10 @@ fn runCase(arena: Allocator, case: Case) !void {
     try testing.expectEqual(context.Exit.ok, second.exit);
     try testing.expectEqualStrings(settled_tree, try snapshotTree(arena, root));
     if (!dry_run) {
-        if (second.out.len > 0) try testing.expect(std.mem.endsWith(u8, lastLine(second.out), "unchanged"));
-        for ([_][]const u8{ "limen: updated ", "dropped", "removed" }) |change| {
+        // A second init finds limine.conf set up already and says so.
+        const settled = if (command == .init) "nothing was changed" else "unchanged";
+        if (second.out.len > 0) try testing.expect(std.mem.endsWith(u8, lastLine(second.out), settled));
+        for ([_][]const u8{ "limen: updated ", "limen: enrolled ", "dropped", "removed" }) |change| {
             try testing.expect(std.mem.find(u8, second.out, change) == null);
         }
     }

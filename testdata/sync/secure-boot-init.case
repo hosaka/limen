@@ -1,0 +1,38 @@
+--- tree
+boot/vmlinuz-6.18.67_1
+boot/initramfs-6.18.67_1.img
+usr/lib/modules/6.18.67_1/modules.builtin
+run/
+var/log/
+--- config
+secure_boot = yes
+--- efi boot/EFI/limine/limine_x64.efi
+x64 limine new enrolled input signed
+--- signer
+ok
+--- command
+init --cmdline root=UUID=abc
+--- limine.conf
+timeout: 3
+
+/Windows
+    protocol: efi
+--- expected
+timeout: 3
+
+${CMDLINE}=root=UUID=abc
+
+# BEGIN limen kernels
+# END limen kernels
+
+/Windows
+    protocol: efi
+--- expected efi boot/EFI/limine/limine_x64.efi
+x64 limine new enrolled expected signed
+--- stdout
+limen: enrolled limine.conf in /boot/EFI/limine/limine_x64.efi and signed it
+limen: added the ${CMDLINE}= line and the limen kernels block to /boot/EFI/limine/limine.conf, previous version in limine.conf.old
+limen: next, run 'limen sync --dry-run' to see the entries, then 'limen sync'
+--- stderr
+--- log
+init: added the ${CMDLINE}= line and the limen kernels block

@@ -6,6 +6,7 @@ const Config = @import("config.zig").Config;
 const snapshots = @import("snapshots.zig");
 const esp_files = @import("esp.zig");
 const rollback = @import("rollback.zig");
+const sign = @import("sign.zig");
 const syslog = @import("syslog.zig");
 
 pub const Exit = enum(u8) { ok = 0, failure = 1, usage = 2 };
@@ -44,6 +45,10 @@ pub const Context = struct {
     // Yes by default, because main always sets it and tests build contexts without a terminal to ask on.
     confirm: Confirm = .yes,
     syslog_socket: []const u8 = syslog.socket_path,
+    /// Signs the Limine binaries that `secure_boot = yes` rewrites.
+    signer: sign.Signer = .{},
+    /// The `PATH` limen runs with, where sbctl is looked for.
+    path_env: ?[]const u8 = null,
 };
 
 pub const Outcome = struct {

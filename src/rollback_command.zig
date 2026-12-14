@@ -173,6 +173,8 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
     const names = checked.names;
     const planned = checked.planned;
 
+    var prepared = report.prepareBinaries(ctx, target, planned.plan, outcome) orelse return .failure;
+    defer prepared.discard(io);
     var store_dir = target.esp.openDir(io, store.store_dir, .{}) catch |err| {
         const path = state.espDisplayPath(ctx.arena, target, store.store_dir) catch store.store_dir;
         return report.failRead(ctx, outcome, err, .{ .path = path, .err = err });
@@ -213,7 +215,7 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
         if (planned.keeps.len > 0) return swapped.stand(planned.keeps, restored, "could not {f}: {s}", .{ what, reason(failure.err) });
         return swapped.fail(restored, "could not {f}: {s}", .{ what, reason(failure.err) });
     };
-    execute.execute(io, ctx.arena, target, conf, planned.plan, &failure) catch {
+    execute.execute(io, ctx.arena, target, conf, planned.plan, &prepared, &failure) catch {
         if (!failure.conf_replaced) {
             const what = report.writeFailure(failure);
             if (planned.keeps.len > 0) return swapped.stand(planned.keeps, planned.copies, "could not {f}: {s}", .{ what, reason(failure.err) });
@@ -548,9 +550,11 @@ const FinishChecked = struct {
 fn carryOutFinish(ctx: *const Context, target: state.Target, conf: state.Conf, top_level: anytype, checked: FinishChecked, outcome: *Outcome) Exit {
     const planned = checked.planned;
     const prefaces = checked.prefaces;
+    var prepared = report.prepareBinaries(ctx, target, planned.plan, outcome) orelse return .failure;
+    defer prepared.discard(ctx.io);
     // The old root goes last, so that a failure on the ESP leaves it in place for the next run to delete.
     var failure: execute.Failure = undefined;
-    execute.execute(ctx.io, ctx.arena, target, conf, planned.plan, &failure) catch
+    execute.execute(ctx.io, ctx.arena, target, conf, planned.plan, &prepared, &failure) catch
         return report.failExecution(ctx, target, conf, planned.input, planned.plan, failure, prefaces.preface, outcome);
     if (checked.delete_old) top_level.destroy(ctx.io, checked.names.old) catch |err| {
         _ = report.printDone(ctx, target, conf, planned.input, planned.plan, prefaces.old_root_kept, outcome);
@@ -831,6 +835,8 @@ fn putBackAlready(arena: Allocator, target: state.Target, put_back: []const rest
 fn carryOutUndo(ctx: *const Context, target: state.Target, conf: state.Conf, top_level: anytype, checked: UndoChecked, outcome: *Outcome) Exit {
     const names = checked.names;
     const kernels = checked.kernels;
+    var prepared = report.prepareBinaries(ctx, target, kernels.plan, outcome) orelse return .failure;
+    defer prepared.discard(ctx.io);
     var failure: execute.Failure = undefined;
     // The files go back before the exchange, so that a run that stops on the way leaves the roots as they were, and
     // the next run finds the files back already and goes on from there.
@@ -844,7 +850,7 @@ fn carryOutUndo(ctx: *const Context, target: state.Target, conf: state.Conf, top
     };
     top_level.syncFileSystem() catch |err|
         return failUndo(ctx, conf, top_level, names, already, outcome, "could not sync the btrfs file system: {s}", .{reason(err)});
-    execute.execute(ctx.io, ctx.arena, target, conf, kernels.plan, &failure) catch {
+    execute.execute(ctx.io, ctx.arena, target, conf, kernels.plan, &prepared, &failure) catch {
         if (!failure.conf_replaced) return failUndo(ctx, conf, top_level, names, already, outcome, "could not {f}: {s}", .{
             report.writeFailure(failure),
             reason(failure.err),

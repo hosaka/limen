@@ -127,6 +127,7 @@ pub fn main(init: std.process.Init) !void {
                 .live = if (root_display.len == 0) readLive(io, arena) else null,
                 .privileged = privileged,
                 .confirm = confirm,
+                .path_env = init.environ_map.get("PATH"),
             };
             break :blk @backingInt(switch (command) {
                 .list => list_command.list(&ctx, options.all),
@@ -231,4 +232,5 @@ test {
     _ = @import("scan_command.zig");
     _ = @import("efi_binary.zig");
     _ = @import("enroll.zig");
+    _ = @import("sign.zig");
 }

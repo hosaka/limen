@@ -85,11 +85,21 @@ fn planOff(arena: Allocator, input: Input) Allocator.Error!Outcome {
 /// the package with the binary's own slot and signature set aside.
 fn matchesPackage(arena: Allocator, limine: []const plan_types.LimineBinary, update: plan_types.EfiBinary) Allocator.Error!bool {
     for (limine) |binary| {
-        if (!esp.sameEspPath(binary.path, update.path)) continue;
-        const wanted = try contentWithSlot(arena, binary, update.package_bytes, .keep_own, "");
-        return efi_binary.sameIgnoringSignature(binary.bytes, wanted);
+        if (esp.sameEspPath(binary.path, update.path)) return holdsPackage(arena, binary, update);
     }
     return false;
+}
+
+fn holdsPackage(arena: Allocator, binary: plan_types.LimineBinary, update: plan_types.EfiBinary) Allocator.Error!bool {
+    const wanted = try contentWithSlot(arena, binary, update.package_bytes, .keep_own, "");
+    return efi_binary.sameIgnoringSignature(binary.bytes, wanted);
+}
+
+/// The package update of `binary`, unless the binary holds the package's content already and differs from it only in
+/// its slot or signature.
+fn packageUpdate(arena: Allocator, binary: plan_types.LimineBinary, updates: []const plan_types.EfiBinary) Allocator.Error!?plan_types.EfiBinary {
+    const update = findUpdate(updates, binary.path) orelse return null;
+    return if (try holdsPackage(arena, binary, update)) null else update;
 }
 
 fn findUpdate(updates: []const plan_types.EfiBinary, path: []const u8) ?plan_types.EfiBinary {
@@ -126,7 +136,7 @@ fn planOn(arena: Allocator, input: Input) Allocator.Error!Outcome {
     var final: std.ArrayList(Write) = .empty;
     var foreign: std.ArrayList(Foreign) = .empty;
     for (input.limine) |binary| {
-        const update = findUpdate(input.updates, binary.path);
+        const update = try packageUpdate(arena, binary, input.updates);
         const content = if (update) |u| u.package_bytes else try efi_binary.unsignedImage(arena, binary.bytes);
         const enrolled = isEnrolled(binary.slot);
         const reads_limen = readsLimenConf(binary, input.conf_path);
@@ -325,6 +335,18 @@ test "switch on: a package update keeps the slot and the signature" {
     try testing.expectEqualStrings(updates[0].source, write.source.?);
     const expected = try efi_binary.withSlot(arena, package, efi_binary.slotOffset(efi_binary.readSlot(package)).?, &store.digestBytes("final\n"));
     try testing.expectEqualSlices(u8, expected, write.bytes);
+}
+
+test "switch on: a binary holding its package is enrolled without an update" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "current\n" }, true), test_conf);
+    const updates = [_]plan_types.EfiBinary{testUpdate(main, try image(arena, "v1", .plain, false))};
+    const planned = (try plan(arena, testInput(true, &.{main}, &updates))).ok;
+    try testing.expectEqual(@as(usize, 1), planned.final.len);
+    try testing.expect(planned.final[0].source == null);
+    try expectSlotOf(planned.final[0].bytes, "final\n");
 }
 
 test "switch on: a plain fallback beside an enrolled main stays plain" {

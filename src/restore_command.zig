@@ -33,14 +33,15 @@ const RestoreJob = struct {
         const planned = readAndPlanRestore(ctx, target, conf, env, self.num, self.force, .listed, outcome) orelse return .failure;
         const preface = restorePreface(ctx.arena, target, self.num, planned) catch return report.failOutOfMemory(ctx, outcome);
 
-        // limine.conf may only name files that exist (invariant 12.1.3), so the copies land before report.finish
-        // writes it.
-        if (!ctx.dry_run) {
-            var failure: execute.Failure = undefined;
-            execute.restoreFiles(ctx.io, ctx.arena, target, planned.copies, planned.keeps, &failure) catch
-                return failCopy(ctx, target, conf, planned.copies, failure, outcome);
-        }
-        return report.finish(ctx, target, conf, planned.sync_input, .{ .vmlinuz = 0, .initramfs = 0 }, planned.plan, preface, outcome);
+        if (ctx.dry_run) return report.finish(ctx, target, conf, planned.sync_input, .{ .vmlinuz = 0, .initramfs = 0 }, planned.plan, preface, outcome);
+        var prepared = report.prepareBinaries(ctx, target, planned.plan, outcome) orelse return .failure;
+        defer prepared.discard(ctx.io);
+        // limine.conf may only name files that exist (invariant 12.1.3), so the copies land before it is written.
+        var failure: execute.Failure = undefined;
+        execute.restoreFiles(ctx.io, ctx.arena, target, planned.copies, planned.keeps, &failure) catch
+            return failCopy(ctx, target, conf, planned.copies, failure, outcome);
+        report.explain(ctx, target, conf, planned.sync_input, .{ .vmlinuz = 0, .initramfs = 0 }, planned.plan);
+        return report.finishPrepared(ctx, target, conf, planned.sync_input, planned.plan, &prepared, preface, outcome);
     }
 };
 
@@ -162,6 +163,7 @@ fn restorePreface(arena: Allocator, target: state.Target, num: u32, planned: res
         }),
         .log = log,
         .failure_suffix = try restoredAlready(arena, restored),
+        .again = try std.fmt.allocPrint(arena, ", run limen restore-kernels {d} again", .{num}),
     };
 }
 

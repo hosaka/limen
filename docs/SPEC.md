@@ -53,8 +53,9 @@ conventions in [`AGENTS.md`](../AGENTS.md).
    atomically, the ESP always keeps room for the next kernel install, and nothing on the ESP is changed while
    booted into a snapshot except by an explicit recovery command.
 4. **Small and auditable.** One static binary, Zig standard library only, no runtime dependencies (no JVM,
-   no shelling out to `snapper`, `b2sum`, `btrfs` or `rsync`). The whole tool should stay in the low thousands
-   of lines.
+   no shelling out to `snapper`, `b2sum`, `btrfs` or `rsync`). The one exception is sbctl, run only with
+   `secure_boot = yes` to sign a Limine binary limen rewrites ([section 6.4](#64-efi-binaries)). The whole tool
+   should stay in the low thousands of lines.
 5. **Idempotent.** Every mutating command rebuilds its output from on-disk state, so running it twice changes
    nothing the second time, and a missed trigger is repaired by the next `limen sync`.
 6. **Distribution-neutral.** No Void-specific names, paths or defaults in the binary. What differs between
@@ -525,8 +526,19 @@ It is described in [section 10](#10-command-line-interface).
 
 If anything fails before step 3 completes, limine.conf is unchanged and limen says so.
 
-A write is refused while a Limine binary with a hash of limine.conf enrolled reads this limine.conf, as its Limine
-would stop at the next boot ([section 6.4](#64-efi-binaries)).
+With `secure_boot = no`, a write is refused while a Limine binary with a hash of limine.conf enrolled reads this
+limine.conf, as its Limine would stop at the next boot ([section 6.4](#64-efi-binaries)).
+
+With `secure_boot = yes`, the Limine binaries are written in step with limine.conf. Before its first change, a run
+prepares every binary it rewrites: a synced temporary file in the binary's own directory, signed by sbctl where the
+binary on the ESP is signed. A failure there, sbctl's included, removes the temporary files and changes nothing.
+Then each limine.conf write is preceded by the renames of the binaries enrolled for its text, each synced file first
+as above. A two-phase run ([section 12.1](#121-safety-invariants)) prepares both sets up front, and renames the first
+set before the first text and the second before the second. Outside the moments between these renames, every
+enrolled binary matches limine.conf on the ESP. A failure after a binary was renamed and before its limine.conf was
+leaves a binary Limine stops at, and the message ends with `run limen sync again`, which enrolls it for the text on
+the ESP. A power cut in that moment needs the same run from another boot: boot another system or a live USB, enter
+the system with chroot and run `limen sync`, which signs with the system's own keys.
 
 ### 6.4 EFI binaries
 
@@ -586,7 +598,8 @@ limen: warning: /boot/EFI/limine/limine_x64.efi has a hash of limine.conf enroll
 
 A binary that equals the packaged one once its hash and its signature are left out is current, and gets no warning.
 
-An enrolled binary also refuses every run that would write limine.conf, when its Limine reads the file limen writes.
+With `secure_boot = no`, an enrolled binary also refuses every run that would write limine.conf, when its Limine reads
+the file limen writes.
 That is the first that exists of `limine.conf` in the binary's own directory, then `boot/limine/limine.conf`,
 `boot/limine.conf`, `limine/limine.conf` and `limine.conf` from the ESP root. The new text would not match the hash,
 and Limine would stop at the next boot. So every command that would write it fails before it changes anything, `init`
@@ -598,6 +611,52 @@ limen: /boot/EFI/limine/limine_x64.efi has a hash of limine.conf enrolled, which
 
 The snapper plugin exits 0 and logs it instead ([section 9.2](#92-snapper-plugin)). A run that writes no limine.conf
 goes ahead, and so does one with an enrolled binary that reads another file, which belongs to another config.
+
+**With `secure_boot = yes`.** limen keeps every Limine binary on the ESP as the user set it up, enrolled, signed or
+both, across limine.conf changes and package updates. For each Limine binary, of every CPU type, the run works out
+what it should become:
+
+- content: the packaged binary of its CPU type where the update above would replace it, otherwise its own bytes
+- hash: where it is enrolled and its Limine reads limine.conf, the hash of the text the run leaves on the ESP, the new
+  text or the current one when the run writes none. Otherwise its 128 bytes stay as they are.
+- signature: where it is signed, sbctl signs the result. Otherwise it gets none.
+
+It is rewritten when content or hash differ from the binary on the ESP, with the signature left out of the
+comparison. So a package update rewrites it, a limine.conf change rewrites every enrolled binary, and a second run
+rewrites nothing. `update_efi = no` turns off only the update from the packaged binaries: an enrolled binary is still
+enrolled again from its own bytes, as limen's own write to limine.conf would otherwise stop the next boot. Each
+rewritten binary is reported, with `would` and the infinitive in a dry run, which runs no sbctl:
+
+```
+limen: enrolled limine.conf in /boot/EFI/limine/limine_x64.efi and signed it
+limen: updated /boot/EFI/limine/limine_x64.efi from /usr/share/limine/BOOTX64.EFI, enrolled limine.conf and signed it
+limen: updated /boot/EFI/BOOT/BOOTX64.EFI from /usr/share/limine/BOOTX64.EFI
+```
+
+A binary written in both phases of a two-phase run is reported once, and the log's `EFI updated` count counts it once.
+An enrolled binary that reads another file, or none, belongs to another config, and is left as it is:
+
+```
+limen: warning: Limine started from /boot/EFI/other/BOOTX64.EFI reads /boot/EFI/other/limine.conf, so its enrolled hash was left as it is
+limen: warning: Limine started from /boot/EFI/other/BOOTX64.EFI finds no limine.conf, so its enrolled hash was left as it is
+```
+
+limen signs with `sbctl sign -o <signed> <unsigned>`, never with `-s`, on copies in `/run/limen-sign`, a directory it
+creates with mode 0700 and removes after each signing. The temporary paths never enter sbctl's database. sbctl is
+looked up in `PATH`, or, when `PATH` is unset or empty, as it can be in hooks, in `/usr/local/sbin`, `/usr/local/bin`,
+`/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`. Its copy must be signed and equal the prepared binary once the signature
+is left out. sbctl's keys belong to the running system, so a `--root` run that needs signing fails. Every one of these
+failures changes nothing:
+
+```
+limen: could not sign /boot/EFI/limine/limine_x64.efi with sbctl: <sbctl's last error line>, nothing was changed
+limen: sbctl's copy of /boot/EFI/limine/limine_x64.efi is not a signed copy of it, nothing was changed
+limen: could not sign /mnt/boot/EFI/limine/limine_x64.efi: signing uses the running system's keys, run limen inside the system instead of with --root, nothing was changed
+```
+
+An enrolled binary whose hash sits in a wider slot, as in Limine's development branch, is not enrolled into. A run
+that would rewrite it fails with `limen: /boot/EFI/limine/limine_x64.efi has a limine.conf hash slot this limen does
+not support yet, nothing was changed`. An unenrolled binary with such a slot is handled like any plain one.
 
 **Files that cannot be read.** The candidates include Windows' and other vendors' files, and a damaged one must not
 block every kernel hook. A candidate that cannot be read, or a directory that cannot be listed, gets a warning in
@@ -1578,6 +1637,10 @@ older than `rollback`, update limen in the rolled-back system before running `--
 
 ## 9. Integration: kernel hook and snapper plugin
 
+With `secure_boot = yes`, the kernel hooks and the snapper plugin run sbctl through limen whenever they rewrite a
+signed Limine binary ([section 6.4](#64-efi-binaries)). Without `PATH`, as under snapperd, sbctl is found in the usual
+directories. A signing failure is a real failure, exit 1 for the plugin, and changes nothing.
+
 ### 9.1 Kernel hook
 
 `dist/void/kernel.d/post-install/60-limen` (post-remove: a symlink with the same name pointing at it). The hook
@@ -2013,14 +2076,17 @@ The executor must preserve these. Tests should assert them.
    `sync` prunes back above it.
 6. In snapshot mode, nothing on the ESP changes except through `restore-kernels` and `rollback`.
 7. limen never runs snapper, btrfs or any other external program. `rollback` changes subvolumes through the
-   kernel's btrfs interface instead ([section 8.11](#811-rolling-back)).
+   kernel's btrfs interface instead ([section 8.11](#811-rolling-back)). The one exception is sbctl, run only with
+   `secure_boot = yes`, only to sign a Limine binary limen rewrites whose copy on the ESP is signed, and never with
+   `-s` ([section 6.4](#64-efi-binaries)).
 8. A second run with no state change in between plans no actions.
 9. limen only writes under `<esp>/limen/`, the two marker blocks of limine.conf (and, for `init`, the
    `${<cmdline_macro>}=` line and the kernels and snapshots marker lines), `limine.conf.old`, the Limine binaries
    under `EFI/` and next to limine.conf, `<esp>/vmlinuz-*` and `<esp>/initramfs-*.img` (written by `restore-kernels`
    and `rollback`, which also move the files they replace into the store, put back by `rollback --undo`, deleted by
    `rollback --finish`), `/var/log/limen.log` (with `log = syslog` it sends the line to `/dev/log` instead, and
-   writes the file only when that fails) and the lock file. On btrfs it only creates `<root>.old` and exchanges it
+   writes the file only when that fails), the lock file and, with `secure_boot = yes`, the temporary signing
+   directory `/run/limen-sign`, removed after each signing. On btrfs it only creates `<root>.old` and exchanges it
    with the root subvolume (`rollback`, and `rollback --undo` exchanges them back), and deletes `<root>.old`
    (`rollback --finish`). It never writes EFI variables.
 10. Leftover temporary files in `<esp>/limen/` from an interrupted run are deleted by the next mutating run

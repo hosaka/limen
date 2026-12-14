@@ -22,6 +22,7 @@ const mountinfo = @import("mountinfo.zig");
 const cmdline = @import("cmdline.zig");
 const store = @import("store.zig");
 const test_support = @import("test_support.zig");
+const fuzz_support = @import("fuzz_support.zig");
 const reason = @import("reason.zig").reason;
 
 pub const read_out_of_memory = "could not read the system state: out of memory";
@@ -131,7 +132,10 @@ pub fn failRead(ctx: *const Context, outcome: *Outcome, err: anyerror, failure: 
 }
 
 pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failure: execute_mod.Failure, preface: Preface) Exit {
-    const suffix = preface.failure_suffix;
+    const suffix = if (failure.binaries_ahead)
+        std.mem.concat(ctx.arena, u8, &.{ preface.failure_suffix, preface.again }) catch preface.failure_suffix
+    else
+        preface.failure_suffix;
     if (failure.deleting) {
         const conf_state = if (failure.interim)
             std.fmt.allocPrint(ctx.arena, "was updated without {s}", .{preface.withheld}) catch "was updated"
@@ -149,6 +153,31 @@ pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failu
         return outcome.fail(ctx, "could not sync {s} after replacing it: {s}{s}", .{ conf.display, reason(failure.err), suffix });
     }
     return outcome.fail(ctx, "could not {f}: {s}, {s} is unchanged{s}", .{ writeFailure(failure), reason(failure.err), conf.display, suffix });
+}
+
+/// Fails a run whose Limine binaries could not be prepared, which changed nothing.
+pub fn failPrepare(ctx: *const Context, outcome: *Outcome, failure: execute_mod.Failure) Exit {
+    const signing = failure.signing orelse
+        return outcome.fail(ctx, "could not write {s}: {s}, nothing was changed", .{ failure.path, reason(failure.err) });
+    return switch (signing) {
+        .failed => |text| outcome.fail(ctx, "could not sign {s} with sbctl: {s}, nothing was changed", .{ failure.path, text }),
+        .not_signed => outcome.fail(ctx, "sbctl's copy of {s} is not a signed copy of it, nothing was changed", .{failure.path}),
+        .root => outcome.fail(
+            ctx,
+            "could not sign {s}: signing uses the running system's keys, run limen inside the system instead of with --root, nothing was changed",
+            .{failure.path},
+        ),
+    };
+}
+
+/// Stages the plan's Limine binaries, signing those that need it, before the run's first change. Null after failing
+/// the run.
+pub fn prepareBinaries(ctx: *const Context, target: state.Target, plan: plan_mod.Plan, outcome: *Outcome) ?execute_mod.Prepared {
+    var failure: execute_mod.Failure = undefined;
+    return execute_mod.prepareBinaries(ctx.io, ctx.arena, target, plan, ctx.signer, ctx.path_env, &failure) catch {
+        _ = failPrepare(ctx, outcome, failure);
+        return null;
+    };
 }
 
 /// What a failed file operation reads as: a sync that failed after the rename landed, or the operation itself.
@@ -238,13 +267,13 @@ pub fn failProblem(
         .snapshot_boot => |num| return refuseBoot(ctx, mode, outcome, .{ .snapshot = num }),
         .replaced_root => |path| return refuseBoot(ctx, mode, outcome, .{ .replaced_root = path }),
         .conf => |conf_problem| {
-            printInputWarnings(ctx, target, input, &.{});
+            printInputWarnings(ctx, target, input, .{});
             const exit = outcome.fail(ctx, "{s}, nothing was changed", .{describeProblem(ctx, conf_problem, conf.display)});
             if (conf_problem == .no_kernels_block) printInitHint(ctx, input.conf_text);
             return exit;
         },
         .no_kernels => {
-            printInputWarnings(ctx, target, input, &.{});
+            printInputWarnings(ctx, target, input, .{});
             return outcome.fail(ctx, "no kernels with modules in {s}, nothing was changed", .{target.esp_display});
         },
         .capture_refused => |refused| {
@@ -319,6 +348,9 @@ pub const Preface = struct {
     failure_suffix: []const u8 = "",
     /// What a conf updated between the two phases lacks.
     withheld: []const u8 = "the new entries",
+    /// Put after `failure_suffix` when a failure leaves a Limine binary enrolled for a limine.conf text that did not
+    /// land, which stops the next boot, for the run that enrolls it again.
+    again: []const u8 = ", run limen sync again",
 };
 
 /// The verbose lines, before anything is printed or changed.
@@ -372,8 +404,9 @@ pub fn printPlannedActions(
     preface: Preface,
 ) void {
     ctx.out.writeAll(preface.planned) catch {};
-    printInputWarnings(ctx, target, input, plan.binaries.kept);
+    printInputWarnings(ctx, target, input, plan.binaries);
     printEfiUpdates(ctx, target, "would update", plan.efi_updates);
+    printBinaryWrites(ctx, target, .planned, binaryWrites(ctx.arena, plan.binaries));
     printDefaultKernel(ctx, plan);
     printPlannedRemovals(ctx.arena, ctx.out, target, plan) catch {};
 }
@@ -388,8 +421,10 @@ pub fn failExecution(
     preface: Preface,
     outcome: *Outcome,
 ) Exit {
-    if (!preface.shown) printInputWarnings(ctx, target, input, plan.binaries.kept);
+    if (!preface.shown) printInputWarnings(ctx, target, input, plan.binaries);
     printEfiUpdates(ctx, target, "updated", plan.efi_updates[0..failure.efi_written]);
+    const written = binaryWrites(ctx.arena, plan.binaries);
+    printBinaryWrites(ctx, target, .done, written[0..@min(failure.binaries_published, written.len)]);
     if (failure.deleting or failure.interim) printDrops(ctx.out, plan.drops) catch {};
     return failWrite(ctx, outcome, conf, failure, preface);
 }
@@ -406,9 +441,10 @@ pub fn printDone(
     ctx.out.writeAll(preface.done) catch {};
     if (!preface.shown) {
         ctx.out.writeAll(preface.repeated) catch {};
-        printInputWarnings(ctx, target, input, plan.binaries.kept);
+        printInputWarnings(ctx, target, input, plan.binaries);
     }
     printEfiUpdates(ctx, target, "updated", plan.efi_updates);
+    printBinaryWrites(ctx, target, .done, binaryWrites(ctx.arena, plan.binaries));
     if (!preface.shown) printDefaultKernel(ctx, plan);
     printDrops(ctx.out, plan.drops) catch {};
     printSnapshotSummary(ctx.out, plan) catch {};
@@ -438,8 +474,24 @@ pub fn finish(
         printPlanned(ctx, target, conf, input, plan, preface);
         return .ok;
     }
+    var prepared = prepareBinaries(ctx, target, plan, outcome) orelse return .failure;
+    defer prepared.discard(ctx.io);
+    return finishPrepared(ctx, target, conf, input, plan, &prepared, preface, outcome);
+}
+
+/// Executes a plan whose binaries `prepareBinaries` staged, and reports it.
+pub fn finishPrepared(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    input: plan_mod.SyncInput,
+    plan: plan_mod.Plan,
+    prepared: *execute_mod.Prepared,
+    preface: Preface,
+    outcome: *Outcome,
+) Exit {
     var failure: execute_mod.Failure = undefined;
-    execute_mod.execute(ctx.io, ctx.arena, target, conf, plan, &failure) catch
+    execute_mod.execute(ctx.io, ctx.arena, target, conf, plan, prepared, &failure) catch
         return failExecution(ctx, target, conf, input, plan, failure, preface, outcome);
     return printDone(ctx, target, conf, input, plan, preface, outcome);
 }
@@ -475,7 +527,7 @@ pub fn refuseBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, booted: sn
     return outcome.refuse(ctx, mode, "{s}", .{message});
 }
 
-fn printInputWarnings(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput, kept: []const enroll.Kept) void {
+fn printInputWarnings(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput, binaries: enroll.Planned) void {
     const discovery = input.discovery;
     for (discovery.skipped) |kernel| {
         ctx.err.print("limen: warning: skipped {s}/{s}: no modules for {s}", .{ target.esp_display, kernel.vmlinuz.name, kernel.version }) catch {};
@@ -493,7 +545,8 @@ fn printInputWarnings(ctx: *const Context, target: state.Target, input: plan_mod
         }
     }
     warnEfiDir(ctx.err, input.efi_dir_problem, "updated");
-    warnKept(ctx.err, target, kept);
+    warnKept(ctx.err, target, binaries.kept);
+    warnForeign(ctx.arena, ctx.err, target, binaries.foreign);
     warnEfiUnreadable(ctx.err, input.efi_unreadable);
 }
 
@@ -521,6 +574,19 @@ pub fn warnKept(w: *Io.Writer, target: state.Target, kept: []const enroll.Kept) 
             binary.source,
             action,
         }) catch {};
+    }
+}
+
+/// Warns about the enrolled binaries whose Limine reads another limine.conf than limen's, or none.
+pub fn warnForeign(arena: Allocator, w: *Io.Writer, target: state.Target, foreign: []const enroll.Foreign) void {
+    for (foreign) |binary| {
+        const path = state.espDisplayPath(arena, target, binary.path) catch binary.path;
+        if (binary.reads) |reads| {
+            const conf = state.espDisplayPath(arena, target, reads) catch reads;
+            w.print("limen: warning: Limine started from {s} reads {s}, so its enrolled hash was left as it is\n", .{ path, conf }) catch {};
+        } else {
+            w.print("limen: warning: Limine started from {s} finds no limine.conf, so its enrolled hash was left as it is\n", .{path}) catch {};
+        }
     }
 }
 
@@ -655,7 +721,7 @@ fn logOutcome(arena: Allocator, prefix: []const u8, plan: plan_mod.Plan, conf_st
     w.print("default {s}, {d} other, {d} EFI updated, limine.conf {s}", .{
         plan.kernels[0].version,
         plan.kernels.len - 1,
-        plan.efi_updates.len,
+        plan.efi_updates.len + binariesWritten(binaryWrites(arena, plan.binaries)),
         conf_state,
     }) catch return error.OutOfMemory;
     if (plan.snapshot_entries) |entries| {
@@ -673,6 +739,61 @@ fn printEfiUpdates(ctx: *const Context, target: state.Target, verb: []const u8, 
         const path = state.espDisplayPath(ctx.arena, target, binary.path) catch binary.path;
         ctx.out.print("limen: {s} {s} from {s}\n", .{ verb, path, binary.source }) catch {};
     }
+}
+
+/// The binary writes of both phases, in the order the run publishes them.
+fn binaryWrites(arena: Allocator, binaries: enroll.Planned) []const enroll.Write {
+    if (binaries.interim.len == 0) return binaries.final;
+    return std.mem.concat(arena, enroll.Write, &.{ binaries.interim, binaries.final }) catch binaries.final;
+}
+
+/// Whether one of the `later` writes rewrites the binary at `path`, which that write then reports.
+fn writtenLater(later: []const enroll.Write, path: []const u8) bool {
+    for (later) |write| {
+        if (std.mem.eql(u8, write.path, path)) return true;
+    }
+    return false;
+}
+
+fn binariesWritten(writes: []const enroll.Write) usize {
+    var count: usize = 0;
+    for (writes, 1..) |write, after| {
+        if (!writtenLater(writes[after..], write.path)) count += 1;
+    }
+    return count;
+}
+
+pub const Tense = enum { planned, done };
+
+/// One line per binary in `writes`, by its last write: a binary written in both phases is reported once.
+pub fn printBinaryWrites(ctx: *const Context, target: state.Target, tense: Tense, writes: []const enroll.Write) void {
+    for (writes, 1..) |write, after| {
+        if (writtenLater(writes[after..], write.path)) continue;
+        const path = state.espDisplayPath(ctx.arena, target, write.path) catch write.path;
+        writeBinaryLine(ctx.out, tense, path, write) catch {};
+    }
+}
+
+fn writeBinaryLine(w: *Io.Writer, tense: Tense, path: []const u8, write: enroll.Write) Io.Writer.Error!void {
+    const update, const enroll_first, const enroll_after, const signed = switch (tense) {
+        .planned => .{ "would update", "would enroll", "enroll", "sign it" },
+        .done => .{ "updated", "enrolled", "enrolled", "signed it" },
+    };
+    if (write.source == null and write.enrolled) {
+        try w.print("limen: {s} limine.conf in {s}", .{ enroll_first, path });
+        if (write.sign) try w.print(" and {s}", .{signed});
+        return w.writeByte('\n');
+    }
+    try w.print("limen: {s} {s}", .{ update, path });
+    if (write.source) |source| try w.print(" from {s}", .{source});
+    if (write.enrolled and write.sign) {
+        try w.print(", {s} limine.conf and {s}", .{ enroll_after, signed });
+    } else if (write.enrolled) {
+        try w.print(" and {s} limine.conf", .{enroll_after});
+    } else if (write.sign) {
+        try w.print(" and {s}", .{signed});
+    }
+    try w.writeByte('\n');
 }
 
 fn printDefaultKernel(ctx: *const Context, plan: plan_mod.Plan) void {
@@ -990,7 +1111,7 @@ test "an unreadable vmlinuz header is a warning without the modules directory" {
         .err = &err.writer,
     };
     const target: state.Target = .{ .root = tmp.dir, .root_display = "/mnt", .esp = tmp.dir, .esp_display = "/mnt/boot", .conf = null };
-    printInputWarnings(&ctx, target, input, &.{});
+    printInputWarnings(&ctx, target, input, .{});
     try testing.expectEqualStrings("limen: warning: skipped /mnt/boot/vmlinuz-linux: cannot read its kernel version\n", err.written());
 }
 
@@ -1043,7 +1164,165 @@ test "the skipped warning names the modules directory under --root" {
             .esp_display = case.esp_display,
             .conf = null,
         };
-        printInputWarnings(&ctx, target, input, &.{});
+        printInputWarnings(&ctx, target, input, .{});
         try testing.expectEqualStrings(case.expected, err.written());
     }
+}
+
+fn writerContext(arena: Allocator, out: *Io.Writer, err: *Io.Writer) Context {
+    return .{
+        .io = testing.io,
+        .arena = arena,
+        .root = undefined,
+        .root_display = "",
+        .config = .{},
+        .dry_run = false,
+        .verbose = false,
+        .out = out,
+        .err = err,
+    };
+}
+
+test "a binary's line says what was done to it, once for a binary written in both phases" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx = writerContext(arena, &out.writer, &err.writer);
+    const target: state.Target = .{ .root = undefined, .root_display = "", .esp = undefined, .esp_display = "/boot", .conf = null };
+    const package = "/usr/share/limine/BOOTX64.EFI";
+    const writes = [_]enroll.Write{
+        .{ .path = "EFI/a.efi", .bytes = "", .sign = true, .source = null, .enrolled = true },
+        .{ .path = "EFI/b.efi", .bytes = "", .sign = false, .source = null, .enrolled = true },
+        .{ .path = "EFI/c.efi", .bytes = "", .sign = true, .source = package, .enrolled = true },
+        .{ .path = "EFI/d.efi", .bytes = "", .sign = false, .source = package, .enrolled = true },
+        .{ .path = "EFI/e.efi", .bytes = "", .sign = true, .source = package, .enrolled = false },
+        .{ .path = "EFI/f.efi", .bytes = "", .sign = false, .source = package, .enrolled = false },
+        .{ .path = "EFI/g.efi", .bytes = "", .sign = true, .source = null, .enrolled = false },
+        .{ .path = "EFI/a.efi", .bytes = "", .sign = true, .source = package, .enrolled = true },
+    };
+    printBinaryWrites(&ctx, target, .done, &writes);
+    try testing.expectEqualStrings(
+        "limen: enrolled limine.conf in /boot/EFI/b.efi\n" ++
+            "limen: updated /boot/EFI/c.efi from /usr/share/limine/BOOTX64.EFI, enrolled limine.conf and signed it\n" ++
+            "limen: updated /boot/EFI/d.efi from /usr/share/limine/BOOTX64.EFI and enrolled limine.conf\n" ++
+            "limen: updated /boot/EFI/e.efi from /usr/share/limine/BOOTX64.EFI and signed it\n" ++
+            "limen: updated /boot/EFI/f.efi from /usr/share/limine/BOOTX64.EFI\n" ++
+            "limen: updated /boot/EFI/g.efi and signed it\n" ++
+            "limen: updated /boot/EFI/a.efi from /usr/share/limine/BOOTX64.EFI, enrolled limine.conf and signed it\n",
+        out.written(),
+    );
+    out.clearRetainingCapacity();
+    printBinaryWrites(&ctx, target, .planned, writes[0..2]);
+    try testing.expectEqualStrings(
+        "limen: would enroll limine.conf in /boot/EFI/a.efi and sign it\n" ++
+            "limen: would enroll limine.conf in /boot/EFI/b.efi\n",
+        out.written(),
+    );
+    try testing.expectEqual(7, binariesWritten(&writes));
+}
+
+test "a binary that could not be prepared says why and that nothing was changed" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx = writerContext(arena, &out.writer, &err.writer);
+    const path = "/boot/EFI/BOOT/BOOTX64.EFI";
+    const cases = [_]struct { signing: ?execute_mod.Failure.Signing, message: []const u8 }{
+        .{ .signing = .{ .failed = "key not found" }, .message = "could not sign " ++ path ++ " with sbctl: key not found" },
+        .{ .signing = .not_signed, .message = "sbctl's copy of " ++ path ++ " is not a signed copy of it" },
+        .{ .signing = .root, .message = "could not sign " ++ path ++ ": signing uses the running system's keys, run limen inside the system instead of with --root" },
+        .{ .signing = null, .message = "could not write " ++ path ++ ": no space left on the device" },
+    };
+    for (cases) |case| {
+        err.clearRetainingCapacity();
+        var failure = std.mem.zeroInit(execute_mod.Failure, .{ .path = path, .err = error.NoSpaceLeft });
+        failure.signing = case.signing;
+        var outcome: Outcome = .{};
+        try testing.expectEqual(Exit.failure, failPrepare(&ctx, &outcome, failure));
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "limen: {s}, nothing was changed\n", .{case.message}), err.written());
+    }
+}
+
+test "a binary enrolled ahead of limine.conf asks for the run that enrolls it again" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx = writerContext(arena, &out.writer, &err.writer);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/limine.conf", .esp_path = "limine.conf" };
+    var failure = std.mem.zeroInit(execute_mod.Failure, .{ .path = "/boot/limine.conf", .err = error.NoSpaceLeft });
+    failure.binaries_ahead = true;
+    var outcome: Outcome = .{};
+    _ = failWrite(&ctx, &outcome, conf, failure, .{});
+    try testing.expectEqualStrings(
+        "limen: could not write /boot/limine.conf: no space left on the device, /boot/limine.conf is unchanged, run limen sync again\n",
+        err.written(),
+    );
+}
+
+test "an enrolled binary that reads another limine.conf is warned about" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var aw: Io.Writer.Allocating = .init(arena_state.allocator());
+    const target: state.Target = .{ .root = undefined, .root_display = "/mnt", .esp = undefined, .esp_display = "/mnt/boot", .conf = null };
+    warnForeign(arena_state.allocator(), &aw.writer, target, &.{
+        .{ .path = "EFI/other/BOOTX64.EFI", .reads = "EFI/other/limine.conf" },
+        .{ .path = "EFI/empty/BOOTX64.EFI", .reads = null },
+    });
+    try testing.expectEqualStrings(
+        "limen: warning: Limine started from /mnt/boot/EFI/other/BOOTX64.EFI reads /mnt/boot/EFI/other/limine.conf, so its enrolled hash was left as it is\n" ++
+            "limen: warning: Limine started from /mnt/boot/EFI/empty/BOOTX64.EFI finds no limine.conf, so its enrolled hash was left as it is\n",
+        aw.written(),
+    );
+}
+
+test "fuzz: the binaries' lines" {
+    var state_arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state_arena.deinit();
+    try testing.fuzz({}, fuzzBinaryLines, .{ .corpus = try fuzz_support.corpus(state_arena.allocator(), @src()) });
+}
+
+fn fuzzBinaryLines(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const paths = [_][]const u8{ "EFI/BOOT/BOOTX64.EFI", "EFI/limine/limine_x64.efi", "EFI/BOOT/BOOTAA64.EFI" };
+    var writes: [6]enroll.Write = undefined;
+    const count = smith.valueRangeAtMost(u8, 0, writes.len);
+    for (writes[0..count]) |*write| write.* = .{
+        .path = paths[smith.index(paths.len)],
+        .bytes = "",
+        .sign = smith.value(bool),
+        .source = if (smith.value(bool)) "/usr/share/limine/BOOTX64.EFI" else null,
+        .enrolled = smith.value(bool),
+    };
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx = writerContext(arena, &out.writer, &err.writer);
+    const target: state.Target = .{ .root = undefined, .root_display = "", .esp = undefined, .esp_display = "/boot", .conf = null };
+    const tense = smith.value(Tense);
+    printBinaryWrites(&ctx, target, tense, writes[0..count]);
+
+    var lines = std.mem.splitScalar(u8, out.written(), '\n');
+    var seen: usize = 0;
+    for (writes[0..count], 1..) |write, after| {
+        if (writtenLater(writes[after..count], write.path)) continue;
+        const line = lines.next().?;
+        seen += 1;
+        try testing.expect(std.mem.startsWith(u8, line, "limen: "));
+        try testing.expect(std.mem.indexOf(u8, line, write.path) != null);
+        try testing.expectEqual(tense == .planned, std.mem.startsWith(u8, line, "limen: would "));
+        try testing.expectEqual(write.sign, std.mem.endsWith(u8, line, " sign it") or std.mem.endsWith(u8, line, " signed it"));
+        try testing.expectEqual(write.enrolled, std.mem.indexOf(u8, line, "limine.conf") != null);
+        try testing.expectEqual(write.source != null, std.mem.indexOf(u8, line, " from /usr/share/limine/BOOTX64.EFI") != null);
+    }
+    try testing.expectEqualStrings("", lines.rest());
+    try testing.expectEqual(seen, binariesWritten(writes[0..count]));
 }

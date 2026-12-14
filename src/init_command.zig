@@ -86,7 +86,9 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
             .problem => {},
         }
     }
+    report.warnForeign(ctx.arena, ctx.err, target, binaries.foreign);
     if (ctx.dry_run) {
+        report.printBinaryWrites(ctx, target, .planned, binaries.final);
         ctx.out.print("limen: {s} would change to:\n{s}", .{ conf.display, change.new_text }) catch {};
         return .ok;
     }
@@ -99,10 +101,15 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
         .skipped = &.{},
         .binaries = binaries,
     };
+    var staged = report.prepareBinaries(ctx, target, written, outcome) orelse return .failure;
+    defer staged.discard(ctx.io);
     var failure: execute_mod.Failure = undefined;
-    execute_mod.execute(ctx.io, ctx.arena, target, conf, written, &failure) catch {
-        return report.failWrite(ctx, outcome, conf, failure, .{});
+    execute_mod.execute(ctx.io, ctx.arena, target, conf, written, &staged, &failure) catch {
+        report.printBinaryWrites(ctx, target, .done, binaries.final[0..failure.binaries_published]);
+        // A sync refuses a limine.conf without the kernels block, so only init enrolls the binaries again.
+        return report.failWrite(ctx, outcome, conf, failure, .{ .again = ", run limen init again" });
     };
+    report.printBinaryWrites(ctx, target, .done, binaries.final);
 
     const added = describeAdded(ctx.arena, macro_name, change) catch "the missing lines";
     ctx.out.print("limen: added {s} to {s}, previous version in {s}.old\n", .{ added, conf.display, conf.name }) catch {};

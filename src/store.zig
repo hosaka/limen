@@ -140,12 +140,36 @@ pub fn publish(io: Io, staged: *Staged, dest: Dir, renamed: *bool) !void {
 /// Writes `bytes` to `dest_name` in `dest` through a temporary file in `staging`, published as `publish` does, so that
 /// an interrupted write leaves the temporary where the store listing treats it as a leftover.
 pub fn writeStaged(io: Io, staging: Dir, dest: Dir, dest_name: []const u8, bytes: []const u8, renamed: *bool) !void {
-    var staged: Staged = .{ .file = try staging.createFileAtomic(io, dest_name, .{ .replace = true }), .size = bytes.len };
+    var staged = try stageBytes(io, staging, dest_name, bytes);
     defer staged.discard(io);
-    try staged.file.file.writeStreamingAll(io, bytes);
-    // The data must be on the device before the rename publishes it.
-    try staged.file.file.sync(io);
     try publish(io, &staged, dest, renamed);
+}
+
+/// Writes `bytes` to a synced temporary file in the directory of `dest_name`, below `dir`. Call `discard` on the
+/// result, published or not, and keep `dest_name` alive until then.
+pub fn stageBytes(io: Io, dir: Dir, dest_name: []const u8, bytes: []const u8) !Staged {
+    var af = try dir.createFileAtomic(io, dest_name, .{ .replace = true });
+    errdefer af.deinit(io);
+    try af.file.writeStreamingAll(io, bytes);
+    // The data must be on the device before the rename publishes it.
+    try af.file.sync(io);
+    return .{ .file = af, .size = bytes.len };
+}
+
+/// Renames a file staged by `stageBytes` over its destination in the same directory, then syncs the file before the
+/// directory, the order SPEC 6.3 gives the EFI binaries: a power cut can leave the temporary's entry naming the new
+/// file's clusters, but never the destination on the clusters its old content freed. `renamed` is set as for `publish`.
+pub fn publishInPlace(io: Io, staged: *Staged, renamed: *bool) !void {
+    const af = &staged.file;
+    // As in publish, the directory is opened for fsync before the rename.
+    var dir_syncable = try af.dir.openDir(io, ".", .{ .iterate = true });
+    defer dir_syncable.close(io);
+    const temp_name = std.fmt.hex(af.file_basename_hex);
+    try Dir.rename(af.dir, &temp_name, af.dir, af.dest_sub_path, io);
+    af.file_exists = false;
+    renamed.* = true;
+    try af.file.sync(io);
+    try esp.syncDir(io, dir_syncable);
 }
 
 /// Moves `src_name` from `src` into the store under its digest, which the caller knows, without copying it.
@@ -486,6 +510,31 @@ test "a staged write lands under its name and leaves no temporary" {
     try testing.expectError(error.IsDir, writeStaged(io, store, dest, "taken", "x", &renamed));
     try testing.expect(!renamed);
     try testing.expectEqual(0, (try listStore(io, arena_state.allocator(), tmp.dir)).temporary.len);
+}
+
+test "bytes staged beside a file replace it in place, and discarded leave it alone" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.createDirPath(io, "EFI/limine");
+    try tmp.dir.writeFile(io, .{ .sub_path = "EFI/limine/BOOTX64.EFI", .data = "old" });
+    var sub = try tmp.dir.openDir(io, "EFI/limine", .{ .iterate = true });
+    defer sub.close(io);
+
+    var discarded = try stageBytes(io, tmp.dir, "EFI/limine/BOOTX64.EFI", "unused");
+    try testing.expectEqual(@as(usize, 2), try countEntries(sub));
+    discarded.discard(io);
+    try testing.expectEqual(@as(usize, 1), try countEntries(sub));
+
+    var staged = try stageBytes(io, tmp.dir, "EFI/limine/BOOTX64.EFI", "new");
+    defer staged.discard(io);
+    var buf: [8]u8 = undefined;
+    try testing.expectEqualStrings("old", try sub.readFile(io, "BOOTX64.EFI", &buf));
+    var renamed = false;
+    try publishInPlace(io, &staged, &renamed);
+    try testing.expect(renamed);
+    try testing.expectEqualStrings("new", try sub.readFile(io, "BOOTX64.EFI", &buf));
+    try testing.expectEqual(@as(usize, 1), try countEntries(sub));
 }
 
 test "listing separates temporary files" {

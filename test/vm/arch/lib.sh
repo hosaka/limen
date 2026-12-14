@@ -283,23 +283,26 @@ arch_nest_snapshots() {
   vm_ok "rmdir /mnt/@/.snapshots && mv /mnt/@snapshots /mnt/@/.snapshots && umount /mnt"
 }
 
-# arch_move_snapshots_out [--stop-before-mount]: the commands of the README's step that moves a nested /.snapshots out
-# of the root, one vm_ok each and without sudo, as the scenarios run as root. With the flag it stops with /mnt still
-# mounted, before mount /.snapshots.
+# arch_move_snapshots_out [--stop-before-mount]: the README's commands that move a nested /.snapshots out of the
+# root, chained as there but without sudo, as the scenarios run as root. With the flag the chain ends before
+# mount /.snapshots, with /mnt still mounted.
 arch_move_snapshots_out() {
-  local fstab_line
-  fstab_line=$(
-    cat <<'EOF'
+  local commands command chain
+  mapfile -t commands <<'EOF'
+mount -o subvolid=5 "UUID=$(findmnt -no UUID /)" /mnt
+mv /mnt/@/.snapshots /mnt/@snapshots
+mkdir /.snapshots
 awk '$2 == "/" { n = split($4, o, ","); opts = ""; for (i = 1; i <= n; i++) if (o[i] !~ /^subvol(id)?=/) opts = opts o[i] ","; print $1, "/.snapshots", $3, opts "subvol=/@snapshots 0 0" }' /etc/fstab | tee -a /etc/fstab
+systemctl daemon-reload
+mount /.snapshots
+umount /mnt
 EOF
-  )
-  # shellcheck disable=SC2016 # the guest's shell expands it, not the host's
-  vm_ok 'mount -o subvolid=5 "UUID=$(findmnt -no UUID /)" /mnt' || return
-  vm_ok "mv /mnt/@/.snapshots /mnt/@snapshots" || return
-  vm_ok "mkdir /.snapshots" || return
-  vm_ok "$fstab_line" || return
-  vm_ok "systemctl daemon-reload" || return
-  [ "${1:-}" != --stop-before-mount ] || return 0
-  vm_ok "mount /.snapshots" || return
-  vm_ok "umount /mnt"
+  chain=${commands[0]}
+  for command in "${commands[@]:1}"; do
+    if [ "${1:-}" = --stop-before-mount ] && [ "$command" = "mount /.snapshots" ]; then
+      break
+    fi
+    chain+=$' &&\n  '$command
+  done
+  vm_ok "$chain"
 }

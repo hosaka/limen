@@ -341,17 +341,19 @@ It needs:
 - `${CMDLINE}` naming the root subvolume by its own path, for example `rootflags=subvol=/@`, not through a symlink. The copy of the snapshot is a new subvolume with a new id, and the snapshot's initramfs may have the old root's id built in, which only a path on the command line overrides. `rollback` refuses without it, and `sync` warns about it.
 - The snapshots in a subvolume of their own outside the root, such as `@snapshots` mounted at `/.snapshots` next to `@`, as in the example under [Snapshot entries](#snapshot-entries). With snapper's default layout, `/.snapshots` is nested in the root subvolume, and the swap would move every snapshot into `@.old` with the old root.
 
-  To move a nested `/.snapshots` into a top-level `@snapshots` once, run this while no package manager or snapper is running. It mounts the btrfs top level, moves the directory, and derives the new `/etc/fstab` line from the one for `/`, with `subvol=/@snapshots` and without the `subvolid=` of `@`. It assumes the root subvolume is `@`:
+  To move a nested `/.snapshots` into a top-level `@snapshots` once, run this while no package manager or snapper is running. It mounts the btrfs top level, moves the directory, and derives the new `/etc/fstab` line from the one for `/`, with `subvol=/@snapshots` and without the `subvolid=` of `@`. It assumes the root subvolume is `@`, and stops at the first command that fails:
 
   ```sh
-  sudo mount -o subvolid=5 "UUID=$(findmnt -no UUID /)" /mnt
-  sudo mv /mnt/@/.snapshots /mnt/@snapshots
-  sudo mkdir /.snapshots
-  awk '$2 == "/" { n = split($4, o, ","); opts = ""; for (i = 1; i <= n; i++) if (o[i] !~ /^subvol(id)?=/) opts = opts o[i] ","; print $1, "/.snapshots", $3, opts "subvol=/@snapshots 0 0" }' /etc/fstab | sudo tee -a /etc/fstab
-  sudo systemctl daemon-reload
-  sudo mount /.snapshots
-  sudo umount /mnt
+  sudo mount -o subvolid=5 "UUID=$(findmnt -no UUID /)" /mnt &&
+    sudo mv /mnt/@/.snapshots /mnt/@snapshots &&
+    sudo mkdir /.snapshots &&
+    awk '$2 == "/" { n = split($4, o, ","); opts = ""; for (i = 1; i <= n; i++) if (o[i] !~ /^subvol(id)?=/) opts = opts o[i] ","; print $1, "/.snapshots", $3, opts "subvol=/@snapshots 0 0" }' /etc/fstab | sudo tee -a /etc/fstab &&
+    sudo systemctl daemon-reload &&
+    sudo mount /.snapshots &&
+    sudo umount /mnt
   ```
+
+  If `mount /.snapshots` fails, remove the line just added at the end of `/etc/fstab` before you reboot, or the next boot stops in emergency mode.
 
 - On a system with systemd, plain directories at `/var/lib/machines` and `/var/lib/portables`. At its first boot systemd makes both as subvolumes nested in the root. A snapshot does not contain them, so a rollback leaves them in `@.old`, and `--finish` refuses to delete `@.old` until they are moved. Unless you keep `systemd-nspawn` containers or portable services in them, both are empty. Replace them once, and systemd leaves the directories alone:
 

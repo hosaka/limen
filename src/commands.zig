@@ -224,11 +224,11 @@ pub fn readSnapshotInput(
 /// when the current block names store files. Otherwise, and when planning would refuse anyway, null.
 pub fn readKernelStore(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput, failure: *state.ReadFailure) !?plan_mod.KernelStore {
     if (input.booted != .normal or !try bootsKernelCopies(ctx, input.conf_text, input.macro_name)) return null;
-    return try state.readKernelStore(ctx.io, ctx.arena, target, input.discovery, &.{}, ctx.config, ctx.space_override, failure);
+    return try state.readKernelStore(ctx.io, ctx.arena, target, input.discovery, null, ctx.config, ctx.space_override, failure);
 }
 
 /// Reads the store copies of the installed kernels as `readKernelStore` does, for the kernels block that a restore or an
-/// undo renders from `kernels`, the ESP root once `copies` are in it.
+/// undo renders from `kernels`, the ESP root once `copies` are in it. The copies need no reserve.
 pub fn readKernelStoreAfter(
     ctx: *const Context,
     target: state.Target,

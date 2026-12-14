@@ -1084,6 +1084,8 @@ limen: the store copies of the installed kernels need 42 MiB more free space on 
 
 Without an active snapshots block there is nothing to prune, and the copies need free space of the reserve plus their
 bytes. The shortfall is rounded up. The snapper plugin fails the same way ([section 9.2](#92-snapper-plugin)).
+`restore-kernels`, `rollback` and `rollback --undo` keep no reserve for them
+([section 8.9](#89-restoring-kernels)).
 
 A store file is referenced while a record, the rollback marker ([section 5.3](#53-state-on-the-esp)) or the kernels
 block names its digest. The files the marker lists wait in the store for `rollback --undo`, so they are never deleted as
@@ -1246,7 +1248,8 @@ Then it checks, in this order, and the first check that fails ends the run with 
 7. The bytes to copy fit in the ESP's free space. The reserve does not apply
    ([invariant 5](#121-safety-invariants)): getting the system back matters more than room for the next kernel,
    and in a snapshot boot limen could not free space anyway. An overwrite with `--force` still needs room for the
-   new file, because the old one is only replaced by the final rename.
+   new file, because the old one is only replaced by the final rename. With `secure_boot = yes`, the bytes include
+   the new store copies of the kernels block.
 
 The kernels block is rendered from the ESP root as it will be after the copies, with a copied vmlinuz taking the
 record's kernel as its header version, and from N's versions and packages instead of the live root's, so the default
@@ -1257,12 +1260,12 @@ are, and nothing is deleted, unless `secure_boot = yes`.
 
 **With `secure_boot = yes`.** The kernels block boots store copies, as sync's does ([section 7](#7-kernel-entries)). A
 restored file's copy is the record's store file, which is there already. Each other file the block renders is hashed
-from the ESP root and copied into the store when its digest has no copy there yet, and those copies need room above the
-reserve, as in sync ([section 8.5](#85-space-guard-and-pruning)). After the limine.conf write, a copy that the kernels
-block named and no longer names is deleted, unless the new limine.conf, a record or the rollback marker names it, the
-marker that a rollback writes in the same run as well. The Limine binaries are enrolled for the new text, and signed
-where they are signed ([section 6.4](#64-efi-binaries)). They are prepared before the first copy, so a signing failure
-stops the run with nothing changed. A failure after an enrolled binary landed and before limine.conf did ends with
+from the ESP root and copied into the store when its digest has no copy there yet. Those copies count in check 7, so the
+reserve does not apply to them either. After the limine.conf write, a copy that the kernels block named and no longer
+names is deleted, unless the new limine.conf, a record or the rollback marker names it, the marker that a rollback
+writes in the same run as well. The Limine binaries are enrolled for the new text, and signed where they are signed
+([section 6.4](#64-efi-binaries)). They are prepared before the first copy, so a signing failure stops the run with
+nothing changed. A failure after an enrolled binary landed and before limine.conf did ends with
 `run limen restore-kernels N again`, which enrolls it for the text on the ESP. The restored files match the record by
 then, so that run needs no `--force`. sync would not do, as it refuses in a snapshot boot.
 
@@ -1648,7 +1651,9 @@ where it is how to take back a rollback before the reboot. It checks, before any
    limen hashes: `cannot undo, the store copy of /boot/initramfs-6.18.60_1.img is missing` (or `is damaged`). The
    ESP has room for the largest of these copies:
    `not enough space on /boot to put back /boot/initramfs-6.18.60_1.img: 1 MiB short`. A file whose name holds the
-   listed digest already is back, and needs nothing from the store.
+   listed digest already is back, and needs nothing from the store. With `secure_boot = yes`, the store copies of
+   the kernels block that the undo renders need room too, together with the files put back and without the
+   reserve, as in check 7 of `restore-kernels`: `not enough space on /boot to undo the rollback: 1 MiB short`.
 5. A kernel in the ESP root, as it is once those files are back, has modules in `<P>.old`, read through the
    top-level mount: `no kernel in /boot has modules in /@.old`.
 

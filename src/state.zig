@@ -646,20 +646,24 @@ pub fn readSnapshotState(io: Io, arena: Allocator, target: Target, config: Confi
     };
 }
 
-/// Reads what the store copies of the kernels in `discovery` are planned from, for the ESP root once `copies` are in
-/// it: a copy carries its own digest and takes its bytes from the free space. Only with `secure_boot` on are the files
+/// Reads what the store copies of the kernels in `discovery` are planned from. Only with `secure_boot` on are the files
 /// hashed. A record or rollback marker that cannot be read leaves `referenced` null, so that the kernel hook still puts a
 /// changed kernel in the menu, as it does when it leaves the snapshot entries as they are.
+///
+/// `restored` are the files that a restore or an undo copies into the ESP root, null for a sync. Each carries its own
+/// digest. The reserve does not apply to a restore (check 7 of restore-kernels), so the new copies only need to fit in
+/// the free space next to those files.
 pub fn readKernelStore(
     io: Io,
     arena: Allocator,
     target: Target,
     discovery: layout.Discovery,
-    copies: []const restore.Copy,
+    restored: ?[]const restore.Copy,
     config: Config,
     space_override: ?esp_files.Space,
     failure: *ReadFailure,
 ) !plan.KernelStore {
+    const copies = restored orelse &.{};
     var files: std.ArrayList(plan.NamedDigest) = .empty;
     if (config.secure_boot) for (discovery.kernels) |kernel| {
         try files.append(arena, try kernelFileDigest(io, arena, target, kernel.vmlinuz, copies, failure));
@@ -667,11 +671,16 @@ pub fn readKernelStore(
     };
     const listing = store.listStore(io, arena, target.esp) catch |err|
         return noteFailure(failure, arena, &.{try espDisplayPath(arena, target, store.store_dir)}, err);
-    const esp_root = try restore.espFilesAfter(arena, try listFiles(io, arena, target.esp, target.esp_display, failure), copies);
     const space = space_override orelse esp_files.space(target.esp) catch |err|
         return noteFailure(failure, arena, &.{target.esp_display}, err);
-    var copied: u64 = 0;
-    for (copies) |copy| copied += copy.size;
+    const must_leave = if (restored == null) must_leave: {
+        const esp_root = try listFiles(io, arena, target.esp, target.esp_display, failure);
+        break :must_leave reserve.bytes(config.reserve, layout.largestFiles(.{ .esp_files = esp_root, .versions_with_modules = &.{} }));
+    } else must_leave: {
+        var copied: u64 = 0;
+        for (copies) |copy| copied += copy.size;
+        break :must_leave copied;
+    };
     return .{
         .files = files.items,
         .store = listing.files,
@@ -679,8 +688,8 @@ pub fn readKernelStore(
             error.OutOfMemory => return error.OutOfMemory,
             else => null,
         },
-        .free = space.free -| copied,
-        .reserve = reserve.bytes(config.reserve, layout.largestFiles(.{ .esp_files = esp_root, .versions_with_modules = &.{} })),
+        .free = space.free,
+        .reserve = must_leave,
     };
 }
 

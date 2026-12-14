@@ -98,7 +98,6 @@ pub const Problem = union(enum) {
     no_space: struct { needed: u64, free: u64 },
     no_kernels,
     binaries: enroll.Refusal,
-    kernel_copies_refused: plan_mod.KernelCopiesRefused,
 };
 
 pub const Result = union(enum) { ok: Restore, problem: Problem };
@@ -271,7 +270,12 @@ pub fn planRestore(arena: Allocator, input: Input, copies: Copies) Allocator.Err
         .ok => |kernels| kernels,
         .no_kernels => return .{ .problem = .no_kernels },
         .binaries => |refusal| return .{ .problem = .{ .binaries = refusal } },
-        .kernel_copies_refused => |refused| return .{ .problem = .{ .kernel_copies_refused = refused } },
+        // The store copies take the free space after the copies into the ESP root, and the two together are what
+        // check 7 counts.
+        .kernel_copies_refused => |refused| {
+            const free = kernels_input.kernel_store.?.free;
+            return .{ .problem = .{ .no_space = .{ .needed = free + refused.missing, .free = free } } };
+        },
     };
     return .{ .ok = .{
         .copies = copies.copies,
@@ -795,17 +799,34 @@ fn fuzzRestore(_: void, smith: *testing.Smith) anyerror!void {
     try referenced.appendSlice(arena, &.{ r.vmlinuz[0..store.name_len], r.initramfs[0..store.name_len] });
     try referenced.appendSlice(arena, try rollback_marker.storeNames(arena, input.marker));
     const records_read = smith.value(bool);
+    var copied: u64 = 0;
+    for (copies.copies) |copy| copied += copy.size;
+    const free = drawSize(smith);
     copies.kernels.kernel_store = .{
         .files = files.items,
         .store = input.store_files,
         .referenced = if (records_read) referenced.items else null,
-        .free = drawSize(smith),
-        .reserve = drawSize(smith),
+        .free = free,
+        .reserve = copied,
     };
     const stored = switch (try planRestore(arena, input, copies)) {
         .ok => |stored| stored,
-        .problem => |problem| return testing.expect(problem == .kernel_copies_refused),
+        .problem => |problem| {
+            // Check 7 counts the new store copies with the restored files, and keeps no reserve.
+            try testing.expect(problem == .no_space and problem.no_space.free == free and problem.no_space.needed > free);
+            return testing.expect(problem.no_space.needed > copied);
+        },
     };
+    var store_bytes: u64 = 0;
+    for (stored.plan.store_copies) |copy| {
+        for (files.items) |file| {
+            if (std.mem.eql(u8, file.name, copy.source)) {
+                store_bytes += file.size;
+                break;
+            }
+        }
+    }
+    try testing.expect(store_bytes == 0 or copied + store_bytes <= free);
     // The kernels block boots the restored files from the store, and no old copy goes that the final text, a record or
     // the marker the run writes names.
     const named = try kernels_block.storeNames(arena, stored.plan.new_conf orelse input.conf_text);
@@ -981,7 +1002,7 @@ fn namedDigest(name: []const u8, digest: record.Digest, size: u64) plan_mod.Name
 
 const record_60_names = [_][]const u8{ digest_vmlinuz[0..store.name_len], digest_initramfs[0..store.name_len] };
 
-test "with secure_boot the kernels block boots the restored files' store copies and copies the others" {
+test "with secure_boot the kernels block boots the restored files' store copies and copies the others within the free space" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -996,7 +1017,10 @@ test "with secure_boot the kernels block boots the restored files' store copies 
         namedDigest("vmlinuz-6.18.60_1", digest_vmlinuz, 15),
         namedDigest("initramfs-6.18.60_1.img", digest_initramfs, 120),
     };
-    copies.kernels.kernel_store = .{ .files = &files, .store = &store_60, .referenced = &record_60_names, .free = 1 << 30, .reserve = 0 };
+    // The reserve does not apply, the restored files take their bytes first.
+    const restored = 15 + 120;
+    const new_copies = 16 + 130;
+    copies.kernels.kernel_store = .{ .files = &files, .store = &store_60, .referenced = &record_60_names, .free = restored + new_copies, .reserve = restored };
     const planned = (try planRestore(arena, input, copies)).ok;
     const new_conf = planned.plan.new_conf.?;
     for ([_][]const u8{ storePath(digest_vmlinuz), storePath(digest_initramfs), storePath(digest_other), storePath(digest_rebuilt) }) |path| {
@@ -1006,8 +1030,10 @@ test "with secure_boot the kernels block boots the restored files' store copies 
     try testing.expectEqualStrings("vmlinuz-6.18.67_1", planned.plan.store_copies[0].source);
     try testing.expectEqualStrings("initramfs-6.18.67_1.img", planned.plan.store_copies[1].source);
 
-    copies.kernels.kernel_store.?.free = 0;
-    try testing.expectEqual(146, (try planRestore(arena, input, copies)).problem.kernel_copies_refused.missing);
+    copies.kernels.kernel_store.?.free = restored + new_copies - 1;
+    const short = (try planRestore(arena, input, copies)).problem.no_space;
+    try testing.expectEqual(restored + new_copies, short.needed);
+    try testing.expectEqual(restored + new_copies - 1, short.free);
 }
 
 test "the store copies of the files a rollback keeps stay for rollback --undo" {

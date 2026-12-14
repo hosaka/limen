@@ -785,7 +785,7 @@ fn describePutBack(arena: Allocator, target: state.Target, problem: rollback_mod
 
 /// The kernels block rendered for the modules in `subvolume` on the top level, against the ESP root as it is once
 /// `put_back` is in it, after failing the run when no kernel there has modules in `subvolume`, the Limine binaries
-/// refuse the new limine.conf, or the store copies of the installed kernels find no room.
+/// refuse the new limine.conf, or the store copies of the installed kernels find no room next to `put_back`.
 fn planKernelsOf(
     ctx: *const Context,
     target: state.Target,
@@ -832,10 +832,21 @@ fn planKernelsOf(
             return null;
         },
         .binaries => |refusal| report.describeBinariesRefusal(ctx.arena, target, refusal),
-        .kernel_copies_refused => |refused| report.describeKernelCopiesRefusal(ctx, target, refused),
+        .kernel_copies_refused => |refused| describeUndoShortfall(ctx.arena, target, refused.missing),
     } catch "out of memory";
     _ = outcome.fail(ctx, "{s}, nothing was changed", .{why});
     return null;
+}
+
+/// The files put back and the store copies of the kernels block take the free space together, and an undo, like a
+/// restore, keeps no reserve: it gets the old root back.
+fn describeUndoShortfall(arena: Allocator, target: state.Target, missing: u64) Allocator.Error![]const u8 {
+    var text: Io.Writer.Allocating = .init(arena);
+    const w = &text.writer;
+    w.print("not enough space on {s} to undo the rollback: ", .{target.esp_display}) catch return error.OutOfMemory;
+    list_mod.formatSizeRoundedUp(w, missing) catch return error.OutOfMemory;
+    w.writeAll(" short") catch return error.OutOfMemory;
+    return text.written();
 }
 
 fn undoPreface(arena: Allocator, target: state.Target, root_names: rollback_mod.Names, put_back: []const restore.Copy) Allocator.Error!report.Preface {

@@ -67,6 +67,8 @@ pub const KernelStore = struct {
     /// snapshots block is planned. Null when they cannot be read, which keeps every copy.
     referenced: ?[]const []const u8,
     free: u64,
+    /// What the new copies must leave of `free`: the reserve for a sync, and for a restore, to which the reserve does
+    /// not apply, the bytes of the files it copies into the ESP root first.
     reserve: u64,
 };
 

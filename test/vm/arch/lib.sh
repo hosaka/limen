@@ -226,8 +226,9 @@ arch_assert_snapshot_boot() {
   assert_eq "booted   snapshot $1 (kernel $2)" "${list%%$'\n'*}" "the first line of limen list in a boot of snapshot $1"
 }
 
+# The device comes from /, as /.snapshots is not mounted while the snapshots are nested in the root.
 arch_mount_top_level() {
-  vm_ok "mount -o subvolid=5 \$(findmnt -n -v -o SOURCE /.snapshots) /mnt"
+  vm_ok "mount -o subvolid=5 \$(findmnt -n -v -o SOURCE /) /mnt"
 }
 
 # The subvolumes that systemd made in the image's root at its first boot, in the order of their ids, which limen
@@ -271,5 +272,34 @@ arch_assert_old_root_gone() {
   arch_mount_top_level || return
   vm_run "test -e /mnt/@.old" || return
   assert_eq 1 "$VM_STATUS" "the status of 'test -e /mnt/@.old' $1" || return
+  vm_ok "umount /mnt"
+}
+
+# arch_nest_snapshots: snapper's default layout, /.snapshots as a subvolume inside @ in place of the image's @snapshots
+# at the top level.
+arch_nest_snapshots() {
+  vm_ok "umount /.snapshots && sed -i '\\|^[^ ]* /.snapshots |d' /etc/fstab && systemctl daemon-reload" || return
+  arch_mount_top_level || return
+  vm_ok "rmdir /mnt/@/.snapshots && mv /mnt/@snapshots /mnt/@/.snapshots && umount /mnt"
+}
+
+# arch_move_snapshots_out [--stop-before-mount]: the commands of the README's step that moves a nested /.snapshots out
+# of the root, one vm_ok each and without sudo, as the scenarios run as root. With the flag it stops with /mnt still
+# mounted, before mount /.snapshots.
+arch_move_snapshots_out() {
+  local fstab_line
+  fstab_line=$(
+    cat <<'EOF'
+awk '$2 == "/" { n = split($4, o, ","); opts = ""; for (i = 1; i <= n; i++) if (o[i] !~ /^subvol(id)?=/) opts = opts o[i] ","; print $1, "/.snapshots", $3, opts "subvol=/@snapshots 0 0" }' /etc/fstab | tee -a /etc/fstab
+EOF
+  )
+  # shellcheck disable=SC2016 # the guest's shell expands it, not the host's
+  vm_ok 'mount -o subvolid=5 "UUID=$(findmnt -no UUID /)" /mnt' || return
+  vm_ok "mv /mnt/@/.snapshots /mnt/@snapshots" || return
+  vm_ok "mkdir /.snapshots" || return
+  vm_ok "$fstab_line" || return
+  vm_ok "systemctl daemon-reload" || return
+  [ "${1:-}" != --stop-before-mount ] || return 0
+  vm_ok "mount /.snapshots" || return
   vm_ok "umount /mnt"
 }

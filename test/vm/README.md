@@ -205,6 +205,10 @@ The Arch scenarios are in `test/vm/arch/scenarios/`:
   `limine.conf` as they were and the hook reports no failure.
 - `limine-upgrade`: reinstalling `limine` runs the hook, which copies `BOOTX64.EFI` over the ESP's differing one.
   A second reinstall leaves the ESP's file and `limine.conf` as they were, and the VM reboots.
+- `limine-binaries`: with `limine.conf` next to the ESP's root and no `BOOTX64.EFI` beside it, `limen verify` reports
+  the two changed copies of Limine's binary, in `EFI/BOOT` and `EFI/limine`, and counts them in its summary.
+  Reinstalling `limine` updates both and leaves another `.efi` file alone, and the VM reboots through the firmware
+  entry for `limine_x64.efi`.
 - `snapshot-boot`: with limen's mkinitcpio hook and drop-in, a snapper snapshot gets an entry and the VM reboots
   into it. `/` is systemd's volatile overlay over the snapshot's files, the system is `running`, a write to `/`
   works and `limen list` names the booted snapshot. mountinfo does not show the snapshot's btrfs mount under that
@@ -229,6 +233,10 @@ The Arch scenarios are in `test/vm/arch/scenarios/`:
   with `linux-lts` installed after a snapshot, the rollback to it warns about no nested subvolume and drops the
   `linux-lts` entry, the reboot boots the snapshot's files without making the subvolumes again, and `--finish`
   deletes `linux-lts`'s files from the ESP with nothing moved.
+- `rollback-nested-snapshots`: with `/.snapshots` nested in `@`, `limen rollback` refuses and points at the README. The
+  README's commands that move it out, run up to the mount, leave `sync` unchanged and make `capture` refuse. After
+  the mount the entry names `@snapshots`, a rollback with no warnings boots, `/.snapshots` is `@snapshots`, and
+  `--finish` deletes the old root.
 - `restore-kernels`: after a `linux` upgrade, `limen restore-kernels` refuses in a normal boot. In a boot of the
   snapshot's entry it refuses because the ESP's files differ from the snapshot's, and with `--force` writes the
   snapshot's files and makes its kernel the default.

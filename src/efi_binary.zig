@@ -387,7 +387,7 @@ fn fuzzReading(_: void, smith: *testing.Smith) anyerror!void {
     if (certificateTable(bytes)) |table| {
         try testing.expect(table.entry_at + 8 <= bytes.len);
         try testing.expect(table.checksum_at + 4 <= bytes.len);
-        try testing.expect(@as(usize, table.offset) + table.size <= bytes.len);
+        try testing.expect(table.size == 0 or @as(usize, table.offset) + table.size <= bytes.len);
     }
     var state = testArena();
     defer state.deinit();

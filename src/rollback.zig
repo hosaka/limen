@@ -598,6 +598,9 @@ test "the kernels after a put-back see each copy's size and header version" {
         .esp_files = &.{ .{ .name = "vmlinuz-linux", .size = 10 }, .{ .name = "initramfs-linux.img", .size = 20 } },
         .versions_with_modules = &.{"7.3.8-arch1-1"},
         .vmlinuz_versions = &.{.{ .name = "vmlinuz-linux", .version = "7.3.7-arch1-1" }},
+        .secure_boot = false,
+        .limine = &.{},
+        .conf_path = "limine.conf",
     };
     const copies = [_]restore.Copy{
         .{ .name = "vmlinuz-linux", .digest = digest_kept, .size = 11, .replaced = digest_snapshot },
@@ -996,6 +999,9 @@ fn fuzzPutBack(_: void, smith: *testing.Smith) anyerror!void {
         .esp_files = esp_files.items,
         .versions_with_modules = &.{},
         .vmlinuz_versions = versions.items,
+        .secure_boot = false,
+        .limine = &.{},
+        .conf_path = "limine.conf",
     };
     const after = try afterPutBack(arena, input, copies, headers.items);
     try testing.expectEqualDeep(esp_before, esp_files.items);

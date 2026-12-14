@@ -433,8 +433,11 @@ pub fn readSyncInput(io: Io, arena: Allocator, target: Target, conf: Conf, confi
 
 /// Reads the rest of what a sync plans from, for limine.conf's text `conf_text`.
 pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, conf_text: []const u8, config: Config, failure: *ReadFailure) !plan.SyncInput {
+    // An enrolled binary refuses a limine.conf write also with update_efi = no, so the binaries are read on every run.
+    // update_efi = no still keeps the run quiet about the EFI files that could not be read.
+    const limine = try readLimineBinaries(io, arena, target, conf, false, failure);
     const efi: EfiRead = if (config.update_efi)
-        try readEfiBinaries(io, arena, target, config.efi_dir, try readLimineBinaries(io, arena, target, conf, false, failure), failure)
+        try readEfiBinaries(io, arena, target, config.efi_dir, limine, failure)
     else
         .{ .binaries = &.{}, .dir_problem = null, .unreadable = &.{} };
     return .{
@@ -445,6 +448,9 @@ pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, co
         .efi = efi.binaries,
         .efi_dir_problem = efi.dir_problem,
         .efi_unreadable = efi.unreadable,
+        .secure_boot = config.secure_boot,
+        .limine = limine.binaries,
+        .conf_path = conf.esp_path,
     };
 }
 
@@ -732,6 +738,7 @@ pub fn readRestoreInput(
     }, failure);
     const space = space_override orelse esp_files.space(target.esp) catch |err|
         return noteFailure(failure, arena, &.{target.esp_display}, err);
+    const limine = try readLimineBinaries(io, arena, target, conf, false, failure);
     return .{
         .num = num,
         .conf_text = conf_text,
@@ -746,14 +753,19 @@ pub fn readRestoreInput(
         .force = false,
         .pkgbases = pkgbases,
         .vmlinuz_versions = headers,
+        .secure_boot = config.secure_boot,
+        .limine = limine.binaries,
+        .conf_path = conf.esp_path,
     };
 }
 
-/// Reads what rendering the kernels block for the modules of the system in `system` plans from.
+/// Reads what rendering the kernels block for the modules of the system in `system` plans from, for limine.conf's
+/// text `conf_text`.
 pub fn readKernelsInput(
     io: Io,
     arena: Allocator,
     target: Target,
+    conf: Conf,
     conf_text: []const u8,
     config: Config,
     system: Dir,
@@ -764,6 +776,7 @@ pub fn readKernelsInput(
     const files = try listFiles(io, arena, target.esp, target.esp_display, failure);
     const versions = try readVersionsWithModules(io, arena, system, system_display, failure);
     const pkgbases = try readPkgbases(io, arena, system, system_display, versions, failure);
+    const limine = try readLimineBinaries(io, arena, target, conf, false, failure);
     return .{
         .conf_text = conf_text,
         .macro_name = config.cmdline_macro,
@@ -772,6 +785,9 @@ pub fn readKernelsInput(
         .versions_with_modules = versions,
         .pkgbases = pkgbases,
         .vmlinuz_versions = if (pkgbases.len > 0) try readVmlinuzVersions(io, arena, target, files, failure) else &.{},
+        .secure_boot = config.secure_boot,
+        .limine = limine.binaries,
+        .conf_path = conf.esp_path,
     };
 }
 
@@ -1055,7 +1071,7 @@ test "limine.conf's directory is inside the EFI tree by its first component, in 
     for ([_][]const u8{ "", "limine", "EFIx/limine", "boot/EFI" }) |path| try testing.expect(!insideEfiTree(path));
 }
 
-test "update_efi = no reads no EFI binaries" {
+test "update_efi = no plans no EFI update, but reads the Limine binaries for what limine.conf may become" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1069,6 +1085,10 @@ test "update_efi = no reads no EFI binaries" {
     var failure: ReadFailure = undefined;
     const input = try readSyncInput(testing.io, arena, target, target.conf.?, config, &failure);
     try testing.expectEqual(@as(usize, 0), input.efi.len);
+    try testing.expectEqual(@as(usize, 0), input.efi_unreadable.len);
+    try testing.expectEqual(@as(usize, 1), input.limine.len);
+    try testing.expectEqualStrings("EFI/limine/limine.conf", input.conf_path);
+    try testing.expect(!input.secure_boot);
 }
 
 test "title falls back to usr/lib/os-release, then Linux, and config wins" {
@@ -1346,7 +1366,7 @@ test "the kernels input takes the modules from the system given" {
     const system = try tmp.dir.openDir(testing.io, "top/@.old", .{});
     defer system.close(testing.io);
     var failure: ReadFailure = undefined;
-    const input = try readKernelsInput(testing.io, arena, target, "conf\n", .{}, system, "/@.old", &failure);
+    const input = try readKernelsInput(testing.io, arena, target, target.conf.?, "conf\n", .{}, system, "/@.old", &failure);
     try testing.expectEqualStrings("conf\n", input.conf_text);
     try testing.expectEqualStrings("CMDLINE", input.macro_name);
     try testing.expectEqualStrings("Test Linux", input.title);

@@ -2,6 +2,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const cmdline = @import("cmdline.zig");
+const efi_binary = @import("efi_binary.zig");
+const enroll = @import("enroll.zig");
 const fuzz_support = @import("fuzz_support.zig");
 const layout = @import("layout.zig");
 const limine_conf = @import("limine_conf.zig");
@@ -9,6 +11,7 @@ const plan_mod = @import("plan.zig");
 const record = @import("record.zig");
 const rollback_marker = @import("rollback_marker.zig");
 const store = @import("store.zig");
+const test_support = @import("test_support.zig");
 
 pub const Existing = struct { vmlinuz: ?record.Digest = null, initramfs: ?record.Digest = null };
 
@@ -35,6 +38,10 @@ pub const Input = struct {
     keep: Keep = .none,
     /// The rollback marker's entries, empty when there is no marker.
     marker: []const rollback_marker.Entry = &.{},
+    secure_boot: bool,
+    limine: []const plan_mod.LimineBinary,
+    /// limine.conf's path relative to the ESP.
+    conf_path: []const u8,
 };
 
 /// Which of the files that the copies replace the run keeps in the store: none, every one (a rollback), or those
@@ -89,6 +96,7 @@ pub const Problem = union(enum) {
     differs: []const u8,
     no_space: struct { needed: u64, free: u64 },
     no_kernels,
+    binaries: enroll.Refusal,
 };
 
 pub const Result = union(enum) { ok: Restore, problem: Problem };
@@ -122,12 +130,17 @@ pub const KernelsInput = struct {
     /// The packages of the modules of the root being planned for.
     pkgbases: []const layout.Pkgbase = &.{},
     vmlinuz_versions: []const layout.VmlinuzVersion = &.{},
+    secure_boot: bool,
+    limine: []const plan_mod.LimineBinary,
+    /// limine.conf's path relative to the ESP.
+    conf_path: []const u8,
 };
 
 pub const Kernels = struct { sync_input: plan_mod.SyncInput, plan: plan_mod.Plan };
+pub const PlannedKernels = union(enum) { ok: Kernels, no_kernels, binaries: enroll.Refusal };
 
-/// Only for a conf that `rootOfConf` accepted. Null when no kernel has modules.
-pub fn planKernels(arena: Allocator, input: KernelsInput) Allocator.Error!?Kernels {
+/// Only for a conf that `rootOfConf` accepted.
+pub fn planKernels(arena: Allocator, input: KernelsInput) Allocator.Error!PlannedKernels {
     const sync_input: plan_mod.SyncInput = .{
         .conf_text = input.conf_text,
         .macro_name = input.macro_name,
@@ -143,15 +156,19 @@ pub fn planKernels(arena: Allocator, input: KernelsInput) Allocator.Error!?Kerne
         // they are.
         .booted = .normal,
         .snapshots = .copy,
+        .secure_boot = input.secure_boot,
+        .limine = input.limine,
+        .conf_path = input.conf_path,
     };
     const planned = switch (try plan_mod.planSync(arena, sync_input)) {
         .ok => |planned| planned,
         .problem => |problem| switch (problem) {
-            .no_kernels => return null,
+            .no_kernels => return .no_kernels,
+            .binaries => |refusal| return .{ .binaries = refusal },
             .conf, .snapshot_boot, .replaced_root, .capture_refused => unreachable,
         },
     };
-    return .{ .sync_input = sync_input, .plan = planned };
+    return .{ .ok = .{ .sync_input = sync_input, .plan = planned } };
 }
 
 pub fn planRestore(arena: Allocator, input: Input) Allocator.Error!Result {
@@ -195,7 +212,7 @@ pub fn planRestore(arena: Allocator, input: Input) Allocator.Error!Result {
     if (needed > input.free) return .{ .problem = .{ .no_space = .{ .needed = needed, .free = input.free } } };
 
     const after = try filesAfterCopies(arena, input, copies.items, names.vmlinuz, stored.kernel);
-    const kernels = try planKernels(arena, .{
+    const kernels = switch (try planKernels(arena, .{
         .conf_text = input.conf_text,
         .macro_name = input.macro_name,
         .title = input.title,
@@ -203,7 +220,14 @@ pub fn planRestore(arena: Allocator, input: Input) Allocator.Error!Result {
         .versions_with_modules = input.versions_with_modules,
         .pkgbases = input.pkgbases,
         .vmlinuz_versions = after.vmlinuz_versions,
-    }) orelse return .{ .problem = .no_kernels };
+        .secure_boot = input.secure_boot,
+        .limine = input.limine,
+        .conf_path = input.conf_path,
+    })) {
+        .ok => |kernels| kernels,
+        .no_kernels => return .{ .problem = .no_kernels },
+        .binaries => |refusal| return .{ .problem = .{ .binaries = refusal } },
+    };
     const kept = try planKeeps(arena, input, copies.items);
     return .{ .ok = .{
         .copies = copies.items,
@@ -339,6 +363,8 @@ const esp_67_and_60 = esp_67 ++ [_]layout.EspFile{
     .{ .name = "initramfs-6.18.60_1.img", .size = 110 },
 };
 
+const test_conf_path = "EFI/limine/limine.conf";
+
 fn testInput() Input {
     return .{
         .num = 12,
@@ -352,6 +378,9 @@ fn testInput() Input {
         .existing = .{},
         .free = 1 << 30,
         .force = false,
+        .secure_boot = false,
+        .limine = &.{},
+        .conf_path = test_conf_path,
     };
 }
 
@@ -585,6 +614,9 @@ fn fuzzRestore(_: void, smith: *testing.Smith) anyerror!void {
         .force = smith.value(bool),
         .keep = smith.value(Keep),
         .marker = marker.items,
+        .secure_boot = false,
+        .limine = &.{},
+        .conf_path = test_conf_path,
     };
     const unlimited = try planRestore(arena, input);
     var needed: u64 = 0;
@@ -598,7 +630,24 @@ fn fuzzRestore(_: void, smith: *testing.Smith) anyerror!void {
         .exact => needed,
         .unlimited => std.math.maxInt(u64),
     };
+    const without_binaries = try planRestore(arena, input);
+
+    const Binary = enum { none, plain, enrolled, enrolled_elsewhere };
+    const binary = smith.value(Binary);
+    input.limine = switch (binary) {
+        .none => &.{},
+        .plain => &.{try testLimine(arena, .plain, test_conf_path)},
+        .enrolled => &.{try testLimine(arena, .{ .enrolled = conf_text }, test_conf_path)},
+        .enrolled_elsewhere => &.{try testLimine(arena, .{ .enrolled = conf_text }, "EFI/other/limine.conf")},
+    };
     const result = try planRestore(arena, input);
+    // With the switch off, an enrolled binary that reads limine.conf refuses exactly the restores that write it.
+    const writes_conf = without_binaries == .ok and without_binaries.ok.plan.new_conf != null;
+    try testing.expectEqual(binary == .enrolled and writes_conf, result == .problem and result.problem == .binaries);
+    if (without_binaries == .problem) {
+        try testing.expect(result == .problem);
+        try testing.expectEqual(std.meta.activeTag(without_binaries.problem), std.meta.activeTag(result.problem));
+    }
 
     const parsed: ?limine_conf.Parsed = switch (limine_conf.parse(conf_text, "CMDLINE")) {
         .ok => |p| p,
@@ -765,9 +814,46 @@ test "kernels are planned for the modules given" {
         .title = "Linux",
         .esp_files = &esp_67,
         .versions_with_modules = &.{"6.18.60_1"},
+        .secure_boot = false,
+        .limine = &.{},
+        .conf_path = test_conf_path,
     };
-    try testing.expectEqual(null, try planKernels(arena, input));
+    try testing.expectEqual(PlannedKernels.no_kernels, try planKernels(arena, input));
     input.versions_with_modules = &.{ "6.18.60_1", "6.18.67_1" };
-    const kernels = (try planKernels(arena, input)).?;
+    const kernels = (try planKernels(arena, input)).ok;
     try testing.expectEqualStrings("6.18.67_1", kernels.plan.kernels[0].version);
+}
+
+fn testLimine(arena: Allocator, slot: test_support.TestSlot, reads: []const u8) Allocator.Error!plan_mod.LimineBinary {
+    const bytes = try test_support.peImageWith(arena, 0x8664, "v1", .{ .limine = true, .slot = slot });
+    return .{
+        .path = "EFI/limine/BOOTX64.EFI",
+        .bytes = bytes,
+        .machine = 0x8664,
+        .slot = efi_binary.readSlot(bytes),
+        .signed = false,
+        .reads = reads,
+    };
+}
+
+test "an enrolled binary refuses a restore that rewrites the kernels block" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var input = testInput();
+    input.limine = &.{try testLimine(arena, .{ .enrolled = conf }, test_conf_path)};
+    try testing.expectEqualStrings("EFI/limine/BOOTX64.EFI", (try planRestore(arena, input)).problem.binaries.enrolled);
+}
+
+test "an enrolled binary lets a restore through that leaves limine.conf as it is" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var input = testInput();
+    input.versions_with_modules = &.{ "6.18.60_1", "6.18.67_1" };
+    input.conf_text = (try planRestore(arena, input)).ok.plan.new_conf.?;
+    input.limine = &.{try testLimine(arena, .{ .enrolled = input.conf_text }, test_conf_path)};
+    const planned = (try planRestore(arena, input)).ok;
+    try testing.expectEqual(null, planned.plan.new_conf);
+    try testing.expectEqual(2, planned.copies.len);
 }

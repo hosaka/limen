@@ -525,6 +525,9 @@ It is described in [section 10](#10-command-line-interface).
 
 If anything fails before step 3 completes, limine.conf is unchanged and limen says so.
 
+A write is refused while a Limine binary with a hash of limine.conf enrolled reads this limine.conf, as its Limine
+would stop at the next boot ([section 6.4](#64-efi-binaries)).
+
 ### 6.4 EFI binaries
 
 limen keeps every Limine binary on the ESP equal to the one the limine package ships, wherever it sits and with no
@@ -569,6 +572,33 @@ limen: updated /boot/EFI/limine/limine_x64.efi from /usr/share/limine/BOOTX64.EF
 
 A dry run says `would update` instead.
 
+**Signed and enrolled binaries.** A Limine binary is enrolled when the 128 bytes after the marker are not all `0`,
+the hash of limine.conf that `limine enroll-config` writes there. It is signed when its PE certificate table (data
+directory entry 4) has a non-zero size. Both are read from the binary on the ESP. With `secure_boot = no`, the
+default, limen never replaces such a binary with the plain packaged one, which would undo the hash or the signature,
+and never runs sbctl. Where the update would replace it, the binary is left as it is with a warning, and the run goes
+on:
+
+```
+limen: warning: /boot/EFI/limine/limine_x64.efi is signed, so it was not updated from /usr/share/limine/BOOTX64.EFI, set secure_boot = yes in /etc/limen.conf to have limen sign it
+limen: warning: /boot/EFI/limine/limine_x64.efi has a hash of limine.conf enrolled, so it was not updated from /usr/share/limine/BOOTX64.EFI, set secure_boot = yes in /etc/limen.conf to have limen enroll it again
+```
+
+A binary that equals the packaged one once its hash and its signature are left out is current, and gets no warning.
+
+An enrolled binary also refuses every run that would write limine.conf, when its Limine reads the file limen writes.
+That is the first that exists of `limine.conf` in the binary's own directory, then `boot/limine/limine.conf`,
+`boot/limine.conf`, `limine/limine.conf` and `limine.conf` from the ESP root. The new text would not match the hash,
+and Limine would stop at the next boot. So every command that would write it fails before it changes anything, `init`
+included and also with `update_efi = no`:
+
+```
+limen: /boot/EFI/limine/limine_x64.efi has a hash of limine.conf enrolled, which this change would break, set secure_boot = yes in /etc/limen.conf, nothing was changed
+```
+
+The snapper plugin exits 0 and logs it instead ([section 9.2](#92-snapper-plugin)). A run that writes no limine.conf
+goes ahead, and so does one with an enrolled binary that reads another file, which belongs to another config.
+
 **Files that cannot be read.** The candidates include Windows' and other vendors' files, and a damaged one must not
 block every kernel hook. A candidate that cannot be read, or a directory that cannot be listed, gets a warning in
 every command, and the run goes on:
@@ -579,12 +609,13 @@ limen: warning: could not list /boot/EFI/Vendor (permission denied), its files w
 ```
 
 **Settings.** This runs on every `sync`, kernel hook and snapper plugin run, with `update_efi = yes`, the default.
-`update_efi = no` turns it all off. A configured `efi_dir` that does not exist gets the warning `limen: warning:
-efi_dir <path> does not exist, the EFI binaries were not updated`, and the rest of the sync goes on. A missing default
-`efi_dir` is quiet, as on a system whose Limine was not installed from a package. An `efi_dir` that exists but holds
-no Limine binary, configured or the default, gets `limen: warning: efi_dir <path> holds no Limine binary, the EFI
-binaries were not updated`. That is a wrong path, or a limine package that no longer ships the binaries limen
-recognises, and either way nothing would keep the ESP's binaries current.
+`update_efi = no` turns it all off, except the refusal of a write an enrolled binary would not match. A configured
+`efi_dir` that does not exist gets the warning `limen: warning: efi_dir <path> does not exist, the EFI binaries were
+not updated`, and the rest of the sync goes on. A missing default `efi_dir` is quiet, as on a system whose Limine was
+not installed from a package. An `efi_dir` that exists but holds no Limine binary, configured or the default, gets
+`limen: warning: efi_dir <path> holds no Limine binary, the EFI binaries were not updated`. That is a wrong path, or a
+limine package that no longer ships the binaries limen recognises, and either way nothing would keep the ESP's
+binaries current.
 
 **What it costs.** Each run reads every `.efi` under `EFI/`, which on an ESP shared with Windows is a few MB. Several
 Linux systems sharing one ESP, each with its own Limine, would all get this system's Limine. One Limine per ESP is the
@@ -1689,7 +1720,8 @@ Exit codes:
   snapshot number; not running as root; no ESP, or no limine.conf unless `limine_conf` names one; a limine.conf
   without the snapshots pair (checked before anything else in limine.conf, so installing the plugin before
   `limen init` never fails snapper); snapshot support off or inactive; snapshot mode or the replaced-root state
-  ([section 8.11](#811-rolling-back)); a type in `skip_types`.
+  ([section 8.11](#811-rolling-back)); a type in `skip_types`; a limine.conf write an enrolled Limine binary would
+  not match ([section 6.4](#64-efi-binaries)).
   Where the call got as far as the lock, the reason is in limen's log ([section 9.3](#93-logging)).
 - **1** on a real failure: a capture refused by the reserve or `max_entries`, no kernel on the ESP with modules
   in the snapshot, an invalid `info.xml`, a malformed record, a broken limine.conf that has the snapshots pair,
@@ -1950,6 +1982,7 @@ line, surrounding whitespace is trimmed, an unknown key is an error (exit 2), so
 # cmdline_macro = CMDLINE
 # update_efi = yes                    # update the Limine binaries on the ESP from efi_dir
 # efi_dir = /usr/share/limine         # for example a custom Limine build's bin directory
+# secure_boot = no                    # keep enrolled and signed Limine binaries enrolled and signed (section 6.4)
 # log = file                          # file (/var/log/limen.log) | syslog (/dev/log)
 # snapshots = auto                    # auto | off
 # snapshots_dir = /.snapshots

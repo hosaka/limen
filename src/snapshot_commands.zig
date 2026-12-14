@@ -444,7 +444,9 @@ fn removeStaleRecord(ctx: *const Context, target: state.Target, conf: state.Conf
     const numbers = [_]u32{num};
     ready.snapshots.captures = &.{};
     ready.snapshots.eliminated = &numbers;
-    const exit = planAndFinish(ctx, .plugin, target, conf, ready, .{ .eliminated = &numbers }, outcome);
+    // The refused capture fails the run either way. Planned as the plugin, a refusal of the removal would not fail,
+    // and the run would report a removal that did not happen.
+    const exit = planAndFinish(ctx, .interactive, target, conf, ready, .{ .eliminated = &numbers }, outcome);
     if (exit != .ok) {
         return outcome.failWithCause(ctx, "{s}, the old entry of snapshot {d} could not be removed", .{ why, num });
     }

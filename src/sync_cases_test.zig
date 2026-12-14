@@ -7,6 +7,7 @@ const build_options = @import("build_options");
 const cli = @import("cli.zig");
 const commands = @import("commands.zig");
 const list_command = @import("list_command.zig");
+const init_command = @import("init_command.zig");
 const context = @import("context.zig");
 const snapshot_commands = @import("snapshot_commands.zig");
 const restore_command = @import("restore_command.zig");
@@ -35,20 +36,26 @@ const expected_file_prefix = "expected ";
 // or a trailing "/" for a directory), "file <path>" (a file whose content is the whole section), "bzimage <path>" (a
 // boot image of the kernel version in the section's first line), "initramfs <path>" (an initramfs image built from
 // "archive" and member lines), "efi <path>" (a PE image from the line "<x64|ia32|aa64> <limine|other> <tag>", which
-// limine makes a Limine binary, and the same line gives the same bytes), config, limine.conf (input), "conf path"
-// (where limine.conf goes and is read back from, relative to the root, by default boot/EFI/limine/limine.conf),
-// mountinfo and cmdline (the running system; without both the root is not the running system), space ("<free> <total>"
-// of the ESP in bytes), command (the command line after "limen", default sync), stdin (makes stdin a terminal that
-// holds the section's text, without it stdin is not a terminal), expected (final limine.conf), error (stderr of a
-// failing run, which changes nothing unless expected is given too), exit (the first run's exit code, by default 1 with
-// error and 0 without), "expected <path>" (a file's content after the first run), "expected efi <path>" (a file that
-// holds the PE image of the section's line after the first run), stdout and stderr of the first run, log (the first
-// run's log line without its timestamp; empty when the run logs nothing), remaining (every file under boot/limen after
-// the first run, sorted), absent (paths, one per line, that no longer exist after the first run) and "top level" (the
-// btrfs top level a rollback finds in top/, one fact per line: "subvolume <path> <id>", "directory <path>" or "default
-// <id>", of which each run sees those whose path exists under top/) and "snapshots dir" (the line "directory" makes the
-// snapshots directory a plain directory, otherwise it is a btrfs subvolume).
+// limine makes a Limine binary, followed by any of "enrolled input", "enrolled expected" and "enrolled stale", which
+// enroll the digest of the limine.conf section, of the expected section or of the text "stale\n", "wider", a slot
+// longer than Limine's, and "signed", a certificate table, and the same line gives the same bytes), config, limine.conf
+// (input), "conf path" (where limine.conf goes and is read back from, relative to the root, by default
+// boot/EFI/limine/limine.conf), mountinfo and cmdline (the running system; without both the root is not the running
+// system), space ("<free> <total>" of the ESP in bytes), command (the command line after "limen", default sync), stdin
+// (makes stdin a terminal that holds the section's text, without it stdin is not a terminal), expected (final
+// limine.conf), error (stderr of a failing run, which changes nothing unless expected is given too), exit (the first
+// run's exit code, by default 1 with error and 0 without), "expected <path>" (a file's content after the first run),
+// "expected efi <path>" (a file that holds the PE image of the section's line after the first run), stdout and stderr
+// of the first run, log (the first run's log line without its timestamp; empty when the run logs nothing), remaining
+// (every file under boot/limen after the first run, sorted), absent (paths, one per line, that no longer exist after
+// the first run) and "top level" (the btrfs top level a rollback finds in top/, one fact per line: "subvolume <path>
+// <id>", "directory <path>" or "default <id>", of which each run sees those whose path exists under top/) and
+// "snapshots dir" (the line "directory" makes the snapshots directory a plain directory, otherwise it is a btrfs
+// subvolume).
 const File = struct { path: []const u8, content: []const u8 };
+
+/// An efi section's line, built once every section is read, as it may enroll the text of a later one.
+const EfiLine = struct { path: []const u8, line: []const u8, expected: bool };
 
 const Case = struct {
     tree: []const u8 = "",
@@ -74,7 +81,11 @@ const Case = struct {
     snapshots_dir: ?[]const u8 = null,
 };
 
-const CaseFiles = struct { input: std.ArrayList(File) = .empty, expected: std.ArrayList(File) = .empty };
+const CaseFiles = struct {
+    input: std.ArrayList(File) = .empty,
+    expected: std.ArrayList(File) = .empty,
+    efi: std.ArrayList(EfiLine) = .empty,
+};
 
 fn parseCase(arena: Allocator, text: []const u8) !Case {
     var result: Case = .{};
@@ -94,6 +105,10 @@ fn parseCase(arena: Allocator, text: []const u8) !Case {
         offset = next;
     }
     if (section) |name| try setSection(arena, &result, &files, name, text[start..]);
+    for (files.efi.items) |efi| {
+        const list = if (efi.expected) &files.expected else &files.input;
+        try list.append(arena, .{ .path = efi.path, .content = try efiFromLine(arena, efi.line, result) });
+    }
     result.files = files.input.items;
     result.expected_files = files.expected.items;
     return result;
@@ -122,14 +137,31 @@ fn initramfsFromSection(arena: Allocator, content: []const u8) !([]u8) {
 
 const Machine = enum(u16) { x64 = 0x8664, ia32 = 0x014c, aa64 = 0xaa64 };
 const EfiKind = enum { limine, other };
+const EfiFlag = enum { enrolled, wider, signed };
+const EnrolledText = enum { input, expected, stale };
 
-fn efiFromSection(arena: Allocator, content: []const u8) ![]u8 {
-    var words = std.mem.tokenizeAny(u8, content, " \t\n");
+fn efiFromLine(arena: Allocator, line: []const u8, case: Case) ![]u8 {
+    var words = std.mem.tokenizeAny(u8, line, " \t\n");
     const machine = std.meta.stringToEnum(Machine, words.next() orelse "") orelse return error.InvalidCaseEfi;
     const kind = std.meta.stringToEnum(EfiKind, words.next() orelse "") orelse return error.InvalidCaseEfi;
     const tag = words.next() orelse return error.InvalidCaseEfi;
-    if (words.next() != null) return error.InvalidCaseEfi;
-    return test_support.peImage(arena, @backingInt(machine), kind == .limine, tag);
+    var enrolled: ?[]const u8 = null;
+    var wider = false;
+    var signed = false;
+    while (words.next()) |word| switch (std.meta.stringToEnum(EfiFlag, word) orelse return error.InvalidCaseEfi) {
+        .enrolled => enrolled = switch (std.meta.stringToEnum(EnrolledText, words.next() orelse "") orelse return error.InvalidCaseEfi) {
+            .input => case.limine_conf orelse return error.MissingLimineConf,
+            .expected => case.expected orelse return error.MissingExpected,
+            .stale => "stale\n",
+        },
+        .wider => wider = true,
+        .signed => signed = true,
+    };
+    if (kind == .other and (enrolled != null or wider)) return error.InvalidCaseEfi;
+    const slot: test_support.TestSlot = if (enrolled) |text|
+        if (wider) .{ .wider_enrolled = text } else .{ .enrolled = text }
+    else if (wider) .wider_plain else .plain;
+    return test_support.peImageWith(arena, @backingInt(machine), tag, .{ .limine = kind == .limine, .slot = slot, .signed = signed });
 }
 
 fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const u8, content: []const u8) !void {
@@ -143,10 +175,10 @@ fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const 
         const image = try initramfsFromSection(arena, content);
         try files.input.append(arena, .{ .path = name[initramfs_section_prefix.len..], .content = image });
     } else if (std.mem.startsWith(u8, name, efi_section_prefix)) {
-        try files.input.append(arena, .{ .path = name[efi_section_prefix.len..], .content = try efiFromSection(arena, content) });
+        try files.efi.append(arena, .{ .path = name[efi_section_prefix.len..], .line = content, .expected = false });
     } else if (std.mem.startsWith(u8, name, expected_file_prefix ++ efi_section_prefix)) {
         const path = name[expected_file_prefix.len + efi_section_prefix.len ..];
-        try files.expected.append(arena, .{ .path = path, .content = try efiFromSection(arena, content) });
+        try files.efi.append(arena, .{ .path = path, .line = content, .expected = true });
     } else if (std.mem.startsWith(u8, name, expected_file_prefix)) {
         try files.expected.append(arena, .{ .path = name[expected_file_prefix.len..], .content = content });
     } else if (std.mem.eql(u8, name, "tree")) {
@@ -379,6 +411,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
     const exit = switch (setup.invocation.command) {
         .sync => commands.sync(&ctx, .interactive),
         .list => list_command.list(&ctx, options.all),
+        .init => init_command.init(&ctx, options.cmdline),
         .kernel_hook => commands.sync(&ctx, .hook),
         .kernel_guard => commands.kernelGuard(&ctx),
         .capture => snapshot_commands.capture(&ctx, options.numbers, options.force),

@@ -203,6 +203,7 @@ pub fn describeProblem(
         }),
         .no_space => |space| describeShortfall(arena, target, num, space.needed - space.free),
         .no_kernels => std.fmt.allocPrint(arena, "no kernels with modules in {s}", .{target.esp_display}),
+        .binaries => |refusal| report.describeBinariesRefusal(arena, target, refusal),
     };
 }
 

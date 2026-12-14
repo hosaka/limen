@@ -10,6 +10,7 @@ const Mode = context.Mode;
 const Outcome = context.Outcome;
 const state = @import("state.zig");
 const plan_mod = @import("plan.zig");
+const enroll = @import("enroll.zig");
 const limine_conf = @import("limine_conf.zig");
 const init_mod = @import("init.zig");
 const execute_mod = @import("execute.zig");
@@ -237,13 +238,13 @@ pub fn failProblem(
         .snapshot_boot => |num| return refuseBoot(ctx, mode, outcome, .{ .snapshot = num }),
         .replaced_root => |path| return refuseBoot(ctx, mode, outcome, .{ .replaced_root = path }),
         .conf => |conf_problem| {
-            printInputWarnings(ctx, target, input);
+            printInputWarnings(ctx, target, input, &.{});
             const exit = outcome.fail(ctx, "{s}, nothing was changed", .{describeProblem(ctx, conf_problem, conf.display)});
             if (conf_problem == .no_kernels_block) printInitHint(ctx, input.conf_text);
             return exit;
         },
         .no_kernels => {
-            printInputWarnings(ctx, target, input);
+            printInputWarnings(ctx, target, input, &.{});
             return outcome.fail(ctx, "no kernels with modules in {s}, nothing was changed", .{target.esp_display});
         },
         .capture_refused => |refused| {
@@ -251,7 +252,28 @@ pub fn failProblem(
                 return outcome.fail(ctx, plan_out_of_memory, .{});
             return outcome.fail(ctx, "{s}, nothing was changed", .{text});
         },
+        .binaries => |refusal| {
+            const text = describeBinariesRefusal(ctx.arena, target, refusal) catch
+                return outcome.fail(ctx, plan_out_of_memory, .{});
+            return outcome.refuse(ctx, mode, "{s}, nothing was changed", .{text});
+        },
     }
+}
+
+/// Why the Limine binaries refuse a limine.conf write, without saying what changed.
+pub fn describeBinariesRefusal(arena: Allocator, target: state.Target, refusal: enroll.Refusal) Allocator.Error![]const u8 {
+    return switch (refusal) {
+        .enrolled => |path| std.fmt.allocPrint(
+            arena,
+            "{s} has a hash of limine.conf enrolled, which this change would break, set secure_boot = yes in /etc/limen.conf",
+            .{try state.espDisplayPath(arena, target, path)},
+        ),
+        .wider_slot => |path| std.fmt.allocPrint(
+            arena,
+            "{s} has a limine.conf hash slot this limen does not support yet",
+            .{try state.espDisplayPath(arena, target, path)},
+        ),
+    };
 }
 
 /// Why planning refused a capture, without saying what changed.
@@ -350,7 +372,7 @@ pub fn printPlannedActions(
     preface: Preface,
 ) void {
     ctx.out.writeAll(preface.planned) catch {};
-    printInputWarnings(ctx, target, input);
+    printInputWarnings(ctx, target, input, plan.binaries.kept);
     printEfiUpdates(ctx, target, "would update", plan.efi_updates);
     printDefaultKernel(ctx, plan);
     printPlannedRemovals(ctx.arena, ctx.out, target, plan) catch {};
@@ -366,7 +388,7 @@ pub fn failExecution(
     preface: Preface,
     outcome: *Outcome,
 ) Exit {
-    if (!preface.shown) printInputWarnings(ctx, target, input);
+    if (!preface.shown) printInputWarnings(ctx, target, input, plan.binaries.kept);
     printEfiUpdates(ctx, target, "updated", plan.efi_updates[0..failure.efi_written]);
     if (failure.deleting or failure.interim) printDrops(ctx.out, plan.drops) catch {};
     return failWrite(ctx, outcome, conf, failure, preface);
@@ -384,7 +406,7 @@ pub fn printDone(
     ctx.out.writeAll(preface.done) catch {};
     if (!preface.shown) {
         ctx.out.writeAll(preface.repeated) catch {};
-        printInputWarnings(ctx, target, input);
+        printInputWarnings(ctx, target, input, plan.binaries.kept);
     }
     printEfiUpdates(ctx, target, "updated", plan.efi_updates);
     if (!preface.shown) printDefaultKernel(ctx, plan);
@@ -453,7 +475,7 @@ pub fn refuseBoot(ctx: *const Context, mode: Mode, outcome: *Outcome, booted: sn
     return outcome.refuse(ctx, mode, "{s}", .{message});
 }
 
-fn printInputWarnings(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput) void {
+fn printInputWarnings(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput, kept: []const enroll.Kept) void {
     const discovery = input.discovery;
     for (discovery.skipped) |kernel| {
         ctx.err.print("limen: warning: skipped {s}/{s}: no modules for {s}", .{ target.esp_display, kernel.vmlinuz.name, kernel.version }) catch {};
@@ -471,6 +493,7 @@ fn printInputWarnings(ctx: *const Context, target: state.Target, input: plan_mod
         }
     }
     warnEfiDir(ctx.err, input.efi_dir_problem, "updated");
+    warnKept(ctx.err, target, kept);
     warnEfiUnreadable(ctx.err, input.efi_unreadable);
 }
 
@@ -482,6 +505,23 @@ pub fn warnEfiDir(w: *Io.Writer, problem: ?plan_mod.EfiDirProblem, not_done: []c
         .no_limine => "holds no Limine binary",
     };
     w.print("limen: warning: efi_dir {s} {s}, the EFI binaries were not {s}\n", .{ found.dir, what, not_done }) catch {};
+}
+
+pub fn warnKept(w: *Io.Writer, target: state.Target, kept: []const enroll.Kept) void {
+    const esp = std.mem.trimEnd(u8, target.esp_display, "/");
+    for (kept) |binary| {
+        const state_text, const action = switch (binary.reason) {
+            .signed => .{ "is signed", "sign it" },
+            .enrolled => .{ "has a hash of limine.conf enrolled", "enroll it again" },
+        };
+        w.print("limen: warning: {s}/{s} {s}, so it was not updated from {s}, set secure_boot = yes in /etc/limen.conf to have limen {s}\n", .{
+            esp,
+            binary.path,
+            state_text,
+            binary.source,
+            action,
+        }) catch {};
+    }
 }
 
 pub fn warnEfiUnreadable(w: *Io.Writer, unreadable: []const plan_mod.Unreadable) void {
@@ -659,6 +699,36 @@ test "an unreadable file or directory met while looking for Limine gets a warnin
         "limen: warning: could not read /boot/EFI/Microsoft/Boot/bootmgfw.efi (input/output error), it was not checked for Limine\n" ++
             "limen: warning: could not list /boot/EFI/Vendor (permission denied), its files were not checked for Limine\n",
         aw.written(),
+    );
+}
+
+test "a kept binary's warning says why it was kept and how to have limen take care of it" {
+    var aw: Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    const target: state.Target = .{ .root = undefined, .root_display = "/mnt", .esp = undefined, .esp_display = "/mnt/boot/", .conf = null };
+    warnKept(&aw.writer, target, &.{
+        .{ .path = "EFI/limine/limine_x64.efi", .source = "/mnt/usr/share/limine/BOOTX64.EFI", .reason = .signed },
+        .{ .path = "EFI/BOOT/BOOTX64.EFI", .source = "/mnt/usr/share/limine/BOOTX64.EFI", .reason = .enrolled },
+    });
+    try testing.expectEqualStrings(
+        "limen: warning: /mnt/boot/EFI/limine/limine_x64.efi is signed, so it was not updated from /mnt/usr/share/limine/BOOTX64.EFI, set secure_boot = yes in /etc/limen.conf to have limen sign it\n" ++
+            "limen: warning: /mnt/boot/EFI/BOOT/BOOTX64.EFI has a hash of limine.conf enrolled, so it was not updated from /mnt/usr/share/limine/BOOTX64.EFI, set secure_boot = yes in /etc/limen.conf to have limen enroll it again\n",
+        aw.written(),
+    );
+}
+
+test "a refusal by the Limine binaries names the binary under --root and the setting outside it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const target: state.Target = .{ .root = undefined, .root_display = "/mnt", .esp = undefined, .esp_display = "/mnt/boot", .conf = null };
+    try testing.expectEqualStrings(
+        "/mnt/boot/EFI/BOOT/BOOTX64.EFI has a hash of limine.conf enrolled, which this change would break, set secure_boot = yes in /etc/limen.conf",
+        try describeBinariesRefusal(arena, target, .{ .enrolled = "EFI/BOOT/BOOTX64.EFI" }),
+    );
+    try testing.expectEqualStrings(
+        "/mnt/boot/EFI/BOOT/BOOTX64.EFI has a limine.conf hash slot this limen does not support yet",
+        try describeBinariesRefusal(arena, target, .{ .wider_slot = "EFI/BOOT/BOOTX64.EFI" }),
     );
 }
 
@@ -920,7 +990,7 @@ test "an unreadable vmlinuz header is a warning without the modules directory" {
         .err = &err.writer,
     };
     const target: state.Target = .{ .root = tmp.dir, .root_display = "/mnt", .esp = tmp.dir, .esp_display = "/mnt/boot", .conf = null };
-    printInputWarnings(&ctx, target, input);
+    printInputWarnings(&ctx, target, input, &.{});
     try testing.expectEqualStrings("limen: warning: skipped /mnt/boot/vmlinuz-linux: cannot read its kernel version\n", err.written());
 }
 
@@ -973,7 +1043,7 @@ test "the skipped warning names the modules directory under --root" {
             .esp_display = case.esp_display,
             .conf = null,
         };
-        printInputWarnings(&ctx, target, input);
+        printInputWarnings(&ctx, target, input, &.{});
         try testing.expectEqualStrings(case.expected, err.written());
     }
 }

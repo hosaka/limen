@@ -624,7 +624,7 @@ const UndoJob = struct {
         if (rollback_mod.undoTopProblem(root_names, top_level.top)) |problem|
             return outcome.fail(ctx, "{s}, nothing was changed", .{describe(ctx, problem)});
         const put_back = readPutBack(ctx, target, outcome) orelse return .failure;
-        const kernels = planKernelsOf(ctx, target, conf_root.text, top_level, root_names.old, put_back.copies, outcome) orelse
+        const kernels = planKernelsOf(ctx, target, conf, conf_root.text, top_level, root_names.old, put_back.copies, outcome) orelse
             return .failure;
 
         const checked: UndoChecked = .{
@@ -736,10 +736,12 @@ fn describePutBack(arena: Allocator, target: state.Target, problem: rollback_mod
 }
 
 /// The kernels block rendered for the modules in `subvolume` on the top level, against the ESP root as it is once
-/// `put_back` is in it, after failing the run when no kernel there has modules in `subvolume`.
+/// `put_back` is in it, after failing the run when no kernel there has modules in `subvolume` or the Limine binaries
+/// refuse the new limine.conf.
 fn planKernelsOf(
     ctx: *const Context,
     target: state.Target,
+    conf: state.Conf,
     conf_text: []const u8,
     top_level: TopLevel,
     subvolume: []const u8,
@@ -753,7 +755,7 @@ fn planKernelsOf(
     };
     defer system.close(io);
     var read_failure: state.ReadFailure = undefined;
-    var input = state.readKernelsInput(io, ctx.arena, target, conf_text, ctx.config, system, subvolume, &read_failure) catch |err| {
+    var input = state.readKernelsInput(io, ctx.arena, target, conf, conf_text, ctx.config, system, subvolume, &read_failure) catch |err| {
         _ = report.failRead(ctx, outcome, err, read_failure);
         return null;
     };
@@ -771,10 +773,18 @@ fn planKernelsOf(
         _ = report.failOutOfMemory(ctx, outcome);
         return null;
     };
-    return planned orelse {
-        _ = outcome.fail(ctx, "no kernel in {s} has modules in {s}, nothing was changed", .{ target.esp_display, subvolume });
-        return null;
-    };
+    switch (planned) {
+        .ok => |kernels| return kernels,
+        .no_kernels => {
+            _ = outcome.fail(ctx, "no kernel in {s} has modules in {s}, nothing was changed", .{ target.esp_display, subvolume });
+            return null;
+        },
+        .binaries => |refusal| {
+            const why = report.describeBinariesRefusal(ctx.arena, target, refusal) catch "out of memory";
+            _ = outcome.fail(ctx, "{s}, nothing was changed", .{why});
+            return null;
+        },
+    }
 }
 
 fn undoPreface(arena: Allocator, target: state.Target, root_names: rollback_mod.Names, put_back: []const restore.Copy) Allocator.Error!report.Preface {

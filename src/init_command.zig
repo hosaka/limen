@@ -9,6 +9,7 @@ const Exit = context.Exit;
 const Outcome = context.Outcome;
 const state = @import("state.zig");
 const plan_mod = @import("plan.zig");
+const enroll = @import("enroll.zig");
 const init_mod = @import("init.zig");
 const limine_conf = @import("limine_conf.zig");
 const limine_menu = @import("limine_menu.zig");
@@ -52,6 +53,24 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
         .problem => |problem| return outcome.fail(ctx, "{s}, nothing was changed", .{report.describeProblem(ctx, problem, conf.display)}),
         .change => |change| change,
     };
+    const limine = state.readLimineBinaries(ctx.io, ctx.arena, target, conf, false, &read_failure) catch |err|
+        return report.failRead(ctx, outcome, err, read_failure);
+    const binaries = switch (enroll.plan(ctx.arena, .{
+        .secure_boot = ctx.config.secure_boot,
+        .limine = limine.binaries,
+        .updates = &.{},
+        .conf_path = conf.esp_path,
+        .current_conf = text,
+        .interim_conf = null,
+        .final_conf = change.new_text,
+    }) catch return outcome.fail(ctx, report.plan_out_of_memory, .{})) {
+        .ok => |planned| planned,
+        .refused => |refusal| {
+            const why = report.describeBinariesRefusal(ctx.arena, target, refusal) catch
+                return outcome.fail(ctx, report.plan_out_of_memory, .{});
+            return outcome.fail(ctx, "{s}, nothing was changed", .{why});
+        },
+    };
 
     if (change.added_block) {
         if (limine_menu.globalOption(text, "default_entry") != null) {
@@ -72,7 +91,14 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
         return .ok;
     }
 
-    const written: plan_mod.Plan = .{ .efi_updates = &.{}, .current_conf = text, .new_conf = change.new_text, .kernels = &.{}, .skipped = &.{} };
+    const written: plan_mod.Plan = .{
+        .efi_updates = &.{},
+        .current_conf = text,
+        .new_conf = change.new_text,
+        .kernels = &.{},
+        .skipped = &.{},
+        .binaries = binaries,
+    };
     var failure: execute_mod.Failure = undefined;
     execute_mod.execute(ctx.io, ctx.arena, target, conf, written, &failure) catch {
         return report.failWrite(ctx, outcome, conf, failure, .{});
@@ -313,6 +339,27 @@ test "init dry run" {
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, test_support.conf_path ++ ".old", .{}));
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, lock.path, .{}));
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, log.path, .{}));
+}
+
+test "init dry run with an enrolled binary reports the refusal and nothing it would change" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populateBare(tmp.dir);
+    const enrolled = try test_support.peImageWith(arena, 0x8664, "v1", .{ .limine = true, .slot = .{ .enrolled = bare_conf } });
+    try test_support.writeFile(tmp.dir, "boot/EFI/limine/BOOTX64.EFI", enrolled);
+
+    const result = try runInit(arena, tmp.dir, true, null, "root=UUID=x rw");
+    try testing.expectEqual(Exit.failure, result.exit);
+    try testing.expectEqualStrings("", result.out);
+    try testing.expectEqualStrings(
+        "limen: /boot/EFI/limine/BOOTX64.EFI has a hash of limine.conf enrolled, which this change would break, set secure_boot = yes in /etc/limen.conf, nothing was changed\n",
+        result.err,
+    );
+    var buf: [1024]u8 = undefined;
+    try testing.expectEqualStrings(bare_conf, try tmp.dir.readFile(testing.io, test_support.conf_path, &buf));
 }
 
 test "init without a command line" {

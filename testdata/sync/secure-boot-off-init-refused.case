@@ -1,0 +1,20 @@
+--- tree
+boot/vmlinuz-6.18.67_1
+boot/initramfs-6.18.67_1.img
+usr/lib/modules/6.18.67_1/modules.builtin
+run/
+var/log/
+--- efi boot/EFI/limine/limine_x64.efi
+x64 limine new enrolled input
+--- command
+init --cmdline root=UUID=abc
+--- limine.conf
+timeout: 3
+
+/Windows
+    protocol: efi
+--- error
+limen: /boot/EFI/limine/limine_x64.efi has a hash of limine.conf enrolled, which this change would break, set secure_boot = yes in /etc/limen.conf, nothing was changed
+--- stdout
+--- log
+init: error: /boot/EFI/limine/limine_x64.efi has a hash of limine.conf enrolled, which this change would break, set secure_boot = yes in /etc/limen.conf, nothing was changed

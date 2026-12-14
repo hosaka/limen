@@ -2,12 +2,14 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const efi_binary = @import("efi_binary.zig");
+const enroll = @import("enroll.zig");
 const layout = @import("layout.zig");
 const limine_conf = @import("limine_conf.zig");
 const kernels_block = @import("kernels.zig");
 const record = @import("record.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
+const test_support = @import("test_support.zig");
 
 /// `path` is relative to the ESP, and `source` is the display path of the file `package_bytes` was read from.
 pub const EfiBinary = struct { path: []const u8, source: []const u8, package_bytes: []const u8, differs: bool, signed: bool = false, enrolled: bool = false };
@@ -41,6 +43,10 @@ pub const SyncInput = struct {
     esp_deletes: []const []const u8 = &.{},
     /// Deletes the rollback marker, for rollback --finish.
     delete_marker: bool = false,
+    secure_boot: bool = false,
+    limine: []const LimineBinary = &.{},
+    /// limine.conf's path relative to the ESP.
+    conf_path: []const u8 = "",
 };
 
 /// `source` is the file's name in the ESP root.
@@ -78,10 +84,18 @@ pub const Plan = struct {
     snapshot_entries: ?SnapshotEntries = null,
     /// Deletes the rollback marker after everything else.
     delete_marker: bool = false,
+    binaries: enroll.Planned = .{},
 };
 
 pub const CaptureRefused = @FieldType(snapshots.Outcome, "capture_refused");
-pub const Problem = union(enum) { conf: limine_conf.Problem, no_kernels, snapshot_boot: ?u32, replaced_root: []const u8, capture_refused: CaptureRefused };
+pub const Problem = union(enum) {
+    conf: limine_conf.Problem,
+    no_kernels,
+    snapshot_boot: ?u32,
+    replaced_root: []const u8,
+    capture_refused: CaptureRefused,
+    binaries: enroll.Refusal,
+};
 pub const Result = union(enum) { ok: Plan, problem: Problem };
 
 pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
@@ -100,13 +114,8 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
     const title = try limine_conf.sanitizeLine(arena, input.title);
     kernels_block.renderEntries(&entries.writer, title, input.macro_name, input.discovery.kernels) catch return error.OutOfMemory;
 
-    var efi_updates: std.ArrayList(EfiBinary) = .empty;
-    for (input.efi) |binary| {
-        if (binary.differs) try efi_updates.append(arena, binary);
-    }
-
     var plan: Plan = .{
-        .efi_updates = efi_updates.items,
+        .efi_updates = &.{},
         .current_conf = input.conf_text,
         .new_conf = null,
         .kernels = input.discovery.kernels,
@@ -147,6 +156,24 @@ pub fn planSync(arena: Allocator, input: SyncInput) Allocator.Error!Result {
 
     const text = try replaceBlocks(arena, input.conf_text, parsed, entries.written(), snapshot_entries);
     plan.new_conf = if (std.mem.eql(u8, text, input.conf_text)) null else text;
+
+    var efi_updates: std.ArrayList(EfiBinary) = .empty;
+    for (input.efi) |binary| {
+        if (binary.differs) try efi_updates.append(arena, binary);
+    }
+    plan.binaries = switch (try enroll.plan(arena, .{
+        .secure_boot = input.secure_boot,
+        .limine = input.limine,
+        .updates = efi_updates.items,
+        .conf_path = input.conf_path,
+        .current_conf = input.conf_text,
+        .interim_conf = plan.interim_conf,
+        .final_conf = plan.new_conf,
+    })) {
+        .ok => |planned| planned,
+        .refused => |refusal| return .{ .problem = .{ .binaries = refusal } },
+    };
+    plan.efi_updates = plan.binaries.efi_updates;
     return .{ .ok = plan };
 }
 
@@ -554,4 +581,55 @@ test "a refused capture is a problem" {
     const refused = (try planSync(arena_state.allocator(), input)).problem.capture_refused;
     try testing.expectEqual(1, refused.num);
     try testing.expectEqual(snapshots.DropReason.max_entries, refused.reason);
+}
+
+const binary_path = "EFI/limine/BOOTX64.EFI";
+const conf_path = "EFI/limine/limine.conf";
+
+fn limineBinary(arena: Allocator, slot: test_support.TestSlot, signed: bool) Allocator.Error!LimineBinary {
+    const bytes = try test_support.peImageWith(arena, 0x8664, "v1", .{ .limine = true, .slot = slot, .signed = signed });
+    return .{ .path = binary_path, .bytes = bytes, .machine = 0x8664, .slot = efi_binary.readSlot(bytes), .signed = signed, .reads = conf_path };
+}
+
+fn withBinaries(input: SyncInput, limine: []const LimineBinary) SyncInput {
+    var with = input;
+    with.limine = limine;
+    with.conf_path = conf_path;
+    return with;
+}
+
+test "an enrolled binary refuses a limine.conf write" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const conf = conf_prefix ++ block_head ++ "old\n" ++ conf_suffix;
+    const input = withBinaries(kernelsOnly(conf), &.{try limineBinary(arena, .{ .enrolled = conf }, false)});
+    try testing.expectEqualStrings(binary_path, (try planSync(arena, input)).problem.binaries.enrolled);
+}
+
+test "an enrolled binary lets a run through that writes no limine.conf" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const conf = conf_prefix ++ synced_kernels ++ "/Windows\n";
+    const input = withBinaries(kernelsOnly(conf), &.{try limineBinary(arena, .{ .enrolled = conf }, false)});
+    const plan = (try planSync(arena, input)).ok;
+    try testing.expect(plan.new_conf == null);
+    try testing.expectEqualDeep(enroll.Planned{}, plan.binaries);
+}
+
+test "a signed binary is kept from its update, which is left out of the EFI updates" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const conf = conf_prefix ++ block_head ++ "old\n" ++ conf_suffix;
+    const signed = try limineBinary(arena, .plain, true);
+    const package = try test_support.peImageWith(arena, 0x8664, "v2", .{ .limine = true });
+    const efi = [_]EfiBinary{.{ .path = binary_path, .source = "/usr/share/limine/BOOTX64.EFI", .package_bytes = package, .differs = true, .signed = true }};
+    const input = withBinaries(syncInput(conf, .{ .kernels = &.{kernel}, .skipped = &.{} }, &efi), &.{signed});
+    const plan = (try planSync(arena, input)).ok;
+    try testing.expect(plan.new_conf != null);
+    try testing.expectEqual(0, plan.efi_updates.len);
+    try testing.expectEqual(1, plan.binaries.kept.len);
+    try testing.expectEqual(enroll.Kept.Reason.signed, plan.binaries.kept[0].reason);
 }

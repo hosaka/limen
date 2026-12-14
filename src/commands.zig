@@ -28,8 +28,13 @@ const reason = @import("reason.zig").reason;
 
 /// The snapshot environment of the running system, whose `snapshots_dir` lies under the root.
 pub fn snapshotEnvironment(ctx: *const Context) Allocator.Error!snapshots.Environment {
-    const snapshots_dir_exists = ctx.live != null and state.exists(ctx.io, ctx.root, ctx.config.snapshots_dir);
-    return snapshots.environment(ctx.arena, ctx.config, ctx.live, snapshots_dir_exists);
+    const dir_kind: snapshots.DirKind = if (ctx.live == null)
+        .missing
+    else if (ctx.snapshots_dir_is_subvolume) |is_subvolume|
+        if (!state.exists(ctx.io, ctx.root, ctx.config.snapshots_dir)) .missing else if (is_subvolume) .subvolume else .directory
+    else
+        state.snapshotsDirKind(ctx.io, ctx.root, ctx.config.snapshots_dir);
+    return snapshots.environment(ctx.arena, ctx.config, ctx.live, dir_kind);
 }
 
 const guard_snapshot_boot = "kernel packages cannot change in a snapshot boot, they would replace the kernel the normal entry boots, boot that entry first";

@@ -20,8 +20,9 @@ vm_ok "echo after >$marker"
 old_root_id=$(vm_ok "btrfs inspect-internal rootid /")
 device=$(vm_ok "findmnt -n -v -o SOURCE /.snapshots")
 
-# Without the @snapshots mount, /.snapshots is a directory of /@, and a snapshot of / in it is the nested layout.
-vm_ok "umount /.snapshots && mkdir /.snapshots/$N && btrfs subvolume snapshot -r / /.snapshots/$N/snapshot"
+# With a subvolume of /@ at /.snapshots instead of the @snapshots mount, a snapshot of / in it is the nested layout.
+vm_ok "umount /.snapshots && rmdir /.snapshots && btrfs subvolume create /.snapshots"
+vm_ok "mkdir /.snapshots/$N && btrfs subvolume snapshot -r / /.snapshots/$N/snapshot"
 before=$(esp_and_subvolumes)
 vm_run "limen rollback $N"
 assert_eq 1 "$VM_STATUS" "the status of limen rollback $N with the nested layout"
@@ -29,7 +30,7 @@ assert_eq "limen: rollback needs the snapshots in a subvolume of their own, outs
   "$VM_STDERR" "the errors of limen rollback $N with the nested layout"
 after=$(esp_and_subvolumes)
 assert_eq "$before" "$after" "limine.conf, /boot and the subvolumes after limen rollback $N with the nested layout"
-vm_ok "btrfs subvolume delete /.snapshots/$N/snapshot && rmdir /.snapshots/$N && mount /.snapshots"
+vm_ok "btrfs subvolume delete /.snapshots/$N/snapshot && btrfs subvolume delete /.snapshots && mkdir /.snapshots && mount /.snapshots"
 
 void_replace_kernel "$V" "$O"
 

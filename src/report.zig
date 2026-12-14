@@ -54,6 +54,7 @@ pub fn inactiveReason(ctx: *const Context, why: snapshots.Inactive) []const u8 {
         .not_live_root => "the root is not the running system",
         .no_snapshots_dir => std.fmt.allocPrint(ctx.arena, "{s} does not exist", .{snapshots_dir}) catch "out of memory",
         .not_btrfs => std.fmt.allocPrint(ctx.arena, "{s} is not on btrfs", .{snapshots_dir}) catch "out of memory",
+        .not_subvolume => std.fmt.allocPrint(ctx.arena, "{s} is not a btrfs subvolume", .{snapshots_dir}) catch "out of memory",
         .other_filesystem => std.fmt.allocPrint(ctx.arena, "{s} is not on the same btrfs file system as /", .{snapshots_dir}) catch "out of memory",
         .unusable_subvolume_path => std.fmt.allocPrint(
             ctx.arena,

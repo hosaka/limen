@@ -112,6 +112,7 @@ fn runInitLive(arena: Allocator, root: Dir, dry_run: bool, cmdline_arg: ?[]const
         .lock_timeout = .fromSeconds(1),
         .running_cmdline = running_cmdline,
         .live = live,
+        .snapshots_dir_is_subvolume = true,
     };
     return .{ .exit = init(&ctx, cmdline_arg), .out = out.written(), .err = err.written() };
 }

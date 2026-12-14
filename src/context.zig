@@ -38,6 +38,7 @@ pub const Context = struct {
     live: ?snapshots.Live = null,
     space_override: ?esp_files.Space = null,
     top_level_override: ?TopLevelOverride = null,
+    snapshots_dir_is_subvolume: ?bool = null,
     privileged: bool = true,
     // Yes by default, because main always sets it and tests build contexts without a terminal to ask on.
     confirm: Confirm = .yes,

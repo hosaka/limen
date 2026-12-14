@@ -72,6 +72,15 @@ pub fn exists(io: Io, root: Dir, path: []const u8) bool {
     return true;
 }
 
+const subvolume_root_inode = 256;
+
+/// A btrfs subvolume root has inode 256, as btrfs-progs tests it. Any other error is taken as a subvolume, so that the
+/// reads report it.
+pub fn snapshotsDirKind(io: Io, root: Dir, path: []const u8) snapshots.DirKind {
+    const stat = root.statFile(io, relative(path), .{}) catch |err| return if (err == error.FileNotFound) .missing else .subvolume;
+    return if (stat.inode == subvolume_root_inode) .subvolume else .directory;
+}
+
 fn openDirIfPresent(io: Io, dir: Dir, path: []const u8) !?Dir {
     return dir.openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound, error.NotDir => null,
@@ -767,6 +776,14 @@ test "displayPath" {
     const arena = arena_state.allocator();
     try testing.expectEqualStrings("/boot", try displayPath(arena, "", "/boot"));
     try testing.expectEqualStrings("/mnt/boot", try displayPath(arena, "/mnt", "/boot"));
+}
+
+test "a plain directory is no subvolume and a missing one is missing" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "snap");
+    try testing.expectEqual(snapshots.DirKind.directory, snapshotsDirKind(testing.io, tmp.dir, "/snap"));
+    try testing.expectEqual(snapshots.DirKind.missing, snapshotsDirKind(testing.io, tmp.dir, "/absent"));
 }
 
 test "openTarget" {

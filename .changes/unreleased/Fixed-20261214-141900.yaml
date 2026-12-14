@@ -1,0 +1,3 @@
+kind: Fixed
+body: Snapshot support needs `/.snapshots` to be a btrfs subvolume, so an unmounted `@snapshots` no longer makes `sync` drop every snapshot entry.
+time: 2026-12-14T14:19:00.929615468+09:00

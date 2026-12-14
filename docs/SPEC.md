@@ -786,6 +786,8 @@ With `snapshots = auto` (the default), snapshot support is active when all of th
 - `snapshots_dir` (default `/.snapshots`) exists; without snapper there is none, and on a btrfs root its path
   would still resolve to the root's file system,
 - `snapshots_dir` is on btrfs according to `/proc/self/mountinfo`,
+- `snapshots_dir` is the root of a btrfs subvolume (inode 256), which an unmounted `@snapshots` is not, its mount
+  point is a plain directory,
 - the subvolume path of `snapshots_dir` holds no whitespace, comma, double quote or control character,
 - in normal mode, `/` is on the same btrfs filesystem (same `major:minor` in mountinfo).
 
@@ -794,12 +796,12 @@ leaves support inactive.
 
 Inactive is not off. `snapshots = off` disables support: the snapshots block, if present, is rendered empty
 (the marker lines only), and the records and the store are kept. When support is inactive for another reason
-(another `--root`, no `snapshots_dir`, `snapshots_dir` not on btrfs, with a subvolume path a boot entry can't carry
+(another `--root`, no `snapshots_dir`, `snapshots_dir` not on btrfs, not a subvolume, with a subvolume path a boot entry can't carry
 or on another filesystem than `/`), the block is copied through unchanged and the records and the store are left
 alone, so a kernel installed into a chroot (`xbps-install -r`) cannot wipe the running system's snapshot entries.
 `capture` and `eliminate` refuse in both cases with `snapshot support is not active (<reason>), nothing was changed`,
 where the reason is `snapshots = off`, `the root is not the running system`, `/.snapshots does not exist`,
-`/.snapshots is not on btrfs`,
+`/.snapshots is not on btrfs`, `/.snapshots is not a btrfs subvolume`,
 `the subvolume path of /.snapshots has whitespace, a comma, a quote or a control character, which a boot entry cannot carry`
 or `/.snapshots is not on the same btrfs file system as /`.
 

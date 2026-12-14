@@ -46,7 +46,8 @@ const expected_file_prefix = "expected ";
 // run's log line without its timestamp; empty when the run logs nothing), remaining (every file under boot/limen after
 // the first run, sorted), absent (paths, one per line, that no longer exist after the first run) and "top level" (the
 // btrfs top level a rollback finds in top/, one fact per line: "subvolume <path> <id>", "directory <path>" or "default
-// <id>", of which each run sees those whose path exists under top/).
+// <id>", of which each run sees those whose path exists under top/) and "snapshots dir" (the line "directory" makes the
+// snapshots directory a plain directory, otherwise it is a btrfs subvolume).
 const File = struct { path: []const u8, content: []const u8 };
 
 const Case = struct {
@@ -70,6 +71,7 @@ const Case = struct {
     remaining: ?[]const u8 = null,
     absent: []const u8 = "",
     top_level: ?[]const u8 = null,
+    snapshots_dir: ?[]const u8 = null,
 };
 
 const CaseFiles = struct { input: std.ArrayList(File) = .empty, expected: std.ArrayList(File) = .empty };
@@ -183,6 +185,8 @@ fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const 
         result.absent = content;
     } else if (std.mem.eql(u8, name, "top level")) {
         result.top_level = content;
+    } else if (std.mem.eql(u8, name, "snapshots dir")) {
+        result.snapshots_dir = content;
     } else {
         return error.UnknownSection;
     }
@@ -328,6 +332,7 @@ const Setup = struct {
     live: ?snapshots.Live,
     space: ?esp_files.Space,
     top_level: ?rollback.Top,
+    snapshots_dir_is_subvolume: bool,
     stdin: ?[]const u8,
 };
 
@@ -365,6 +370,7 @@ fn run(arena: Allocator, root: Dir, setup: Setup) !Run {
         .live = setup.live,
         .space_override = setup.space,
         .top_level_override = top_level_override,
+        .snapshots_dir_is_subvolume = setup.snapshots_dir_is_subvolume,
         .confirm = confirm,
         .osrelease = "6.18.67_1",
         .syslog_socket = unreachable_syslog_socket,
@@ -428,6 +434,7 @@ fn runCase(arena: Allocator, case: Case) !void {
         .live = if (case.mountinfo) |mountinfo| .{ .mountinfo = mountinfo, .cmdline = case.cmdline.? } else null,
         .space = if (case.space) |text| try parseSpace(text) else null,
         .top_level = if (case.top_level) |text| try parseTopLevel(arena, text) else null,
+        .snapshots_dir_is_subvolume = !std.mem.eql(u8, std.mem.trimEnd(u8, case.snapshots_dir orelse "", "\n"), "directory"),
         .stdin = case.stdin,
     };
     const expected_exit: ?context.Exit = if (case.exit) |text| try parseExit(text) else null;

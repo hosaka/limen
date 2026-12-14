@@ -22,6 +22,7 @@ const test_support = @import("test_support.zig");
 const initramfs = @import("initramfs.zig");
 const report = @import("report.zig");
 const verify_mod = @import("verify.zig");
+const restore = @import("restore.zig");
 const rollback = @import("rollback.zig");
 const rollback_marker = @import("rollback_marker.zig");
 const reason = @import("reason.zig").reason;
@@ -222,16 +223,31 @@ pub fn readSnapshotInput(
 /// Reads the store copies of the installed kernels when the kernels block boots them or did: with `secure_boot` on, or
 /// when the current block names store files. Otherwise, and when planning would refuse anyway, null.
 pub fn readKernelStore(ctx: *const Context, target: state.Target, input: plan_mod.SyncInput, failure: *state.ReadFailure) !?plan_mod.KernelStore {
-    if (input.booted != .normal) return null;
-    const parsed = switch (limine_conf.parse(input.conf_text, input.macro_name)) {
+    if (input.booted != .normal or !try bootsKernelCopies(ctx, input.conf_text, input.macro_name)) return null;
+    return try state.readKernelStore(ctx.io, ctx.arena, target, input.discovery, &.{}, ctx.config, ctx.space_override, failure);
+}
+
+/// Reads the store copies of the installed kernels as `readKernelStore` does, for the kernels block that a restore or an
+/// undo renders from `kernels`, the ESP root once `copies` are in it.
+pub fn readKernelStoreAfter(
+    ctx: *const Context,
+    target: state.Target,
+    kernels: restore.KernelsInput,
+    copies: []const restore.Copy,
+    failure: *state.ReadFailure,
+) !?plan_mod.KernelStore {
+    if (!try bootsKernelCopies(ctx, kernels.conf_text, kernels.macro_name)) return null;
+    const discovery = try layout.discover(ctx.arena, kernels.discoveryInput());
+    return try state.readKernelStore(ctx.io, ctx.arena, target, discovery, copies, ctx.config, ctx.space_override, failure);
+}
+
+fn bootsKernelCopies(ctx: *const Context, conf_text: []const u8, macro_name: []const u8) Allocator.Error!bool {
+    const parsed = switch (limine_conf.parse(conf_text, macro_name)) {
         .ok => |parsed| parsed,
-        .problem => return null,
+        .problem => return false,
     };
-    if (!ctx.config.secure_boot) {
-        const names = try kernels_block.storeNames(ctx.arena, input.conf_text[parsed.kernels.start..parsed.kernels.end]);
-        if (names.len == 0) return null;
-    }
-    return try state.readKernelStore(ctx.io, ctx.arena, target, input.discovery, ctx.config, ctx.space_override, failure);
+    if (ctx.config.secure_boot) return true;
+    return (try kernels_block.storeNames(ctx.arena, conf_text[parsed.kernels.start..parsed.kernels.end])).len > 0;
 }
 
 pub fn activeSnapshotInput(

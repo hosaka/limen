@@ -71,21 +71,37 @@ pub fn readAndPlanRestore(
         };
         input.marker = marker orelse &.{};
     }
-    const result = restore.planRestore(ctx.arena, input) catch {
-        _ = report.failOutOfMemory(ctx, outcome);
+    var copies = switch (restore.planCopies(ctx.arena, input) catch return failOutOfMemory(ctx, outcome)) {
+        .ok => |copies| copies,
+        .problem => |problem| return failProblem(ctx, target, conf, env, num, problem, outcome),
+    };
+    copies.kernels.kernel_store = commands.readKernelStoreAfter(ctx, target, copies.kernels, copies.copies, &read_failure) catch |err| {
+        _ = report.failRead(ctx, outcome, err, read_failure);
         return null;
     };
-    switch (result) {
-        .ok => |planned| return planned,
-        .problem => |problem| {
-            const why = describeProblem(ctx, target, conf, env, num, problem) catch {
-                _ = report.failOutOfMemory(ctx, outcome);
-                return null;
-            };
-            _ = outcome.fail(ctx, "{s}, nothing was changed", .{why});
-            return null;
-        },
-    }
+    return switch (restore.planRestore(ctx.arena, input, copies) catch return failOutOfMemory(ctx, outcome)) {
+        .ok => |planned| planned,
+        .problem => |problem| failProblem(ctx, target, conf, env, num, problem, outcome),
+    };
+}
+
+fn failOutOfMemory(ctx: *const Context, outcome: *Outcome) ?restore.Restore {
+    _ = report.failOutOfMemory(ctx, outcome);
+    return null;
+}
+
+fn failProblem(
+    ctx: *const Context,
+    target: state.Target,
+    conf: state.Conf,
+    env: snapshots.Environment,
+    num: u32,
+    problem: restore.Problem,
+    outcome: *Outcome,
+) ?restore.Restore {
+    const why = describeProblem(ctx, target, conf, env, num, problem) catch return failOutOfMemory(ctx, outcome);
+    _ = outcome.fail(ctx, "{s}, nothing was changed", .{why});
+    return null;
 }
 
 /// The display paths of files in the ESP root, joined as "A and B".
@@ -206,6 +222,7 @@ pub fn describeProblem(
         .no_space => |space| describeShortfall(arena, target, num, space.needed - space.free),
         .no_kernels => std.fmt.allocPrint(arena, "no kernels with modules in {s}", .{target.esp_display}),
         .binaries => |refusal| report.describeBinariesRefusal(arena, target, refusal),
+        .kernel_copies_refused => |refused| report.describeKernelCopiesRefusal(ctx, target, refused),
     };
 }
 

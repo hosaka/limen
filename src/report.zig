@@ -438,10 +438,15 @@ pub fn failExecution(
 ) Exit {
     if (!preface.shown) printInputWarnings(ctx, target, input, plan.binaries);
     printEfiUpdates(ctx, target, "updated", plan.efi_updates[0..failure.efi_written]);
-    const written = binaryWrites(ctx.arena, plan.binaries);
-    printBinaryWrites(ctx, target, .done, written[0..@min(failure.binaries_published, written.len)]);
+    printPublishedBinaries(ctx, target, plan, failure.binaries_published);
     if (failure.deleting or failure.interim) printDrops(ctx.out, plan.drops) catch {};
     return failWrite(ctx, outcome, conf, failure, preface);
+}
+
+/// The lines of the first `published` Limine binaries of the plan, which a failed run renamed into place.
+pub fn printPublishedBinaries(ctx: *const Context, target: state.Target, plan: plan_mod.Plan, published: usize) void {
+    const written = binaryWrites(ctx.arena, plan.binaries);
+    printBinaryWrites(ctx, target, .done, written[0..@min(published, written.len)]);
 }
 
 pub fn printDone(

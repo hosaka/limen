@@ -3,6 +3,7 @@ const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const fuzz_support = @import("fuzz_support.zig");
 const record = @import("record.zig");
+const store = @import("store.zig");
 
 /// Relative to the ESP.
 pub const path = "limen/rollback";
@@ -49,6 +50,13 @@ pub fn digests(arena: Allocator, entries: []const Entry) Allocator.Error![]const
     const result = try arena.alloc(record.Digest, entries.len);
     for (entries, result) |entry, *digest| digest.* = entry.digest;
     return result;
+}
+
+/// The store names of the entries' digests, which point into `entries`.
+pub fn storeNames(arena: Allocator, entries: []const Entry) Allocator.Error![]const []const u8 {
+    const names = try arena.alloc([]const u8, entries.len);
+    for (entries, names) |*entry, *name| name.* = entry.digest[0..store.name_len];
+    return names;
 }
 
 // The name of a file in the ESP root, which an undo writes to.

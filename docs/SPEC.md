@@ -1253,7 +1253,18 @@ record's kernel as its header version, and from N's versions and packages instea
 entry boots a kernel that the rolled-back root has modules for: the newest kernel on the ESP that N has modules for,
 normally N's own. The others that N has modules for stay in the other kernels directory, the rest are skipped with a
 warning. The snapshots block, everything outside the blocks, the EFI binary, the records and the store stay as they
-are, and nothing is deleted.
+are, and nothing is deleted, unless `secure_boot = yes`.
+
+**With `secure_boot = yes`.** The kernels block boots store copies, as sync's does ([section 7](#7-kernel-entries)). A
+restored file's copy is the record's store file, which is there already. Each other file the block renders is hashed
+from the ESP root and copied into the store when its digest has no copy there yet, and those copies need room above the
+reserve, as in sync ([section 8.5](#85-space-guard-and-pruning)). After the limine.conf write, a copy that the kernels
+block named and no longer names is deleted, unless the new limine.conf, a record or the rollback marker names it, the
+marker that a rollback writes in the same run as well. The Limine binaries are enrolled for the new text, and signed
+where they are signed ([section 6.4](#64-efi-binaries)). They are prepared before the first copy, so a signing failure
+stops the run with nothing changed. A failure after an enrolled binary landed and before limine.conf did ends with
+`run limen restore-kernels N again`, which enrolls it for the text on the ESP. The restored files match the record by
+then, so that run needs no `--force`. sync would not do, as it refuses in a snapshot boot.
 
 Each copy is staged in `<esp>/limen/store/` and verified like a store copy
 ([section 8.4](#84-capture-and-eliminate)): it is written under a temporary name while it is hashed, synced, read
@@ -1500,6 +1511,19 @@ When the sync right after the exchange fails twice, limen cannot tell whether th
 if putting the old root back fails too, the message says that `/@` may be either root after the reboot and points to
 `limen rollback --undo` in snapshot N's entry, which renders the kernels for whichever root ends up as P.
 
+**With `secure_boot = yes`.** `rollback`, `rollback --undo` and `rollback --finish` write limine.conf with the store
+copies and enroll the Limine binaries for it, as `restore-kernels` does ([section 8.9](#89-restoring-kernels)). The
+binaries are prepared before the first change, the copy of N or the first file put back, so a signing failure stops
+the command with nothing changed. A failure after an enrolled binary landed and before limine.conf did leaves a
+binary that stops Limine at the next boot, so the message says so and names the command to run before rebooting,
+in place of the one to run from snapshot N's entry:
+`could not write /boot/EFI/limine/limine.conf.old: is a directory, restored /boot/vmlinuz-6.18.60_1 and /boot/initramfs-6.18.60_1.img already, /boot/EFI/limine/limine.conf is unchanged and /@ is the old root again, and a Limine binary is enrolled for the limine.conf that was not written, which stops Limine at the next boot, run 'limen rollback 4' again before rebooting`.
+Where the rollback stands, or the old root could not be put back, that command is `limen restore-kernels --force N`.
+Where the copy of N could not be deleted, it is `limen rollback --undo`, which makes the copy the root and so
+finishes the rollback, as a rollback refuses while the copy exists and `--finish` runs in a normal boot only. An undo
+names `limen rollback --undo` again, or twice when the names could not be exchanged back, and `--finish` names
+itself.
+
 A power cut between steps 3 and 5 leaves `<P>` as the copy of N while the normal entry still boots the newest
 kernel, which N may have no modules for. N's snapshot entry still boots, and `limen restore-kernels --force N` in that
 boot finishes the rollback. A cut after a replaced file moved into the store and before N's file is renamed into its
@@ -1632,7 +1656,8 @@ Then it copies each of those files from the store back to its name in the ESP ro
 temporary file in the store, verified, then renamed over the name, with its syncs. Then it exchanges the names,
 syncs the btrfs file system, writes limine.conf with the kernels block rendered for the new P's modules, and deletes
 the marker last, syncing `<esp>/limen/`. Like `restore-kernels`, it leaves the snapshots block, the EFI binary, the
-records and the store alone, so the store copies stay until a later run's garbage collection finds them unused. A
+records and the store alone, so the store copies stay until a later run's garbage collection finds them unused.
+`secure_boot = yes` makes the same exceptions as for `restore-kernels`, see above. A
 failure while copying stops the run before the exchange: the roots are as they were, and the message names the files
 put back already and ends with `run 'limen rollback --undo' again`. That run completes the undo, because the files
 already back are skipped, and until then the ESP can hold files of both roots. A failure after the copies and before

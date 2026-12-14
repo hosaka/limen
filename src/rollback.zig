@@ -299,10 +299,8 @@ pub fn afterPutBack(
     copies: []const restore.Copy,
     headers: []const layout.VmlinuzVersion,
 ) Allocator.Error!restore.KernelsInput {
-    const files = try arena.alloc(layout.EspFile, copies.len);
-    for (copies, files) |copy, *file| file.* = .{ .name = copy.name, .size = copy.size };
     var after = input;
-    after.esp_files = try replacedByName(layout.EspFile, arena, input.esp_files, files);
+    after.esp_files = try restore.espFilesAfter(arena, input.esp_files, copies);
     after.vmlinuz_versions = try replacedByName(layout.VmlinuzVersion, arena, input.vmlinuz_versions, headers);
     return after;
 }

@@ -190,7 +190,7 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
         return outcome.fail(ctx, "could not copy {s} to {s}: {s}, nothing was changed", .{ checked.snapshot_path, names.old, reason(err) });
     top_level.exchange(io, names) catch |err| return failExchange(ctx, top_level, names, err, outcome);
 
-    const swapped: Swapped(@TypeOf(top_level)) = .{ .ctx = ctx, .target = target, .conf = conf, .top_level = top_level, .checked = checked, .outcome = outcome };
+    var swapped: Swapped(@TypeOf(top_level)) = .{ .ctx = ctx, .target = target, .conf = conf, .top_level = top_level, .checked = checked, .outcome = outcome };
     syncConfirmed(top_level) catch |err| return swapped.failUnsynced(err);
     // The marker is the one record of the files the run moves, so it is on the device before the first of them moves.
     if (planned.marker) |marker| execute.writeMarker(io, ctx.arena, target, store_dir, marker, &failure) catch {
@@ -217,6 +217,8 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
     };
     execute.execute(io, ctx.arena, target, conf, planned.plan, &prepared, &failure) catch {
         if (!failure.conf_replaced) {
+            swapped.binaries_published = failure.binaries_published;
+            swapped.binaries_ahead = failure.binaries_ahead;
             const what = report.writeFailure(failure);
             if (planned.keeps.len > 0) return swapped.stand(planned.keeps, planned.copies, "could not {f}: {s}", .{ what, reason(failure.err) });
             return swapped.fail(planned.copies, "could not {f}: {s}", .{ what, reason(failure.err) });
@@ -266,12 +268,13 @@ fn failDone(ctx: *const Context, outcome: *Outcome, comptime fmt: []const u8, ar
     return .failure;
 }
 
-const copy_kept_fmt = "could not delete the copy {s}: {s}, run 'limen rollback --finish' to delete it";
+const copy_kept_fmt = "could not delete the copy {s}: {s}";
+const delete_copy_text = ", run 'limen rollback --finish' to delete it";
 
 fn failExchange(ctx: *const Context, top_level: anytype, names: rollback_mod.Names, err: anyerror, outcome: *Outcome) Exit {
     top_level.destroy(ctx.io, names.old) catch |destroy_err| return outcome.fail(
         ctx,
-        "could not exchange {s} and {s}: {s}, and " ++ copy_kept_fmt,
+        "could not exchange {s} and {s}: {s}, and " ++ copy_kept_fmt ++ delete_copy_text,
         .{ names.root, names.old, reason(err), names.old, reason(destroy_err) },
     );
     return outcome.fail(ctx, "could not exchange {s} and {s}: {s}, nothing was changed", .{ names.root, names.old, reason(err) });
@@ -314,6 +317,11 @@ fn Swapped(comptime TopLevelType: type) type {
         top_level: TopLevelType,
         checked: Checked,
         outcome: *Outcome,
+        /// How many of the plan's Limine binaries the run renamed into place.
+        binaries_published: usize = 0,
+        /// A Limine binary enrolled for the new limine.conf landed before the run failed, which stops Limine at the next
+        /// boot, so the next step runs before the reboot.
+        binaries_ahead: bool = false,
 
         /// Puts the old root back and fails the run with the cause and where everything is. `restored` are the copies
         /// already in the ESP root.
@@ -335,16 +343,10 @@ fn Swapped(comptime TopLevelType: type) type {
             const done = rollbackDone(ctx.arena, self.target, num, self.checked.names, kept, restored) catch
                 return report.failOutOfMemory(ctx, self.outcome);
             ctx.out.writeAll(done.text) catch {};
+            report.printPublishedBinaries(ctx, self.target, self.checked.planned.plan, self.binaries_published);
             self.outcome.text = done.log;
-            const cause = std.fmt.allocPrint(ctx.arena, cause_fmt, cause_args) catch "out of memory";
-            return failDone(ctx, self.outcome, "snapshot {d} is the root now, but {s}, {s} is unchanged, boot snapshot {d}'s entry and run " ++
-                "'limen restore-kernels --force {d}' to finish the rollback, or 'limen rollback --undo' to take it back", .{
-                num,
-                cause,
-                self.conf.display,
-                num,
-                num,
-            });
+            const message = standing(ctx.arena, num, self.conf.display, self.binaries_ahead, cause_fmt, cause_args) catch "out of memory";
+            return failDone(ctx, self.outcome, "{s}", .{message});
         }
 
         fn failAfter(
@@ -354,19 +356,50 @@ fn Swapped(comptime TopLevelType: type) type {
             comptime cause_fmt: []const u8,
             cause_args: anytype,
         ) Exit {
+            report.printPublishedBinaries(self.ctx, self.target, self.checked.planned.plan, self.binaries_published);
             const names = self.checked.names;
             const put_back = putBack(self.ctx.io, self.top_level, names);
             const arena = self.ctx.arena;
             const message = message: {
                 const cause = std.fmt.allocPrint(arena, cause_fmt, cause_args) catch break :message "out of memory";
                 const files = restore_command.joinCopies(arena, self.target, restored) catch break :message "out of memory";
-                break :message afterExchangeFailure(arena, cause, files, self.conf.display, names, self.checked.num, exchange, put_back) catch
+                const after: AfterExchange = .{ .exchange = exchange, .put_back = put_back, .binaries_ahead = self.binaries_ahead };
+                break :message afterExchangeFailure(arena, cause, files, self.conf.display, names, self.checked.num, after) catch
                     "out of memory";
             };
             return self.outcome.fail(self.ctx, "{s}", .{message});
         }
     };
 }
+
+/// Why a run that keeps the exchange failed, and the two ways on from there.
+fn standing(arena: Allocator, num: u32, conf_display: []const u8, binaries_ahead: bool, comptime cause_fmt: []const u8, cause_args: anytype) Io.Writer.Error![]const u8 {
+    var text: Io.Writer.Allocating = .init(arena);
+    const w = &text.writer;
+    try w.print("snapshot {d} is the root now, but ", .{num});
+    try w.print(cause_fmt, cause_args);
+    try w.print(", {s} is unchanged", .{conf_display});
+    try writeNextStep(w, num, binaries_ahead, "limen restore-kernels --force {d}", .{num});
+    try w.writeAll(" to finish the rollback, or 'limen rollback --undo' to take it back");
+    return text.written();
+}
+
+/// Says why Limine stops at the next boot when a binary enrolled for the new limine.conf landed without it.
+const binaries_ahead_text = "a Limine binary is enrolled for the limine.conf that was not written, which stops Limine at the next boot";
+
+/// The step a failed rollback leaves to a command, in snapshot `num`'s boot, or before the reboot when Limine would stop
+/// at it.
+fn writeNextStep(w: *Io.Writer, num: u32, binaries_ahead: bool, comptime command_fmt: []const u8, command_args: anytype) Io.Writer.Error!void {
+    if (binaries_ahead) return writeBeforeReboot(w, "'" ++ command_fmt ++ "'", command_args);
+    try w.print(", boot snapshot {d}'s entry and run '" ++ command_fmt ++ "'", .{num} ++ command_args);
+}
+
+fn writeBeforeReboot(w: *Io.Writer, comptime command_fmt: []const u8, command_args: anytype) Io.Writer.Error!void {
+    try w.print(", and " ++ binaries_ahead_text ++ ", run " ++ command_fmt ++ " before rebooting", command_args);
+}
+
+/// How a failed run left the roots and the Limine binaries after the exchange.
+const AfterExchange = struct { exchange: Exchange, put_back: PutBack, binaries_ahead: bool = false };
 
 fn afterExchangeFailure(
     arena: Allocator,
@@ -375,12 +408,11 @@ fn afterExchangeFailure(
     conf_display: []const u8,
     names: rollback_mod.Names,
     num: u32,
-    exchange: Exchange,
-    put_back: PutBack,
+    after: AfterExchange,
 ) Allocator.Error![]const u8 {
     const already = try restore_command.restoredAlready(arena, restored);
     var text: Io.Writer.Allocating = .init(arena);
-    writeAfterExchangeFailure(&text.writer, cause, already, conf_display, names, num, exchange, put_back) catch return error.OutOfMemory;
+    writeAfterExchangeFailure(&text.writer, cause, already, conf_display, names, num, after) catch return error.OutOfMemory;
     return text.written();
 }
 
@@ -391,32 +423,43 @@ fn writeAfterExchangeFailure(
     conf_display: []const u8,
     names: rollback_mod.Names,
     num: u32,
-    exchange: Exchange,
-    put_back: PutBack,
+    after: AfterExchange,
 ) Io.Writer.Error!void {
     try w.writeAll(cause);
     try w.writeAll(restored_already);
-    const kept_copy: ?anyerror = switch (put_back) {
+    const kept_copy: ?anyerror = switch (after.put_back) {
         .done => null,
         .copy_kept => |err| err,
-        .failed => |err| return switch (exchange) {
-            .synced => w.print(
-                ", and could not put the old root back: {s}, {s} is a copy of snapshot {d} and {s} is the old root, " ++
-                    "boot snapshot {d}'s entry and run 'limen restore-kernels --force {d}'",
-                .{ reason(err), names.root, num, names.old, num, num },
-            ),
+        .failed => |err| switch (after.exchange) {
+            .synced => {
+                try w.print(", and could not put the old root back: {s}, {s} is a copy of snapshot {d} and {s} is the old root", .{
+                    reason(err),
+                    names.root,
+                    num,
+                    names.old,
+                });
+                return writeNextStep(w, num, after.binaries_ahead, "limen restore-kernels --force {d}", .{num});
+            },
             // An undo exchanges the names and renders the kernels for the root that ends up as P, or refuses when the
             // ESP root has no kernel for it, so it is right whichever way the file system went.
-            .unsynced => w.print(
-                ", and could not put the old root back: {s}, the file system may not have kept the exchange, so {s} is " ++
-                    "the old root or the copy of snapshot {d} after the reboot, boot snapshot {d}'s entry and run " ++
-                    "'limen rollback --undo', which renders the kernels for whichever root is {s} then",
-                .{ reason(err), names.root, num, num, names.root },
-            ),
+            .unsynced => {
+                try w.print(", and could not put the old root back: {s}, the file system may not have kept the exchange, so {s} is " ++
+                    "the old root or the copy of snapshot {d} after the reboot", .{ reason(err), names.root, num });
+                try writeNextStep(w, num, after.binaries_ahead, "limen rollback --undo", .{});
+                return w.print(", which renders the kernels for whichever root is {s} then", .{names.root});
+            },
         },
     };
     try w.print(", {s} is unchanged and {s} is the old root again", .{ conf_display, names.root });
-    if (kept_copy) |err| try w.print(", but " ++ copy_kept_fmt, .{ names.old, reason(err) });
+    if (kept_copy) |err| {
+        try w.print(", but " ++ copy_kept_fmt, .{ names.old, reason(err) });
+        if (!after.binaries_ahead) return w.writeAll(delete_copy_text);
+        // A rollback refuses while the copy exists and a finish runs in a normal boot only, while an undo runs in
+        // every boot. With no file kept, exchanging the names leaves a whole rollback.
+        try writeBeforeReboot(w, "'limen rollback --undo'", .{});
+        return w.print(", which makes the copy of snapshot {d} the root and so finishes the rollback", .{num});
+    }
+    if (after.binaries_ahead) try writeBeforeReboot(w, "'limen rollback {d}' again", .{num});
 }
 
 fn rollbackPreface(
@@ -592,12 +635,13 @@ fn finishPrefaces(
         try done.print(arena, "limen: deleted the old root {s}\n", .{root_names.old});
         try deleted.append(arena, try std.fmt.allocPrint(arena, "the old root {s}", .{root_names.old}));
     }
+    const again = ", run 'limen rollback --finish' again";
     if (deleted.items.len == 0) {
         const nothing = "limen: nothing to finish\n";
-        return .{ .preface = .{ .planned = nothing, .done = nothing, .log = "nothing to finish" }, .old_root_kept = old_root_kept };
+        return .{ .preface = .{ .planned = nothing, .done = nothing, .log = "nothing to finish", .again = again }, .old_root_kept = old_root_kept };
     }
     return .{
-        .preface = .{ .planned = planned.items, .done = done.items, .log = try deletedLog(arena, deleted.items) },
+        .preface = .{ .planned = planned.items, .done = done.items, .log = try deletedLog(arena, deleted.items), .again = again },
         .old_root_kept = old_root_kept,
     };
 }
@@ -740,8 +784,8 @@ fn describePutBack(arena: Allocator, target: state.Target, problem: rollback_mod
 }
 
 /// The kernels block rendered for the modules in `subvolume` on the top level, against the ESP root as it is once
-/// `put_back` is in it, after failing the run when no kernel there has modules in `subvolume` or the Limine binaries
-/// refuse the new limine.conf.
+/// `put_back` is in it, after failing the run when no kernel there has modules in `subvolume`, the Limine binaries
+/// refuse the new limine.conf, or the store copies of the installed kernels find no room.
 fn planKernelsOf(
     ctx: *const Context,
     target: state.Target,
@@ -773,22 +817,25 @@ fn planKernelsOf(
             return null;
         };
     }
+    input.kernel_store = commands.readKernelStoreAfter(ctx, target, input, put_back, &read_failure) catch |err| {
+        _ = report.failRead(ctx, outcome, err, read_failure);
+        return null;
+    };
     const planned = restore.planKernels(ctx.arena, input) catch {
         _ = report.failOutOfMemory(ctx, outcome);
         return null;
     };
-    switch (planned) {
+    const why = switch (planned) {
         .ok => |kernels| return kernels,
         .no_kernels => {
             _ = outcome.fail(ctx, "no kernel in {s} has modules in {s}, nothing was changed", .{ target.esp_display, subvolume });
             return null;
         },
-        .binaries => |refusal| {
-            const why = report.describeBinariesRefusal(ctx.arena, target, refusal) catch "out of memory";
-            _ = outcome.fail(ctx, "{s}, nothing was changed", .{why});
-            return null;
-        },
-    }
+        .binaries => |refusal| report.describeBinariesRefusal(ctx.arena, target, refusal),
+        .kernel_copies_refused => |refused| report.describeKernelCopiesRefusal(ctx, target, refused),
+    } catch "out of memory";
+    _ = outcome.fail(ctx, "{s}, nothing was changed", .{why});
+    return null;
 }
 
 fn undoPreface(arena: Allocator, target: state.Target, root_names: rollback_mod.Names, put_back: []const restore.Copy) Allocator.Error!report.Preface {
@@ -846,15 +893,18 @@ fn carryOutUndo(ctx: *const Context, target: state.Target, conf: state.Conf, top
     top_level.exchange(ctx.io, names) catch |err| {
         const cause = std.fmt.allocPrint(ctx.arena, "could not exchange {s} and {s}: {s}", .{ names.root, names.old, reason(err) }) catch "out of memory";
         if (checked.put_back.len == 0) return outcome.fail(ctx, "{s}, nothing was changed", .{cause});
-        return outcome.fail(ctx, "{s}", .{afterUndoFailure(ctx.arena, cause, already, conf.display, names, null) catch "out of memory"});
+        return outcome.fail(ctx, "{s}", .{afterUndoFailure(ctx.arena, cause, already, conf.display, names, null, false) catch "out of memory"});
     };
     top_level.syncFileSystem() catch |err|
-        return failUndo(ctx, conf, top_level, names, already, outcome, "could not sync the btrfs file system: {s}", .{reason(err)});
+        return failUndo(ctx, conf, top_level, names, already, false, outcome, "could not sync the btrfs file system: {s}", .{reason(err)});
     execute.execute(ctx.io, ctx.arena, target, conf, kernels.plan, &prepared, &failure) catch {
-        if (!failure.conf_replaced) return failUndo(ctx, conf, top_level, names, already, outcome, "could not {f}: {s}", .{
-            report.writeFailure(failure),
-            reason(failure.err),
-        });
+        if (!failure.conf_replaced) {
+            report.printPublishedBinaries(ctx, target, kernels.plan, failure.binaries_published);
+            return failUndo(ctx, conf, top_level, names, already, failure.binaries_ahead, outcome, "could not {f}: {s}", .{
+                report.writeFailure(failure),
+                reason(failure.err),
+            });
+        }
         // The new limine.conf boots the kernels for the new root's modules, so once it is in place the exchange stands,
         // and so does the next step.
         _ = report.printDone(ctx, target, conf, kernels.sync_input, kernels.plan, checked.preface, outcome);
@@ -898,7 +948,7 @@ fn failPutBack(
     const cause = std.fmt.allocPrint(ctx.arena, "could not {f} from the store: {s}", .{ what, reason(failure.err) }) catch "out of memory";
     if (failure.restored == 0) return outcome.fail(ctx, "{s}, nothing was changed", .{cause});
     const already = putBackAlready(ctx.arena, target, put_back[0..failure.restoredBefore()]) catch "";
-    return outcome.fail(ctx, "{s}", .{afterUndoFailure(ctx.arena, cause, already, conf.display, names, null) catch "out of memory"});
+    return outcome.fail(ctx, "{s}", .{afterUndoFailure(ctx.arena, cause, already, conf.display, names, null, false) catch "out of memory"});
 }
 
 /// The line after an undo that says what to do next.
@@ -914,13 +964,15 @@ fn printUndoStep(ctx: *const Context, checked: UndoChecked) void {
 }
 
 /// Exchanges the names back and fails the run with the cause, the files it put back, `already` as `putBackAlready`
-/// words them, and whether the roots are back.
+/// words them, and whether the roots are back. `binaries_ahead` says that a Limine binary enrolled for the new
+/// limine.conf landed.
 fn failUndo(
     ctx: *const Context,
     conf: state.Conf,
     top_level: anytype,
     names: rollback_mod.Names,
     already: []const u8,
+    binaries_ahead: bool,
     outcome: *Outcome,
     comptime cause_fmt: []const u8,
     cause_args: anytype,
@@ -928,7 +980,7 @@ fn failUndo(
     const back: ?anyerror = if (exchangeBack(ctx.io, top_level, names)) null else |err| err;
     const message = message: {
         const cause = std.fmt.allocPrint(ctx.arena, cause_fmt, cause_args) catch break :message "out of memory";
-        break :message afterUndoFailure(ctx.arena, cause, already, conf.display, names, back) catch "out of memory";
+        break :message afterUndoFailure(ctx.arena, cause, already, conf.display, names, back, binaries_ahead) catch "out of memory";
     };
     return outcome.fail(ctx, "{s}", .{message});
 }
@@ -941,22 +993,39 @@ fn afterUndoFailure(
     conf_display: []const u8,
     names: rollback_mod.Names,
     back: ?anyerror,
+    binaries_ahead: bool,
 ) Allocator.Error![]const u8 {
-    const err = back orelse return std.fmt.allocPrint(arena, "{s}{s}, {s} is unchanged and {s} and {s} are as they were{s}", .{
-        cause,
-        already,
-        conf_display,
-        names.root,
-        names.old,
-        if (already.len == 0) "" else ", run 'limen rollback --undo' again",
-    });
+    var text: Io.Writer.Allocating = .init(arena);
+    writeAfterUndoFailure(&text.writer, cause, already, conf_display, names, back, binaries_ahead) catch return error.OutOfMemory;
+    return text.written();
+}
+
+fn writeAfterUndoFailure(
+    w: *Io.Writer,
+    cause: []const u8,
+    already: []const u8,
+    conf_display: []const u8,
+    names: rollback_mod.Names,
+    back: ?anyerror,
+    binaries_ahead: bool,
+) Io.Writer.Error!void {
+    try w.print("{s}{s}", .{ cause, already });
+    const err = back orelse {
+        try w.print(", {s} is unchanged and {s} and {s} are as they were", .{ conf_display, names.root, names.old });
+        if (binaries_ahead) return writeBeforeReboot(w, "'limen rollback --undo' again", .{});
+        if (already.len > 0) try w.writeAll(", run 'limen rollback --undo' again");
+        return;
+    };
     // Each run exchanges the names and renders for the root that ends up as P: the first run gets back to the state
     // this one started from, and the second does what this one meant to.
-    return std.fmt.allocPrint(
-        arena,
-        "{s}{s}, and could not exchange them back: {s}, {s} and {s} stay exchanged while {s} is not updated, run 'limen rollback --undo' twice",
-        .{ cause, already, reason(err), names.root, names.old, conf_display },
-    );
+    try w.print(", and could not exchange them back: {s}, {s} and {s} stay exchanged while {s} is not updated", .{
+        reason(err),
+        names.root,
+        names.old,
+        conf_display,
+    });
+    if (binaries_ahead) return writeBeforeReboot(w, "'limen rollback --undo' twice", .{});
+    try w.writeAll(", run 'limen rollback --undo' twice");
 }
 
 /// limine.conf's text and the root names its macro boots.
@@ -1261,13 +1330,14 @@ test "a failure after the exchange says where the roots are" {
     try testing.expectEqualStrings(
         "could not write /boot/EFI/limine/limine.conf.old: is a directory, restored /boot/vmlinuz-6.18.60_1 and " ++
             "/boot/initramfs-6.18.60_1.img already, /boot/EFI/limine/limine.conf is unchanged and /@ is the old root again",
-        try afterExchangeFailure(arena, cause, restored, conf, names, 4, .synced, .done),
+        try afterExchangeFailure(arena, cause, restored, conf, names, 4, .{ .exchange = .synced, .put_back = .done }),
     );
     try testing.expectEqualStrings(
         "could not sync the btrfs file system: file system error, /boot/EFI/limine/limine.conf is unchanged and /@ is " ++
             "the old root again, but could not delete the copy /@.old: in use, run 'limen rollback --finish' to delete it",
-        try afterExchangeFailure(arena, "could not sync the btrfs file system: file system error", "", conf, names, 4, .unsynced, .{
-            .copy_kept = error.DeviceBusy,
+        try afterExchangeFailure(arena, "could not sync the btrfs file system: file system error", "", conf, names, 4, .{
+            .exchange = .unsynced,
+            .put_back = .{ .copy_kept = error.DeviceBusy },
         }),
     );
 
@@ -1275,9 +1345,55 @@ test "a failure after the exchange says where the roots are" {
         "/@ is a copy of snapshot 4 and /@.old is the old root, boot snapshot 4's entry and run 'limen restore-kernels --force 4'";
     try testing.expectEqualStrings(
         try std.mem.replaceOwned(u8, arena, spec_message, "<reason>", "read-only file system"),
-        try afterExchangeFailure(arena, "could not restore /boot/vmlinuz-6.18.60_1: read-only file system", "", conf, names, 4, .synced, .{
-            .failed = error.ReadOnlyFileSystem,
+        try afterExchangeFailure(arena, "could not restore /boot/vmlinuz-6.18.60_1: read-only file system", "", conf, names, 4, .{
+            .exchange = .synced,
+            .put_back = .{ .failed = error.ReadOnlyFileSystem },
         }),
+    );
+}
+
+test "a failure after a binary enrolled for the new limine.conf landed says what to run before rebooting" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
+    const conf = "/boot/EFI/limine/limine.conf";
+    const cause = "could not write /boot/EFI/limine/limine.conf.old: is a directory";
+    const ahead = ", and a Limine binary is enrolled for the limine.conf that was not written, which stops Limine at the next boot";
+
+    try testing.expectEqualStrings(
+        cause ++ ", /boot/EFI/limine/limine.conf is unchanged and /@ is the old root again" ++ ahead ++
+            ", run 'limen rollback 4' again before rebooting",
+        try afterExchangeFailure(arena, cause, "", conf, names, 4, .{ .exchange = .synced, .put_back = .done, .binaries_ahead = true }),
+    );
+    try testing.expectEqualStrings(
+        cause ++ ", /boot/EFI/limine/limine.conf is unchanged and /@ is the old root again, but could not delete the copy " ++
+            "/@.old: in use" ++ ahead ++ ", run 'limen rollback --undo' before rebooting, which makes the copy of snapshot 4 " ++
+            "the root and so finishes the rollback",
+        try afterExchangeFailure(arena, cause, "", conf, names, 4, .{
+            .exchange = .synced,
+            .put_back = .{ .copy_kept = error.DeviceBusy },
+            .binaries_ahead = true,
+        }),
+    );
+    try testing.expectEqualStrings(
+        cause ++ ", and could not put the old root back: read-only file system, /@ is a copy of snapshot 4 and /@.old is " ++
+            "the old root" ++ ahead ++ ", run 'limen restore-kernels --force 4' before rebooting",
+        try afterExchangeFailure(arena, cause, "", conf, names, 4, .{
+            .exchange = .synced,
+            .put_back = .{ .failed = error.ReadOnlyFileSystem },
+            .binaries_ahead = true,
+        }),
+    );
+    try testing.expectEqualStrings(
+        "snapshot 4 is the root now, but " ++ cause ++ ", /boot/EFI/limine/limine.conf is unchanged" ++ ahead ++
+            ", run 'limen restore-kernels --force 4' before rebooting to finish the rollback, or 'limen rollback --undo' to take it back",
+        try standing(arena, 4, conf, true, "{s}", .{cause}),
+    );
+    try testing.expectEqualStrings(
+        "snapshot 4 is the root now, but " ++ cause ++ ", /boot/EFI/limine/limine.conf is unchanged, boot snapshot 4's entry " ++
+            "and run 'limen restore-kernels --force 4' to finish the rollback, or 'limen rollback --undo' to take it back",
+        try standing(arena, 4, conf, false, "{s}", .{cause}),
     );
 }
 
@@ -1737,13 +1853,34 @@ test "a failed undo says whether the roots are back" {
     try testing.expectEqualStrings(
         "could not write /boot/EFI/limine/limine.conf.old: is a directory, /boot/EFI/limine/limine.conf is unchanged and " ++
             "/@ and /@.old are as they were",
-        try afterUndoFailure(arena, cause, "", conf, names, null),
+        try afterUndoFailure(arena, cause, "", conf, names, null, false),
     );
     try testing.expectEqualStrings(
         "could not write /boot/EFI/limine/limine.conf.old: is a directory, and could not exchange them back: " ++
             "read-only file system, /@ and /@.old stay exchanged while /boot/EFI/limine/limine.conf is not updated, " ++
             "run 'limen rollback --undo' twice",
-        try afterUndoFailure(arena, cause, "", conf, names, error.ReadOnlyFileSystem),
+        try afterUndoFailure(arena, cause, "", conf, names, error.ReadOnlyFileSystem, false),
+    );
+}
+
+test "a failed undo after a binary enrolled for the new limine.conf landed says to run it before rebooting" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
+    const conf = "/boot/EFI/limine/limine.conf";
+    const cause = "could not write /boot/EFI/limine/limine.conf.old: is a directory";
+    const ahead = ", and a Limine binary is enrolled for the limine.conf that was not written, which stops Limine at the next boot";
+
+    try testing.expectEqualStrings(
+        cause ++ ", /boot/EFI/limine/limine.conf is unchanged and /@ and /@.old are as they were" ++ ahead ++
+            ", run 'limen rollback --undo' again before rebooting",
+        try afterUndoFailure(arena, cause, "", conf, names, null, true),
+    );
+    try testing.expectEqualStrings(
+        cause ++ ", and could not exchange them back: read-only file system, /@ and /@.old stay exchanged while " ++
+            "/boot/EFI/limine/limine.conf is not updated" ++ ahead ++ ", run 'limen rollback --undo' twice before rebooting",
+        try afterUndoFailure(arena, cause, "", conf, names, error.ReadOnlyFileSystem, true),
     );
 }
 
@@ -1976,6 +2113,7 @@ test "finishing names every deleted file and the old root" {
     );
     try testing.expectEqualStrings(kernel_lines ++ "limen: deleted the old root /@.old\n", all.preface.done);
     try testing.expectEqualStrings("deleted vmlinuz-6.18.67_1, initramfs-6.18.67_1.img, vmlinuz-6.18.66_1 and the old root /@.old", all.preface.log);
+    try testing.expectEqualStrings(", run 'limen rollback --finish' again", all.preface.again);
     try testing.expectEqualStrings(kernel_lines, all.old_root_kept.done);
     try testing.expectEqualStrings("deleted vmlinuz-6.18.67_1, initramfs-6.18.67_1.img and vmlinuz-6.18.66_1", all.old_root_kept.log);
     try testing.expectEqualStrings("deleted vmlinuz-6.18.66_1", (try finishPrefaces(arena, target, names, kernels[1..], false)).preface.log);
@@ -1989,6 +2127,7 @@ test "finishing names every deleted file and the old root" {
     try testing.expectEqualStrings("limen: nothing to finish\n", nothing.planned);
     try testing.expectEqualStrings("limen: nothing to finish\n", nothing.done);
     try testing.expectEqualStrings("nothing to finish", nothing.log);
+    try testing.expectEqualStrings(", run 'limen rollback --finish' again", nothing.again);
 }
 
 test "an old root that cannot be deleted leaves the changes on the ESP reported" {

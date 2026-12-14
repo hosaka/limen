@@ -4,7 +4,8 @@ The acceptance tests run limen inside a QEMU virtual machine. The machine boots 
 Limine, the way a real install does, and each scenario drives limen and the kernel hook over SSH, then checks
 `limine.conf` and, where it matters, reboots into the entries limen wrote. Everything happens on a copy of a disk
 image, with QEMU's network restricted to a forwarded SSH port on 127.0.0.1. The tests never touch the boot
-setup, the EFI variables or the disks of the machine that runs them.
+setup, the EFI variables or the disks of the machine that runs them. The firmware is OVMF's Secure Boot capable
+build, and an image's variables hold no keys, so Secure Boot is off until a test enrolls some.
 
 There is an image per distribution. Each has an EFI system partition mounted at `/boot`, Limine with a
 hand-written entry in `/boot/EFI/limine/limine.conf`, a btrfs root in the subvolume `@` and a `tester` user. No
@@ -14,7 +15,8 @@ image holds limen or the files of `dist/`: the scenarios install them.
   image. snapper and dbus are installed: the config `root` for `/` (`ALLOW_USERS="tester"`) is copied from
   snapper's default template onto the existing `@snapshots` mounted at `/.snapshots`, `SNAPPER_CONFIGS="root"` is
   set in `/etc/conf.d/snapper`, and the runit service `dbus` is enabled, which starts `snapperd` on demand. A small
-  empty FAT partition after the root partition, `/dev/vda3`, stands in for the ESP of another system.
+  empty FAT partition after the root partition, `/dev/vda3`, stands in for the ESP of another system. sbctl is
+  installed, with no keys created.
 - `arch`: an Arch Linux install with mkinitcpio, systemd-networkd, snapper and snap-pac. The config `root` for `/`
   (`ALLOW_USERS="tester"`) is copied from snapper's default template onto the existing `@snapshots` mounted at
   `/.snapshots`, and `SNAPPER_CONFIGS="root"` is set in `/etc/conf.d/snapper`. snap-pac's hooks take no snapshot
@@ -31,7 +33,8 @@ The commands below run from the repository root.
 ## Requirements
 
 - `qemu-system-x86_64` and `qemu-img`
-- the OVMF firmware files `OVMF_CODE.4m.fd` and `OVMF_VARS.4m.fd` (the `edk2-ovmf` package on Void)
+- the OVMF firmware files `OVMF_CODE.secure.4m.fd` and `OVMF_VARS.4m.fd`, and `OVMF_CODE.4m.fd` for the Arch
+  build (the `edk2-ovmf` package on Void)
 - an `ssh` and `scp` client
 - write access to `/dev/kvm`
 - Zig, to build limen before each run

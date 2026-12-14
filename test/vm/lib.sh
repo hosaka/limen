@@ -186,8 +186,9 @@ vm_start() {
     port=$(vm_free_port) || return
     echo "$port" >"$RUN_DIR/port"
     if qemu-system-x86_64 \
-      -machine q35 -accel kvm -cpu host -smp 1 -m 2048 \
-      -drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE.4m.fd" \
+      -machine q35,smm=on -accel kvm -cpu host -smp 1 -m 2048 \
+      -global driver=cfi.pflash01,property=secure,value=on \
+      -drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE.secure.4m.fd" \
       -drive "if=pflash,format=raw,file=$RUN_DIR/ovmf-vars.fd" \
       -drive "if=virtio,format=qcow2,file=$RUN_DIR/disk.qcow2" \
       -nic "user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" \

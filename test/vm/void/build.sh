@@ -48,7 +48,7 @@ for tool in truncate sfdisk losetup mknod blkid mount umount mountpoint chroot t
   command -v "$tool" >/dev/null || error "$tool is required"
 done
 [ -w /dev/kvm ] || error "/dev/kvm is not writable"
-for firmware in OVMF_CODE.4m.fd OVMF_VARS.4m.fd; do
+for firmware in OVMF_CODE.secure.4m.fd OVMF_VARS.4m.fd; do
   [ -f "$ovmf/$firmware" ] || error "no $firmware in $ovmf, install edk2-ovmf or set OVMF_DIR"
 done
 # The mounts of a private mount namespace go away with the build however it ends, SIGKILL included, so the binds
@@ -193,7 +193,7 @@ cp "$recipe/fixtures/xbps.conf" "$mnt/etc/xbps.d/10-limen-image.conf"
 cp /var/db/xbps/keys/* "$mnt/var/db/xbps/keys/"
 
 step "installing the base system"
-xbps_install -c "$cache" base-system limine dracut btrfs-progs efibootmgr openssh util-linux snapper dbus
+xbps_install -c "$cache" base-system limine dracut btrfs-progs efibootmgr openssh util-linux snapper dbus sbctl
 
 step "preparing the boot files"
 # cp, not install: the ESP is FAT, which refuses chmod
@@ -289,8 +289,9 @@ qemu_status=0
 # default 180 s wait for a root that never appears, and panic=10 with -no-reboot ends a kernel panic. Together a failed
 # boot powers off within about a minute instead of at the timeout.
 timeout --foreground 900 qemu-system-x86_64 \
-  -machine q35 -accel kvm -cpu host -smp 2 -m 2048 \
-  -drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE.4m.fd" \
+  -machine q35,smm=on -accel kvm -cpu host -smp 2 -m 2048 \
+  -global driver=cfi.pflash01,property=secure,value=on \
+  -drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE.secure.4m.fd" \
   -drive "if=pflash,format=raw,file=$work/ovmf-vars.fd" \
   -drive "if=virtio,format=raw,file=$work/disk.raw" \
   -kernel "$work/vmlinuz" -initrd "$work/initramfs.img" \

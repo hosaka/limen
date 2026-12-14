@@ -29,6 +29,27 @@ t_eq 3 "$VM_STATUS" "vm_run keeps the command's status"
 t_eq $'out\n' "$VM_STDOUT" "vm_run strips only the final newline of stdout"
 t_eq err "$VM_STDERR" "vm_run strips the final newline of stderr"
 
+# A stand-in QEMU that keeps its arguments, one per line
+cat >"$tmp/bin/qemu-system-x86_64" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" >"$tmp/qemu.args"
+EOF
+printf '#!/bin/sh\n' >"$tmp/bin/qemu-img"
+chmod 755 "$tmp/bin/qemu-system-x86_64" "$tmp/bin/qemu-img"
+echo vars >"$tmp/img/ovmf-vars.fd"
+PATH=$tmp/bin:$PATH OVMF_DIR=/ovmf vm_start
+qemu_args=$(cat "$tmp/qemu.args")
+argument_after() {
+  awk -v option="$1" 'previous == option { print } { previous = $0 }' <<<"$qemu_args"
+}
+t_eq q35,smm=on "$(argument_after -machine)" "vm_start gives QEMU one machine, with SMM on"
+t_eq "$(printf '%s\n' if=pflash,format=raw,readonly=on,file=/ovmf/OVMF_CODE.secure.4m.fd \
+  "if=pflash,format=raw,file=$RUN_DIR/ovmf-vars.fd")" "$(argument_after -drive | grep '^if=pflash,')" \
+  "vm_start boots the Secure Boot capable firmware with the run's variables"
+t_eq driver=cfi.pflash01,property=secure,value=on "$(argument_after -global)" \
+  "vm_start lets only SMM write the firmware's flash"
+t_eq vars "$(cat "$RUN_DIR/ovmf-vars.fd")" "vm_start copies the image's variables into the run"
+
 out=$tmp/prune
 mkdir -p "$out/runs/void-x" "$out/void-aaaaaaaaaaaa" "$out/void-bbbbbbbbbbbb" "$out/void-cccccccccccc.tmp" \
   "$out/void-dddddddddddd" "$out/void-eeeeeeeeeeee" "$out/other-aaaaaaaaaaaa" "$out/void-extra-aaaaaaaaaaaa"

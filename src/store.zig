@@ -22,6 +22,12 @@ fn hexDigest(hasher: *Blake2b512) record.Digest {
     return std.fmt.bytesToHex(raw, .lower);
 }
 
+pub fn digestBytes(bytes: []const u8) record.Digest {
+    var hasher: Blake2b512 = .init(.{});
+    hasher.update(bytes);
+    return hexDigest(&hasher);
+}
+
 fn hashStream(io: Io, file: Io.File) !record.Digest {
     var hasher: Blake2b512 = .init(.{});
     var chunk: [chunk_len]u8 = undefined;

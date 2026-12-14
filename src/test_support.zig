@@ -36,18 +36,61 @@ pub fn tmpSocketPath(tmp: *testing.TmpDir, buf: []u8) ![]const u8 {
     return std.fmt.bufPrint(buf, "{s}/log", .{dir_path});
 }
 
-/// A PE image of which only the fields that the Limine check reads are set, with `tag` to tell two images apart.
+pub const TestSlot = union(enum) { plain, enrolled: []const u8, wider_plain, wider_enrolled: []const u8 };
+pub const PeOptions = struct { limine: bool, slot: TestSlot = .plain, signed: bool = false };
+
+const optional_header_len = 240;
+const fake_signature = "FAKESIG\x00";
+const fake_checksum = 0xC0FFEE00;
+
 pub fn peImage(arena: Allocator, machine: u16, limine: bool, tag: []const u8) Allocator.Error![]u8 {
+    return peImageWith(arena, machine, tag, .{ .limine = limine });
+}
+
+/// A PE32+ image of which only the fields that the Limine check, the slot and the signature read are set, with `tag`
+/// to tell two images apart. The string of an enrolled slot is the limine.conf text whose digest the slot holds.
+pub fn peImageWith(arena: Allocator, machine: u16, tag: []const u8, options: PeOptions) Allocator.Error![]u8 {
     const pe_at = 0x40;
+    const opt_at = pe_at + 24;
     var image: std.ArrayList(u8) = .empty;
-    try image.appendNTimes(arena, 0, pe_at);
+    try image.appendNTimes(arena, 0, opt_at + optional_header_len);
     @memcpy(image.items[0..2], "MZ");
     std.mem.writeInt(u32, image.items[0x3C..][0..4], pe_at, .little);
-    try image.appendSlice(arena, "PE\x00\x00");
-    try image.appendSlice(arena, &std.mem.toBytes(std.mem.nativeToLittle(u16, machine)));
+    @memcpy(image.items[pe_at..][0..4], "PE\x00\x00");
+    std.mem.writeInt(u16, image.items[pe_at + 4 ..][0..2], machine, .little);
+    std.mem.writeInt(u16, image.items[pe_at + 20 ..][0..2], optional_header_len, .little);
+    std.mem.writeInt(u16, image.items[opt_at..][0..2], 0x20b, .little);
+    std.mem.writeInt(u32, image.items[opt_at + 108 ..][0..4], 16, .little);
     try image.appendSlice(arena, tag);
-    if (limine) try image.appendSlice(arena, efi_binary.marker);
-    return image.items;
+    if (options.limine) {
+        try image.appendSlice(arena, efi_binary.marker);
+        const zeros: [efi_binary.slot_len]u8 = @splat('0');
+        switch (options.slot) {
+            .plain => try image.appendSlice(arena, &zeros),
+            .enrolled => |conf| try image.appendSlice(arena, &store.digestBytes(conf)),
+            .wider_plain => try image.appendSlice(arena, &(zeros ++ zeros)),
+            .wider_enrolled => |conf| {
+                try image.appendSlice(arena, &store.digestBytes(conf));
+                try image.appendSlice(arena, &zeros);
+            },
+        }
+        try image.append(arena, 0);
+    }
+    return if (options.signed) fakeSign(arena, image.items) else image.items;
+}
+
+/// The image with a certificate table that holds a fixed marker, which stands in for what sbctl appends.
+pub fn fakeSign(arena: Allocator, bytes: []const u8) Allocator.Error![]u8 {
+    const table = efi_binary.certificateTable(bytes) orelse return arena.dupe(u8, bytes);
+    const padded = std.mem.alignForward(usize, bytes.len, 8);
+    const image = try arena.alloc(u8, padded + fake_signature.len);
+    @memcpy(image[0..bytes.len], bytes);
+    @memset(image[bytes.len..padded], 0);
+    @memcpy(image[padded..], fake_signature);
+    std.mem.writeInt(u32, image[table.entry_at..][0..4], @intCast(padded), .little);
+    std.mem.writeInt(u32, image[table.entry_at + 4 ..][0..4], fake_signature.len, .little);
+    std.mem.writeInt(u32, image[table.checksum_at..][0..4], fake_checksum, .little);
+    return image;
 }
 
 /// A boot image of which only the header fields that the version lookup reads are set.

@@ -63,16 +63,50 @@ pub fn storeNames(arena: Allocator, block: []const u8) Allocator.Error![]const [
     return names.items;
 }
 
-fn storeName(line: []const u8) ?[]const u8 {
+/// A store copy that a line of the kernels block names with the hash Limine checks it against, in the form limen
+/// renders: the name is the start of the hash.
+pub const HashedCopy = struct { name: []const u8, digest: record.Digest, role: layout.FileRole };
+
+/// The store copies that the `path:` and `module_path:` lines of `block` name with their hash, each once.
+pub fn hashedCopies(arena: Allocator, block: []const u8) Allocator.Error![]const HashedCopy {
+    var copies: std.ArrayList(HashedCopy) = .empty;
+    var lines = std.mem.splitScalar(u8, block, '\n');
+    while (lines.next()) |line| {
+        const copy = hashedCopy(line) orelse continue;
+        for (copies.items) |known| {
+            if (std.mem.eql(u8, known.name, copy.name)) break;
+        } else try copies.append(arena, copy);
+    }
+    return copies.items;
+}
+
+fn hashedCopy(line: []const u8) ?HashedCopy {
+    const found = storePath(line) orelse return null;
+    const hash = std.mem.cutPrefix(u8, found.after, "#") orelse return null;
+    if (hash.len < record.digest_len) return null;
+    const digest = record.parseDigest(hash[0..record.digest_len]) catch return null;
+    if (std.mem.trim(u8, hash[record.digest_len..], " \t\r").len != 0) return null;
+    if (!std.mem.eql(u8, digest[0..store.name_len], found.name)) return null;
+    return .{ .name = found.name, .digest = digest, .role = found.role };
+}
+
+const StorePath = struct { name: []const u8, role: layout.FileRole, after: []const u8 };
+
+fn storePath(line: []const u8) ?StorePath {
     const option = std.mem.trimStart(u8, line, " \t");
-    const value = for (path_keys) |key| {
-        if (std.ascii.startsWithIgnoreCase(option, key)) break option[key.len..];
+    const roles = [path_keys.len]layout.FileRole{ .vmlinuz, .initramfs };
+    const value, const role = for (path_keys, roles) |key, role| {
+        if (std.ascii.startsWithIgnoreCase(option, key)) break .{ option[key.len..], role };
     } else return null;
     const rest = std.mem.cutPrefix(u8, std.mem.trimStart(u8, value, " \t"), store_prefix) orelse return null;
     if (rest.len < store.name_len or !store.isStoreName(rest[0..store.name_len])) return null;
     const after = rest[store.name_len..];
     if (after.len > 0 and std.mem.findScalar(u8, "# \t\r", after[0]) == null) return null;
-    return rest[0..store.name_len];
+    return .{ .name = rest[0..store.name_len], .role = role, .after = after };
+}
+
+fn storeName(line: []const u8) ?[]const u8 {
+    return (storePath(line) orelse return null).name;
 }
 
 fn k(comptime version: []const u8, comptime with_initramfs: bool) layout.Kernel {
@@ -186,6 +220,31 @@ test "a block with paths in the ESP root names no store file" {
     try testing.expectEqual(0, (try storeNames(arena, block)).len);
 }
 
+test "the hashed copies of a block, each once with its role" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = hex('a');
+    const b = hex('1');
+    const c = hex('c');
+    const block = "# BEGIN limen kernels\n/Linux\n    protocol: linux\n" ++
+        "    path: boot():/limen/store/" ++ a[0..32] ++ "#" ++ a ++ "\n" ++
+        "    MODULE_PATH:boot():/limen/store/" ++ b[0..32] ++ "#" ++ b ++ " \r\n" ++
+        "//other\n    path: boot():/limen/store/" ++ a[0..32] ++ "#" ++ a ++ "\n" ++
+        "    module_path: boot():/limen/store/" ++ c[0..32] ++ "\n" ++
+        "    module_path: boot():/limen/store/" ++ c[0..32] ++ "#" ++ a ++ "\n" ++
+        "    module_path: boot():/limen/store/" ++ c[0..32] ++ "#" ++ c[0..127] ++ "\n" ++
+        "    module_path: boot():/limen/store/" ++ c[0..32] ++ "#" ++ c ++ "c\n" ++
+        "# END limen kernels\n";
+    const found = try hashedCopies(arena_state.allocator(), block);
+    try testing.expectEqual(2, found.len);
+    try testing.expectEqualStrings(a[0..32], found[0].name);
+    try testing.expectEqualSlices(u8, &a, &found[0].digest);
+    try testing.expectEqual(layout.FileRole.vmlinuz, found[0].role);
+    try testing.expectEqualStrings(b[0..32], found[1].name);
+    try testing.expectEqualSlices(u8, &b, &found[1].digest);
+    try testing.expectEqual(layout.FileRole.initramfs, found[1].role);
+}
+
 test "fuzz: kernel block store names" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -218,6 +277,20 @@ fn fuzzStoreNames(_: void, smith: *testing.Smith) anyerror!void {
     var rendered: std.Io.Writer.Allocating = .init(arena);
     try renderEntries(&rendered.writer, "Linux", "CMDLINE", kernels[0..count], digests[0..count]);
     const names = try storeNames(arena, rendered.written());
+    // Each copy it names carries its hash, and the role of the first file it was rendered for.
+    const copies = try hashedCopies(arena, rendered.written());
+    try testing.expectEqual(names.len, copies.len);
+    for (copies) |copy| {
+        var rendered_as: ?layout.FileRole = null;
+        for (digests[0..count]) |d| {
+            if (rendered_as == null and std.mem.eql(u8, &d.vmlinuz, &copy.digest)) rendered_as = .vmlinuz;
+            if (d.initramfs) |initramfs| if (rendered_as == null and std.mem.eql(u8, &initramfs, &copy.digest)) {
+                rendered_as = .initramfs;
+            };
+        }
+        try testing.expectEqual(rendered_as, copy.role);
+        try testing.expectEqualStrings(copy.digest[0..store.name_len], copy.name);
+    }
     for (&fuzz_digests) |*digest| {
         var named = false;
         for (digests[0..count]) |d| {
@@ -250,5 +323,14 @@ fn fuzzStoreNames(_: void, smith: *testing.Smith) anyerror!void {
         try testing.expect(store.isStoreName(name));
         try testing.expect(std.mem.find(u8, block, name) != null);
         for (any_names[i + 1 ..]) |other| try testing.expect(!std.mem.eql(u8, name, other));
+    }
+    // Any block's hashed copies are among its store names, each named by the start of its hash.
+    for (try hashedCopies(arena, block)) |copy| {
+        try testing.expectEqualStrings(copy.digest[0..store.name_len], copy.name);
+        var listed = false;
+        for (any_names) |name| {
+            if (std.mem.eql(u8, name, copy.name)) listed = true;
+        }
+        try testing.expect(listed);
     }
 }

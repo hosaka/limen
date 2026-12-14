@@ -19,6 +19,9 @@ const limine_conf = @import("limine_conf.zig");
 const report = @import("report.zig");
 const plan_mod = @import("plan.zig");
 const verify_mod = @import("verify.zig");
+const enroll = @import("enroll.zig");
+const efi_binary = @import("efi_binary.zig");
+const kernels_block = @import("kernels.zig");
 const test_support = @import("test_support.zig");
 
 const SourceDigests = std.StringHashMapUnmanaged(?record.Digest);
@@ -28,12 +31,26 @@ const SourceDigests = std.StringHashMapUnmanaged(?record.Digest);
 const Sources = struct {
     input: ?layout.Input = null,
     digests: SourceDigests = .empty,
+    installed: ?[]const []const u8 = null,
 
     fn layoutInput(self: *Sources, ctx: *const Context, target: state.Target, failure: *state.ReadFailure) !layout.Input {
         if (self.input) |known| return known;
         const read = try state.readLayoutInput(ctx.io, ctx.arena, target, failure);
         self.input = read;
         return read;
+    }
+
+    /// The versions of the kernels in the ESP root, with or without modules, whose files can restore a copy that the
+    /// kernels block names.
+    fn installedKernels(self: *Sources, ctx: *const Context, target: state.Target, failure: *state.ReadFailure) ![]const []const u8 {
+        if (self.installed) |known| return known;
+        const discovery = try layout.discover(ctx.arena, try self.layoutInput(ctx, target, failure));
+        var versions: std.ArrayList([]const u8) = .empty;
+        for ([_][]const layout.Kernel{ discovery.kernels, discovery.skipped }) |kernels| {
+            for (kernels) |kernel| try versions.append(ctx.arena, kernel.version);
+        }
+        self.installed = versions.items;
+        return versions.items;
     }
 };
 
@@ -78,7 +95,8 @@ fn findSource(
     failure: *state.ReadFailure,
 ) !?verify_mod.Source {
     const input = try sources.layoutInput(ctx, target, failure);
-    for (file.kernels) |kernel| {
+    const installed: []const []const u8 = if (file.installed) try sources.installedKernels(ctx, target, failure) else &.{};
+    for ([_][]const []const u8{ file.kernels, installed }) |kernels| for (kernels) |kernel| {
         if (!restore.usableKernelName(kernel)) continue;
         const names = try layout.liveFiles(ctx.arena, input, kernel) orelse continue;
         const name = switch (file.role) {
@@ -88,7 +106,7 @@ fn findSource(
         const listed = findListed(input.esp_files, name) orelse continue;
         const digest = try hashSource(ctx, target, name, &sources.digests, failure) orelse continue;
         if (std.mem.eql(u8, &digest, &file.digest)) return .{ .name = name, .size = listed.size };
-    }
+    };
     return null;
 }
 
@@ -138,15 +156,80 @@ fn checkKernelFiles(ctx: *const Context, esp_root: []const layout.EspFile) Alloc
     return .{ .empty = empty.items, .kernels = versions.items.len };
 }
 
-const EfiFindings = struct { checks: []const verify_mod.EfiCheck, dir_problem: ?plan_mod.EfiDirProblem, unreadable: []const plan_mod.Unreadable };
-const no_efi: EfiFindings = .{ .checks = &.{}, .dir_problem = null, .unreadable = &.{} };
+const EfiFindings = struct {
+    checks: []const verify_mod.EfiCheck = &.{},
+    kept: []const enroll.Kept = &.{},
+    dir_problem: ?plan_mod.EfiDirProblem = null,
+    unreadable: []const plan_mod.Unreadable = &.{},
+};
 
-fn checkEfi(ctx: *const Context, target: state.Target, conf: state.Conf, failure: *state.ReadFailure) !EfiFindings {
-    const limine = try state.readLimineBinaries(ctx.io, ctx.arena, target, conf, true, failure);
+/// Compares each binary with its package as a run does, so that a pair the run keeps or leaves as it is is no problem.
+fn checkEfi(ctx: *const Context, target: state.Target, limine: state.LimineRead, failure: *state.ReadFailure) !EfiFindings {
     const read = try state.readEfiBinaries(ctx.io, ctx.arena, target, ctx.config.efi_dir, limine, failure);
     const checks = try ctx.arena.alloc(verify_mod.EfiCheck, read.binaries.len);
-    for (read.binaries, checks) |binary, *check| check.* = .{ .path = binary.path, .source = binary.source, .differs = binary.differs };
-    return .{ .checks = checks, .dir_problem = read.dir_problem, .unreadable = read.unreadable };
+    var kept: std.ArrayList(enroll.Kept) = .empty;
+    for (read.binaries, checks) |binary, *check| {
+        const pairing = try enroll.pairing(ctx.arena, ctx.config.secure_boot, limine.binaries, binary);
+        check.* = .{ .path = binary.path, .source = binary.source, .differs = pairing == .update };
+        if (pairing == .kept) try kept.append(ctx.arena, .{ .path = binary.path, .source = binary.source, .reason = pairing.kept });
+    }
+    return .{ .checks = checks, .kept = kept.items, .dir_problem = read.dir_problem, .unreadable = read.unreadable };
+}
+
+/// What limine.conf and the Limine binaries that read it give: the binaries, the checks of their enrolled hashes and,
+/// with `secure_boot` on, the store copies the kernels block names and the paths without a hash.
+const ConfFindings = struct {
+    limine: ?state.LimineRead = null,
+    enrolled: []const verify_mod.EnrolledCheck = &.{},
+    kernel_copies: []const verify_mod.KernelCopy = &.{},
+    unhashed: []const verify_mod.Unhashed = &.{},
+};
+
+fn checkConf(ctx: *const Context, target: state.Target, conf: state.Conf, failure: *state.ReadFailure) !ConfFindings {
+    const limine = try state.readLimineBinaries(ctx.io, ctx.arena, target, conf, true, failure);
+    var found: ConfFindings = .{ .limine = limine, .enrolled = try checkEnrolled(ctx, conf, limine.binaries, failure) };
+    if (!ctx.config.secure_boot) return found;
+    const text = try state.readConfText(ctx.io, ctx.arena, conf, failure);
+    found.kernel_copies = try kernelCopies(ctx.arena, text);
+    if (checksHashes(limine.binaries, conf.esp_path)) found.unhashed = try verify_mod.unhashedPaths(ctx.arena, text);
+    return found;
+}
+
+/// Compares the hash enrolled in each binary that reads limine.conf with the digest of what the device holds of it,
+/// which is what Limine hashes at boot.
+fn checkEnrolled(ctx: *const Context, conf: state.Conf, binaries: []const plan_mod.LimineBinary, failure: *state.ReadFailure) ![]const verify_mod.EnrolledCheck {
+    var checks: std.ArrayList(verify_mod.EnrolledCheck) = .empty;
+    var conf_digest: ?record.Digest = null;
+    for (binaries) |binary| {
+        // A wider slot than this Limine's holds a hash limen cannot compare.
+        const at = switch (binary.slot) {
+            .enrolled => |at| at,
+            .none, .plain, .wider => continue,
+        };
+        if (!enroll.readsLimenConf(binary, conf.esp_path)) continue;
+        if (conf_digest == null) conf_digest = store.hashFromDevice(ctx.io, conf.dir, conf.name) catch |err|
+            return fail(failure, conf.display, err);
+        try checks.append(ctx.arena, .{ .path = binary.path, .matches = std.mem.eql(u8, efi_binary.slotText(binary.bytes, at), &conf_digest.?) });
+    }
+    return checks.items;
+}
+
+/// Under Secure Boot, Limine started from a signed binary with limine.conf's hash enrolled refuses every path that
+/// carries no hash.
+fn checksHashes(binaries: []const plan_mod.LimineBinary, conf_path: []const u8) bool {
+    for (binaries) |binary| {
+        if (binary.signed and enroll.isEnrolled(binary.slot) and enroll.readsLimenConf(binary, conf_path)) return true;
+    }
+    return false;
+}
+
+fn kernelCopies(arena: Allocator, text: []const u8) Allocator.Error![]const verify_mod.KernelCopy {
+    const blocks = switch (limine_conf.findBlocks(text)) {
+        .ok => |blocks| blocks,
+        .problem => return &.{},
+    };
+    const span = blocks.kernels orelse return &.{};
+    return kernels_block.hashedCopies(arena, text[span.start..span.end]);
 }
 
 pub fn readFindings(ctx: *const Context, target: state.Target, conf: ?state.Conf, env: snapshots.Environment, failure: *state.ReadFailure) !verify_mod.Findings {
@@ -155,11 +238,13 @@ pub fn readFindings(ctx: *const Context, target: state.Target, conf: ?state.Conf
         return fail(failure, try state.espDisplayPath(ctx.arena, target, store.store_dir), err);
     const esp_root = esp_files.listFiles(ctx.io, ctx.arena, target.esp) catch |err|
         return fail(failure, target.esp_display, err);
-    const named = try verify_mod.namedFiles(ctx.arena, records.records);
+    const conf_found: ConfFindings = if (conf) |c| try checkConf(ctx, target, c, failure) else .{};
+    const named = try verify_mod.namedFiles(ctx.arena, records.records, conf_found.kernel_copies);
     const checks = try checkStore(ctx, target, named, listing, failure);
     const kernel_files = try checkKernelFiles(ctx, esp_root);
+    // In a snapshot boot efi_dir is the snapshot's.
     const check_efi = env.booted == .normal and ctx.config.update_efi;
-    const efi: EfiFindings = if (check_efi) if (conf) |c| try checkEfi(ctx, target, c, failure) else no_efi else no_efi;
+    const efi: EfiFindings = if (check_efi) if (conf_found.limine) |limine| try checkEfi(ctx, target, limine, failure) else .{} else .{};
     return .{
         .store = checks,
         .empty = kernel_files.empty,
@@ -167,11 +252,15 @@ pub fn readFindings(ctx: *const Context, target: state.Target, conf: ?state.Conf
         .efi = efi.checks,
         .efi_dir_problem = efi.dir_problem,
         .efi_unreadable = efi.unreadable,
+        .efi_kept = efi.kept,
+        .enrolled = conf_found.enrolled,
+        .unhashed = conf_found.unhashed,
+        .secure_boot = ctx.config.secure_boot,
     };
 }
 
 fn reportPaths(target: state.Target) verify_mod.Paths {
-    return .{ .esp = std.mem.trimEnd(u8, target.esp_display, "/") };
+    return .{ .esp = std.mem.trimEnd(u8, target.esp_display, "/"), .conf = if (target.conf) |conf| conf.display else "" };
 }
 
 fn storeRepairable(ctx: *const Context, target: state.Target, env: snapshots.Environment) bool {
@@ -207,14 +296,35 @@ pub fn verify(ctx: *const Context, repair: bool) Exit {
         return .failure;
     };
     const paths = reportPaths(target);
-    const repairable: verify_mod.Repairable = .{ .store = storeRepairable(ctx, target, env), .efi = env.booted == .normal };
+    const normal_boot = env.booted == .normal;
+    const repairable: verify_mod.Repairable = .{
+        .store = storeRepairable(ctx, target, env),
+        .efi = normal_boot,
+        .enrolled = normal_boot and ctx.config.secure_boot,
+        .kernel_copies = normal_boot and ctx.config.secure_boot,
+    };
     report.warnEfiDir(ctx.err, findings.efi_dir_problem, "checked");
+    report.warnKept(ctx.err, target, findings.efi_kept);
     report.warnEfiUnreadable(ctx.err, findings.efi_unreadable);
+    verify_mod.writeUnhashed(ctx.err, findings, paths) catch {};
     verify_mod.writeReport(ctx.out, findings, paths, repairable) catch return .failure;
     return if (verify_mod.problemCount(findings) > 0) .failure else .ok;
 }
 
-fn restorePreface(arena: Allocator, target: state.Target, restores: []const snapshots.NewFile, left: usize) Allocator.Error!report.Preface {
+/// The plan's store copies that restore a damaged or missing store file, a record's or one the kernels block names.
+fn restoredCopies(arena: Allocator, plan: plan_mod.Plan, findings: verify_mod.Findings) Allocator.Error![]const plan_mod.StoreCopy {
+    var restored: std.ArrayList(plan_mod.StoreCopy) = .empty;
+    for (plan.store_copies) |copy| {
+        for (findings.store) |check| {
+            if (check.state == .intact or !std.mem.eql(u8, &check.file.digest, &copy.digest)) continue;
+            try restored.append(arena, copy);
+            break;
+        }
+    }
+    return restored.items;
+}
+
+fn restorePreface(arena: Allocator, target: state.Target, restores: []const plan_mod.StoreCopy, left: usize) Allocator.Error!report.Preface {
     var planned: Io.Writer.Allocating = .init(arena);
     var done: Io.Writer.Allocating = .init(arena);
     var log: Io.Writer.Allocating = .init(arena);
@@ -258,16 +368,17 @@ const RepairJob = struct {
         };
         const plan = planned.plan;
         const input = planned.input;
-        const records_planned = planned.records_planned;
-        const left = verify_mod.leftProblemCount(findings, records_planned);
-        const restore_preface = restorePreface(ctx.arena, target, plan.restores, left) catch return report.failOutOfMemory(ctx, outcome);
+        const repaired: verify_mod.Repaired = .{ .records_planned = planned.records_planned, .copies = plan.store_copies };
+        const left = verify_mod.leftProblemCount(findings, repaired);
+        const restored = restoredCopies(ctx.arena, plan, findings) catch return report.failOutOfMemory(ctx, outcome);
+        const restore_preface = restorePreface(ctx.arena, target, restored, left) catch return report.failOutOfMemory(ctx, outcome);
         const exit = report.finish(ctx, target, conf, input, planned.largest, plan, restore_preface, outcome);
         if (exit == .failure or left == 0) return exit;
         const paths = reportPaths(target);
-        if (!records_planned and verify_mod.storeProblems(findings) > 0) {
+        if (verify_mod.leftStoreProblems(findings, repaired) > 0) {
             ctx.out.print("limen: {s}, so the store was left as it is\n", .{storeLeftReason(ctx, env, conf)}) catch {};
         }
-        verify_mod.writeLeftProblems(ctx.out, findings, paths, records_planned) catch {};
+        verify_mod.writeLeftProblems(ctx.out, findings, paths, repaired) catch {};
         return .failure;
     }
 };

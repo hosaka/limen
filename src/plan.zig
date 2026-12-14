@@ -70,6 +70,8 @@ pub const KernelStore = struct {
     /// What the new copies must leave of `free`: the reserve for a sync, and for a restore, to which the reserve does
     /// not apply, the bytes of the files it copies into the ESP root first.
     reserve: u64,
+    /// The store files that verify found damaged, which are copied again like missing ones.
+    damaged: []const []const u8 = &.{},
 };
 
 /// `source` is the file's name in the ESP root.
@@ -174,6 +176,10 @@ fn planBlocks(arena: Allocator, input: SyncInput, parsed: limine_conf.Parsed, ke
             var snapshot_input = active;
             snapshot_input.kernel_names = try std.mem.concat(arena, []const u8, &.{ kernel_copies.rendered, kernel_copies.current });
             snapshot_input.kernel_new = kernel_copies.new_files;
+            // A damaged file that the kernels block gets again is copied over in place, while the records that share it
+            // keep their entries. A restore would delete it first, and the kernels block would name a missing file
+            // until the copy lands.
+            snapshot_input.damaged = try withoutNewFiles(arena, active.damaged, kernel_copies.new_files);
             const planned = switch (try snapshots.plan(arena, snapshot_input)) {
                 .ok => |planned| planned,
                 .capture_refused => |refused| return .{ .problem = .{ .capture_refused = refused } },
@@ -293,9 +299,20 @@ fn addKernelFile(
     const name = file.digest[0..store.name_len];
     if (contains(rendered.items, name)) return;
     try rendered.append(arena, name);
-    if (store.hasFile(kernel_store.store, name, file.size)) return;
+    if (store.hasFile(kernel_store.store, name, file.size) and !contains(kernel_store.damaged, name)) return;
     try new_files.append(arena, .{ .digest = file.digest, .size = file.size, .source = file.name });
     new_bytes.* += file.size;
+}
+
+fn withoutNewFiles(arena: Allocator, names: []const []const u8, new_files: []const snapshots.NewFile) Allocator.Error![]const []const u8 {
+    var left: std.ArrayList([]const u8) = .empty;
+    next_name: for (names) |name| {
+        for (new_files) |file| {
+            if (std.mem.eql(u8, file.digest[0..store.name_len], name)) continue :next_name;
+        }
+        try left.append(arena, name);
+    }
+    return left.items;
 }
 
 fn contains(names: []const []const u8, name: []const u8) bool {
@@ -819,6 +836,21 @@ test "a store file of another size is copied again" {
     try testing.expectEqualSlices(u8, &digest_b, &plan.store_copies[0].digest);
 }
 
+test "a copy that verify found damaged is copied again" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ block_head ++ entry_ab ++ conf_suffix;
+    const store_files = [_]store.StoreFile{ .{ .name = digest_a[0..32], .size = 3 }, .{ .name = digest_b[0..32], .size = 5 } };
+    var kernel_store = kernelStore(&kernel_files_ab, &store_files);
+    kernel_store.damaged = &.{digest_a[0..32]};
+    const plan = (try planSync(arena_state.allocator(), switchedOn(conf, kernel_store))).ok;
+    try testing.expect(plan.new_conf == null);
+    try testing.expectEqual(1, plan.store_copies.len);
+    try testing.expectEqualStrings("vmlinuz-6.18.67_1", plan.store_copies[0].source);
+    try testing.expectEqualSlices(u8, &digest_a, &plan.store_copies[0].digest);
+    try testing.expectEqual(0, plan.kernel_store_deletes.len);
+}
+
 test "current copies plan nothing" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -922,6 +954,33 @@ test "an old copy stays while a kept record, a capture, the rollback marker or t
     try testing.expectEqual(2, plan.kernel_store_deletes.len);
     try testing.expectEqualStrings(digest_c[0..32], plan.kernel_store_deletes[0]);
     try testing.expectEqualStrings(digest_e[0..32], plan.kernel_store_deletes[1]);
+}
+
+test "a damaged copy that records share is copied again in place, and their entries stay" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const conf = conf_prefix ++ block_head ++ entry_ab ++ "# END limen kernels\n" ++ snapshots_block;
+    const records = [_]store.Stored{.{ .num = 2, .record = .{ .kernel = "6.18.67_1", .vmlinuz = digest_a, .initramfs = digest_b } }};
+    const files = [_]store.StoreFile{ .{ .name = digest_a[0..32], .size = 3 }, .{ .name = digest_b[0..32], .size = 5 } };
+    const restorable = [_]snapshots.NewFile{.{ .digest = digest_a, .size = 3, .source = "vmlinuz-6.18.67_1" }};
+    var snapshot_input = snapshotInput(&.{snapshot(2)}, &records, &files);
+    snapshot_input.damaged = &.{digest_a[0..32]};
+    snapshot_input.restorable = &restorable;
+    var kernel_store = kernelStore(&kernel_files_ab, &files);
+    kernel_store.damaged = &.{digest_a[0..32]};
+    kernel_store.referenced = &.{ digest_a[0..32], digest_b[0..32] };
+    var input = switchedOn(conf, kernel_store);
+    input.snapshots = .{ .active = snapshot_input };
+    const plan = (try planSync(arena_state.allocator(), input)).ok;
+    // Deleting it first would leave the kernels block naming a missing file until the copy lands.
+    try testing.expect(plan.interim_conf == null);
+    try testing.expectEqual(0, plan.store_replaces.len);
+    try testing.expectEqual(0, plan.restores.len);
+    try testing.expectEqual(1, plan.store_copies.len);
+    try testing.expectEqualStrings("vmlinuz-6.18.67_1", plan.store_copies[0].source);
+    try testing.expectEqualSlices(u8, &digest_a, &plan.store_copies[0].digest);
+    try testing.expectEqual(0, plan.drops.len);
+    try testing.expectEqual(1, plan.snapshot_entries.?.kept.len);
 }
 
 test "kernel copies and a capture's copies of the same files are copied once" {
@@ -1143,8 +1202,12 @@ fn fuzzKernelStorePlan(_: void, smith: *testing.Smith) anyerror!void {
     };
     var store_files: std.ArrayList(store.StoreFile) = .empty;
     var referenced: ?std.ArrayList([]const u8) = if (smith.value(bool)) .empty else null;
+    var damaged: std.ArrayList([]const u8) = .empty;
     for (&fuzz_digests) |*digest| {
-        if (smith.value(bool)) try store_files.append(arena, .{ .name = digest[0..32], .size = smith.valueRangeAtMost(u64, 0, 9) });
+        if (smith.value(bool)) {
+            try store_files.append(arena, .{ .name = digest[0..32], .size = smith.valueRangeAtMost(u64, 0, 9) });
+            if (smith.value(bool)) try damaged.append(arena, digest[0..32]);
+        }
         if (referenced) |*names| if (smith.value(bool)) try names.append(arena, digest[0..32]);
     }
     var input = kernelsOnly(conf);
@@ -1155,6 +1218,7 @@ fn fuzzKernelStorePlan(_: void, smith: *testing.Smith) anyerror!void {
         .referenced = if (referenced) |names| names.items else null,
         .free = smith.valueRangeAtMost(u64, 0, 30),
         .reserve = smith.valueRangeAtMost(u64, 0, 30),
+        .damaged = damaged.items,
     };
 
     const plan = switch (try planSync(arena, input)) {
@@ -1183,11 +1247,12 @@ fn fuzzKernelStorePlan(_: void, smith: *testing.Smith) anyerror!void {
         for (plan.store_copies) |copy| {
             if (std.mem.eql(u8, copy.digest[0..32], name)) copied = true;
         }
+        // A damaged copy is copied again like a missing one.
         var stored = false;
         for (files) |f| {
             if (!std.mem.eql(u8, f.digest[0..32], name)) continue;
             for (store_files.items) |s| {
-                if (std.mem.eql(u8, s.name, name) and s.size == f.size) stored = true;
+                if (std.mem.eql(u8, s.name, name) and s.size == f.size and !contains(damaged.items, name)) stored = true;
             }
         }
         try testing.expect(copied != stored);

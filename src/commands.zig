@@ -364,6 +364,9 @@ pub fn readAndPlan(
 fn amendInput(ctx: *const Context, input: *plan_mod.SyncInput, snapshot_read: *SnapshotRead, amend: Amend) Allocator.Error!layout.Sizes {
     if (amend.delete_skipped) input.esp_deletes = try rollback.skippedFiles(ctx.arena, input.discovery.skipped);
     input.delete_marker = amend.drop_marker;
+    if (amend.repair) |repair| if (input.kernel_store) |*kernel_store| {
+        kernel_store.damaged = repair.damaged;
+    };
     switch (snapshot_read.snapshots) {
         .copy, .empty => {},
         .active => |*active| {

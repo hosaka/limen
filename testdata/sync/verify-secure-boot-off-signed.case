@@ -1,0 +1,28 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+usr/lib/modules/6.18.67_1/modules.builtin
+--- efi boot/EFI/limine/limine_x64.efi
+x64 limine old signed
+--- efi boot/EFI/BOOT/BOOTX64.EFI
+x64 limine new signed
+--- efi usr/share/limine/BOOTX64.EFI
+x64 limine new
+--- command
+verify
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+--- stdout
+limen: checked 1 kernel and 2 EFI binaries: no problems
+--- stderr
+limen: warning: /boot/EFI/limine/limine_x64.efi is signed, so it was not updated from /usr/share/limine/BOOTX64.EFI, set secure_boot = yes in /etc/limen.conf to have limen sign it

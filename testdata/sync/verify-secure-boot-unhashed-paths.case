@@ -1,0 +1,39 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+usr/lib/modules/6.18.67_1/modules.builtin
+boot/limen/store/4dda06d531b134faa5e633931bea5494 <<< vmlinuz 6.18.67_1
+boot/limen/store/c4d8cd0e00463475c347484431ed5fb2 <<< initramfs 6.18.67_1
+--- config
+secure_boot = yes
+--- efi boot/EFI/limine/limine_x64.efi
+x64 limine new enrolled input signed
+--- command
+verify
+--- limine.conf
+timeout: 3
+wallpaper: boot():/background.png
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/limen/store/4dda06d531b134faa5e633931bea5494#4dda06d531b134faa5e633931bea54942e3af1419530e0722aba477ec3cf05e0a8e54ec979eafc0919e6be6bb0170e402d7a791b5061523c1d1f2d88f9a98cd3
+    module_path: boot():/limen/store/c4d8cd0e00463475c347484431ed5fb2#c4d8cd0e00463475c347484431ed5fb21076782a34633ebc436fcba7ae0d3adefb16c5577d51098782c5b84f58377c41e0d69efe357c80817771abc523358b09
+    cmdline: ${CMDLINE}
+# END limen kernels
+
+/Rescue
+    protocol: linux
+    path: boot():/limen/store/4dda06d531b134faa5e633931bea5494#4dda06d531b134faa5e633931bea54942e3af1419530e0722aba477ec3cf05e0a8e54ec979eafc0919e6be6bb0170e402d7a791b5061523c1d1f2d88f9a98cd3
+    module_path: boot():/rescue.img
+    cmdline: ${CMDLINE} single
+
+/Windows
+    path: uuid(d0727da1-f3df-460e-9088-1b7c5703aa49):/EFI/Microsoft/Boot/bootmgfw.efi
+    protocol: efi
+--- stdout
+limen: checked 2 store files (0 MiB), 1 kernel and 1 EFI binary: no problems
+--- stderr
+limen: warning: /boot/EFI/limine/limine.conf line 17 has a module_path without a hash, which Limine refuses under Secure Boot

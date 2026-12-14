@@ -1,0 +1,26 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+usr/lib/modules/6.18.67_1/modules.builtin
+--- efi boot/EFI/limine/limine_x64.efi
+x64 limine new enrolled stale
+--- efi usr/share/limine/BOOTX64.EFI
+x64 limine new
+--- command
+verify
+--- limine.conf
+timeout: 3
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/Linux
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+--- error
+--- stdout
+limen: /boot/EFI/limine/limine_x64.efi has a hash of limine.conf enrolled that does not match it, Limine stops at the next boot, set secure_boot = yes in /etc/limen.conf or enroll it again with limine enroll-config
+limen: checked 1 kernel and 1 EFI binary: 1 problem

@@ -50,7 +50,7 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
     return if (input.secure_boot) planOn(arena, input) else planOff(arena, input);
 }
 
-fn isEnrolled(slot: efi_binary.Slot) bool {
+pub fn isEnrolled(slot: efi_binary.Slot) bool {
     return switch (slot) {
         .enrolled => true,
         .wider => |wider| wider.enrolled,
@@ -58,7 +58,7 @@ fn isEnrolled(slot: efi_binary.Slot) bool {
     };
 }
 
-fn readsLimenConf(binary: plan_types.LimineBinary, conf_path: []const u8) bool {
+pub fn readsLimenConf(binary: plan_types.LimineBinary, conf_path: []const u8) bool {
     const reads = binary.reads orelse return false;
     return esp.sameEspPath(reads, conf_path);
 }
@@ -71,14 +71,25 @@ fn planOff(arena: Allocator, input: Input) Allocator.Error!Outcome {
     }
     var efi_updates: std.ArrayList(plan_types.EfiBinary) = .empty;
     var kept: std.ArrayList(Kept) = .empty;
-    for (input.updates) |update| {
-        const reason: ?Kept.Reason = if (update.signed) .signed else if (update.enrolled) .enrolled else null;
-        if (reason) |why| {
-            if (try matchesPackage(arena, input.limine, update)) continue;
-            try kept.append(arena, .{ .path = update.path, .source = update.source, .reason = why });
-        } else try efi_updates.append(arena, update);
-    }
+    for (input.updates) |update| switch (try pairing(arena, false, input.limine, update)) {
+        .current => {},
+        .update => try efi_updates.append(arena, update),
+        .kept => |why| try kept.append(arena, .{ .path = update.path, .source = update.source, .reason = why }),
+    };
     return .{ .ok = .{ .efi_updates = efi_updates.items, .kept = kept.items } };
+}
+
+/// What a run does with a binary and the package of its CPU type: nothing, an update from the package, or with the
+/// switch off, keeping a signed or enrolled binary as it is.
+pub const Pairing = union(enum) { current, update, kept: Kept.Reason };
+
+/// How a run with `secure_boot` treats the binary of the pair `update`, so that verify reports it the same way.
+pub fn pairing(arena: Allocator, secure_boot: bool, limine: []const plan_types.LimineBinary, update: plan_types.EfiBinary) Allocator.Error!Pairing {
+    if (!update.differs) return .current;
+    const reason: ?Kept.Reason = if (secure_boot) null else if (update.signed) .signed else if (update.enrolled) .enrolled else null;
+    if (!secure_boot and reason == null) return .update;
+    if (try matchesPackage(arena, limine, update)) return .current;
+    return if (reason) |why| .{ .kept = why } else .update;
 }
 
 /// A signed or enrolled binary never equals the plain package byte for byte, so a current one is told apart by comparing
@@ -424,6 +435,32 @@ test "switch off: an enrolled binary of the package's version is neither updated
     try testing.expectEqualDeep(Planned{}, (try plan(arena, in)).ok);
 }
 
+test "a pair is current, updated or kept as a run with the switch off or on treats it" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const package = try image(arena, "v1", .plain, false);
+    const Case = struct { bytes: []const u8, off: Pairing, on: Pairing };
+    const cases = [_]Case{
+        .{ .bytes = try test_support.fakeSign(arena, package), .off = .current, .on = .current },
+        .{ .bytes = try image(arena, "v0", .plain, false), .off = .update, .on = .update },
+        .{ .bytes = try image(arena, "v0", .plain, true), .off = .{ .kept = .signed }, .on = .update },
+        .{ .bytes = try image(arena, "v0", .{ .enrolled = "x" }, false), .off = .{ .kept = .enrolled }, .on = .update },
+        .{ .bytes = try image(arena, "v1", .{ .enrolled = "x" }, true), .off = .current, .on = .current },
+    };
+    for (cases) |case| {
+        const binary = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", case.bytes, test_conf);
+        const update = testUpdate(binary, package);
+        try testing.expectEqual(case.off, try pairing(arena, false, &.{binary}, update));
+        try testing.expectEqual(case.on, try pairing(arena, true, &.{binary}, update));
+    }
+    const same = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", package, test_conf);
+    var unchanged = testUpdate(same, package);
+    unchanged.differs = false;
+    try testing.expectEqual(Pairing.current, try pairing(arena, false, &.{same}, unchanged));
+    try testing.expectEqual(Pairing.current, try pairing(arena, true, &.{same}, unchanged));
+}
+
 test "switch on: a plain wider slot is handled like any plain binary" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
@@ -558,7 +595,35 @@ fn fuzzPlan(_: void, smith: *testing.Smith) anyerror!void {
             for ([_][]const Write{ planned.interim, planned.final }) |writes| {
                 for (writes) |write| try testing.expect(!efi_binary.isSigned(write.bytes));
             }
+            try expectPairingFollowsPlan(arena, input_value, planned);
         },
+    }
+}
+
+// verify reports a pair as a run treats it, so the pairing must agree with what the plan does with each update.
+fn expectPairingFollowsPlan(arena: Allocator, input_value: Input, planned: Planned) !void {
+    for (input_value.updates) |update| {
+        const pairs = try pairing(arena, input_value.secure_boot, input_value.limine, update);
+        if (input_value.secure_boot) {
+            var updated = false;
+            for ([_][]const Write{ planned.interim, planned.final }) |writes| {
+                for (writes) |write| {
+                    if (std.mem.eql(u8, write.path, update.path) and write.source != null) updated = true;
+                }
+            }
+            try testing.expectEqual(pairs == .update, updated);
+            continue;
+        }
+        var updated = false;
+        for (planned.efi_updates) |planned_update| {
+            if (std.mem.eql(u8, planned_update.path, update.path)) updated = true;
+        }
+        var kept: ?Kept.Reason = null;
+        for (planned.kept) |planned_kept| {
+            if (std.mem.eql(u8, planned_kept.path, update.path)) kept = planned_kept.reason;
+        }
+        try testing.expectEqual(pairs == .update, updated);
+        try testing.expectEqual(if (pairs == .kept) pairs.kept else null, kept);
     }
 }
 

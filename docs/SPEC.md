@@ -1319,6 +1319,11 @@ damage earlier, and `verify --repair` fixes what it can.
   file that doesn't exist is missing. A file that several records share is reported once, with all their snapshot
   numbers. Store files that no record names are not read, because the next `sync` deletes them. A malformed record
   fails the run, as everywhere ([section 5.3](#53-state-on-the-esp)).
+- With `secure_boot = yes`, every store copy that the kernels block of limine.conf names
+  ([section 7](#7-kernel-entries)). Its digest must equal the hash on its line. The line calls it a copy of an
+  installed kernel, and a copy that records share also names their snapshots:
+  `(initramfs of an installed kernel and snapshot 4, kernel 6.18.67_1)`. A kernels block that limen cannot find, as
+  `sync` would refuse it, names no copies.
 - Every `vmlinuz-<ver>` and `initramfs-<ver>.img` in the ESP root that the kernel layout recognizes by its name,
   whether or not a root has its modules, must not be empty. Fallback images (`initramfs-<x>-fallback.img`) are not
   kernel files and are left alone. Live kernel entries carry no hash
@@ -1332,7 +1337,40 @@ damage earlier, and `verify --repair` fixes what it can.
   section 6.4 and counts no problem, because limen cannot tell whether it is Limine and `--repair` could not fix it.
   A configured `efi_dir` that does not exist, or an `efi_dir` that holds no Limine binary, gets the warning of `sync`,
   ending in `were not checked`, and the EFI binaries are not checked. In a snapshot boot this check is left out,
-  because `efi_dir` is then the snapshot's.
+  because `efi_dir` is then the snapshot's. The comparison is `sync`'s. With `secure_boot = no`, a signed or enrolled
+  binary that `sync` would leave as it is gets the warning of section 6.4 on stderr instead and counts no problem, and
+  one that equals the packaged binary once its hash and its signature are left out gets no line. With
+  `secure_boot = yes`, a binary that differs only in its hash or its signature gets no line here either.
+- Every enrolled Limine binary whose Limine reads limen's limine.conf ([section 6.4](#64-efi-binaries)) must hold the
+  hash of limine.conf, the BLAKE2b-512 digest of the file as it is on the ESP. Otherwise Limine stops at the next
+  boot. The line says how it gets fixed:
+
+  ```
+  limen: /boot/EFI/limine/limine_x64.efi has a hash of limine.conf enrolled that does not match it, Limine stops at the next boot, the next sync enrolls it again
+  limen: /boot/EFI/limine/limine_x64.efi has a hash of limine.conf enrolled that does not match it, Limine stops at the next boot, set secure_boot = yes in /etc/limen.conf or enroll it again with limine enroll-config
+  ```
+
+  The first is for `secure_boot = yes`, the second for `no`. This check runs in a snapshot boot too and with
+  `update_efi = no`, as it does not depend on `efi_dir`. A hash in a slot wider than this Limine's is not compared,
+  because limen cannot tell how it was written. A binary both compared with its package and checked here counts once
+  in the summary.
+- With `secure_boot = yes` and an enrolled and signed binary whose Limine reads limen's limine.conf, every path in
+  limine.conf outside limen's blocks that Limine loads gets a warning on stderr when it carries no hash, because
+  Limine under Secure Boot refuses it and stops:
+
+  ```
+  limen: warning: /boot/EFI/limine/limine.conf line 12 has a module_path without a hash, which Limine refuses under Secure Boot
+  ```
+
+  The paths are those of Limine 12.11.3's CONFIG.md. In an entry with `protocol: linux` or `limine`, they are `path`,
+  `kernel_path`, `module_path` and `dtb_path`. With `multiboot`, `multiboot1` or `multiboot2`, they are `path`,
+  `kernel_path` and `module_path`. Before the first entry, the global `global_dtb`. CONFIG.md exempts what the `efi`
+  protocol chainloads, whose signature the firmware checks, so an entry with `efi` or its aliases `uefi` and
+  `efi_chainload` gets no warning, and neither do `efi_boot_entry` and `bios`, which load no file of the ESP by path.
+  It also exempts wallpapers and fonts, which Limine skips without a hash, so `wallpaper` and `term_font` get none.
+  The entry's first `protocol` line counts wherever it stands, and option names ignore case, as in Limine. A value
+  that contains `#` has a hash. The warnings count no problem, as the entries are the user's to fix, and
+  `verify --repair` leaves them out.
 
 **The report** comes from the reading step alone, not from a plan. For each record, the reading step hashes its
 store files, and for a record with a damaged or missing one, the ESP files its kernel would be restored from,
@@ -1348,11 +1386,11 @@ and a capture leaves its store files there: it writes them and reads them back. 
 they can stay cached for days, and a flipped bit on the device would not show until they are evicted. So before
 hashing any file on the ESP, `verify` drops that file's cached pages (`posix_fadvise` with `POSIX_FADV_DONTNEED`,
 [section 4.1](#41-standard-library-pointers-verified-against-the-0171-source)), and the hash reads what the device
-holds, which is what Limine reads at boot. This covers the store files, the ESP files that could restore them, and
-the EFI binary candidates. A failed drop fails the run naming the file, because a hash of cached pages would vouch for
-a device it never read. An EFI candidate is the exception, as a file that cannot be read
-([section 6.4](#64-efi-binaries)). The copy's own read-back during a capture or a restore still may come from the
-cache ([section 8.4](#84-capture-and-eliminate)). `verify` is the check that goes to the device.
+holds, which is what Limine reads at boot. This covers the store files, the ESP files that could restore them, the
+EFI binary candidates, and limine.conf for the enrolled check. A failed drop fails the run naming the file, because a
+hash of cached pages would vouch for a device it never read. An EFI candidate is the exception, as a file that cannot
+be read ([section 6.4](#64-efi-binaries)). The copy's own read-back during a capture or a restore still may come
+from the cache ([section 8.4](#84-capture-and-eliminate)). `verify` is the check that goes to the device.
 
 **The repair is part of planning.** The reading step passes the digests to the planner, and step 3 of planning
 ([section 8.5](#85-space-guard-and-pruning)) looks for damaged store files as well as missing ones. When the ESP file
@@ -1365,7 +1403,15 @@ missing without trying to restore them.
 The ESP file that can restore a store file is the live kernel with the record's version. On `versioned` its names
 follow from the version. On `pkgbase` they do not, so `verify` takes the `vmlinuz-<package>` whose header holds that
 version, with its `initramfs-<package>.img`. A record whose version no file on the ESP carries has no source, and
-its entry is dropped.
+its entry is dropped. A store copy that the kernels block names can be restored from the vmlinuz or initramfs of any
+kernel in the ESP root that has its digest.
+
+With `secure_boot = yes`, the plan copies a damaged store copy of an installed kernel again, as `sync` copies a
+missing one, and the store copy's rename puts it over the damaged file. It is not deleted first as below, because
+the kernels block, which boots the default entry, would name a missing file until the copy lands. Records that share
+the copy keep their entries, as their file is then intact again. A copy that no ESP file can restore is no longer
+what the kernel's files hold, so the run renders the kernels block with the files' current digests and copies those.
+A record that shares the damaged copy drops as above, and the copy is deleted once nothing names it.
 
 A restore runs in the two phases of [section 12.1](#121-safety-invariants). The first phase writes limine.conf
 without the entries whose files are restored, along with the other drops, and deletes the damaged files, while their
@@ -1396,17 +1442,21 @@ limen: checked 4 store files (262 MiB), 2 kernels and 1 EFI binary: 3 problems, 
 ```
 
 The summary suggests `--repair` only for problems it can fix there. A store problem gets the suggestion in a normal boot
-with snapshot support active and a snapshots block in limine.conf, an EFI difference in any normal boot. The summary counts the distinct store files that records name. With no problems, it ends in `no problems`. Without
-root, a file it cannot read for lack of permission fails the run naming that file, as for any other read failure,
-except an EFI candidate, which gets the warning of [section 6.4](#64-efi-binaries).
+with snapshot support active and a snapshots block in limine.conf, an EFI difference in any normal boot. A store copy
+of an installed kernel and an enrolled hash that does not match get it in a normal boot with `secure_boot = yes`. The
+summary counts the distinct store files that records or the kernels block name. With no problems, it ends in
+`no problems`. Without root, a file it cannot read for lack of permission fails the run naming that file, as for any
+other read failure, except an EFI candidate, which gets the warning of [section 6.4](#64-efi-binaries).
 
 **With `--repair`,** `verify` is a mutating command like `sync`. It needs root, takes the lock, reads everything again
 under it, and refuses in a snapshot boot ([section 8.8](#88-booted-into-a-snapshot)). It executes the plan described
-above, which also does everything `sync` does: the EFI binary, the kernels block, pruning and gc. It prints
+above, which also does everything `sync` does: the EFI binary, the kernels block, pruning and gc. With
+`secure_boot = yes` that includes enrolling every binary again whose hash does not match. It prints
 `restored <store file> from <esp file>` for each restored file, then the lines of `sync`, whose dropped entries give
-the reason `store file damaged`, then the problems it cannot fix. Those are an empty live file, and damaged or
-missing store files when `sync` does not render the snapshots block ([section 8.1](#81-when-snapshot-support-is-active)),
-because then the plan does not act on records, and a line before the store problems says why. It exits 1 when such a problem is left, and 0 otherwise, also when it
+the reason `store file damaged`, then the problems it cannot fix. Those are an empty live file, an enrolled hash that
+does not match with `secure_boot = no`, and damaged or missing store files of records when `sync` does not render the
+snapshots block ([section 8.1](#81-when-snapshot-support-is-active)), because then the plan does not act on records,
+and a line before the store problems says why. It exits 1 when such a problem is left, and 0 otherwise, also when it
 dropped entries, as `sync` does: every entry left in limine.conf then boots from intact files, and the dropped ones
 are on stdout and in the log line, which names what it restored and dropped ([section 9.3](#93-logging)). With
 `--dry-run` it hashes and prints what it would restore and drop and the new limine.conf, takes no lock, needs only read

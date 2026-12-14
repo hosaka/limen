@@ -230,4 +230,5 @@ test {
     _ = @import("scan.zig");
     _ = @import("scan_command.zig");
     _ = @import("efi_binary.zig");
+    _ = @import("enroll.zig");
 }

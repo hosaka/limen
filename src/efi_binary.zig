@@ -41,6 +41,14 @@ pub fn readSlot(bytes: []const u8) Slot {
     return if (enrolled) .{ .enrolled = at } else .{ .plain = at };
 }
 
+pub fn slotOffset(slot: Slot) ?usize {
+    return switch (slot) {
+        .none => null,
+        .plain, .enrolled => |at| at,
+        .wider => |wider| wider.at,
+    };
+}
+
 pub fn slotText(bytes: []const u8, at: usize) *const [slot_len]u8 {
     return bytes[at..][0..slot_len];
 }

@@ -1,0 +1,458 @@
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
+const efi_binary = @import("efi_binary.zig");
+const esp = @import("esp.zig");
+const fuzz_support = @import("fuzz_support.zig");
+const plan_types = @import("plan.zig");
+const store = @import("store.zig");
+const test_support = @import("test_support.zig");
+
+/// `updates` holds the pairs that are updated from the package today. `interim_conf` and `final_conf` are null for a
+/// text the run does not write.
+pub const Input = struct {
+    secure_boot: bool,
+    limine: []const plan_types.LimineBinary,
+    updates: []const plan_types.EfiBinary,
+    conf_path: []const u8,
+    current_conf: []const u8,
+    interim_conf: ?[]const u8,
+    final_conf: ?[]const u8,
+};
+
+/// `bytes` is unsigned, `source` is the packaged file when the content comes from it.
+pub const Write = struct { path: []const u8, bytes: []const u8, sign: bool, source: ?[]const u8, enrolled: bool };
+
+pub const Kept = struct {
+    path: []const u8,
+    source: []const u8,
+    reason: Reason,
+
+    pub const Reason = enum { signed, enrolled };
+};
+
+pub const Foreign = struct { path: []const u8, reads: ?[]const u8 };
+
+pub const Planned = struct {
+    efi_updates: []const plan_types.EfiBinary = &.{},
+    interim: []const Write = &.{},
+    final: []const Write = &.{},
+    kept: []const Kept = &.{},
+    foreign: []const Foreign = &.{},
+};
+
+/// Each payload is the binary's ESP path.
+pub const Refusal = union(enum) { enrolled: []const u8, wider_slot: []const u8 };
+
+pub const Outcome = union(enum) { ok: Planned, refused: Refusal };
+
+pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
+    return if (input.secure_boot) planOn(arena, input) else planOff(arena, input);
+}
+
+fn isEnrolled(slot: efi_binary.Slot) bool {
+    return switch (slot) {
+        .enrolled => true,
+        .wider => |wider| wider.enrolled,
+        .none, .plain => false,
+    };
+}
+
+fn readsLimenConf(binary: plan_types.LimineBinary, conf_path: []const u8) bool {
+    const reads = binary.reads orelse return false;
+    return esp.sameEspPath(reads, conf_path);
+}
+
+fn planOff(arena: Allocator, input: Input) Allocator.Error!Outcome {
+    if (input.interim_conf != null or input.final_conf != null) {
+        for (input.limine) |binary| {
+            if (isEnrolled(binary.slot) and readsLimenConf(binary, input.conf_path)) return .{ .refused = .{ .enrolled = binary.path } };
+        }
+    }
+    var efi_updates: std.ArrayList(plan_types.EfiBinary) = .empty;
+    var kept: std.ArrayList(Kept) = .empty;
+    for (input.updates) |update| {
+        const reason: ?Kept.Reason = if (update.signed) .signed else if (update.enrolled) .enrolled else null;
+        if (reason) |why| {
+            try kept.append(arena, .{ .path = update.path, .source = update.source, .reason = why });
+        } else try efi_updates.append(arena, update);
+    }
+    return .{ .ok = .{ .efi_updates = efi_updates.items, .kept = kept.items } };
+}
+
+fn findUpdate(updates: []const plan_types.EfiBinary, path: []const u8) ?plan_types.EfiBinary {
+    for (updates) |update| {
+        if (esp.sameEspPath(update.path, path)) return update;
+    }
+    return null;
+}
+
+/// What a binary's slot becomes: limen's hash of the limine.conf text, or whatever the binary holds today.
+const SlotRule = enum { untouched, limen, keep_own };
+
+fn contentWithSlot(arena: Allocator, binary: plan_types.LimineBinary, content: []const u8, rule: SlotRule, text: []const u8) Allocator.Error![]const u8 {
+    const at = efi_binary.slotOffset(efi_binary.readSlot(content)) orelse return content;
+    switch (rule) {
+        .untouched => return content,
+        .limen => return efi_binary.withSlot(arena, content, at, &store.digestBytes(text)),
+        .keep_own => {
+            const own_at = efi_binary.slotOffset(binary.slot) orelse return content;
+            return efi_binary.withSlot(arena, content, at, efi_binary.slotText(binary.bytes, own_at));
+        },
+    }
+}
+
+fn planOn(arena: Allocator, input: Input) Allocator.Error!Outcome {
+    var interim: std.ArrayList(Write) = .empty;
+    var final: std.ArrayList(Write) = .empty;
+    var foreign: std.ArrayList(Foreign) = .empty;
+    for (input.limine) |binary| {
+        const update = findUpdate(input.updates, binary.path);
+        const content = if (update) |u| u.package_bytes else try efi_binary.unsignedImage(arena, binary.bytes);
+        const enrolled = isEnrolled(binary.slot);
+        const reads_limen = readsLimenConf(binary, input.conf_path);
+        const rule: SlotRule = if (!enrolled) .untouched else if (reads_limen) .limen else .keep_own;
+        if (rule == .keep_own) try foreign.append(arena, .{ .path = binary.path, .reads = binary.reads });
+
+        const final_text = input.final_conf orelse input.interim_conf orelse input.current_conf;
+        const phases = [_]struct { text: ?[]const u8, writes: *std.ArrayList(Write) }{
+            .{ .text = input.interim_conf, .writes = &interim },
+            .{ .text = final_text, .writes = &final },
+        };
+        var before = binary.bytes;
+        for (phases) |phase| {
+            const text = phase.text orelse continue;
+            const wanted = try contentWithSlot(arena, binary, content, rule, text);
+            if (efi_binary.sameIgnoringSignature(before, wanted)) continue;
+            if (enrolled and binary.slot == .wider) return .{ .refused = .{ .wider_slot = binary.path } };
+            try phase.writes.append(arena, .{
+                .path = binary.path,
+                .bytes = wanted,
+                .sign = binary.signed,
+                .source = if (update) |u| u.source else null,
+                .enrolled = rule == .limen,
+            });
+            before = wanted;
+        }
+    }
+    return .{ .ok = .{ .interim = interim.items, .final = final.items, .foreign = foreign.items } };
+}
+
+const test_conf = "limine.conf";
+
+fn testBinary(arena: Allocator, path: []const u8, bytes: []const u8, reads: ?[]const u8) !plan_types.LimineBinary {
+    return .{
+        .path = path,
+        .bytes = bytes,
+        .machine = efi_binary.limineMachine(bytes).?,
+        .slot = efi_binary.readSlot(bytes),
+        .signed = efi_binary.isSigned(bytes),
+        .reads = if (reads) |r| try arena.dupe(u8, r) else null,
+    };
+}
+
+fn testUpdate(binary: plan_types.LimineBinary, package: []const u8) plan_types.EfiBinary {
+    return .{
+        .path = binary.path,
+        .source = "/usr/share/limine/BOOTX64.EFI",
+        .package_bytes = package,
+        .differs = true,
+        .signed = binary.signed,
+        .enrolled = switch (binary.slot) {
+            .enrolled => true,
+            .wider => |wider| wider.enrolled,
+            else => false,
+        },
+    };
+}
+
+fn image(arena: Allocator, tag: []const u8, slot: test_support.TestSlot, signed: bool) ![]const u8 {
+    return test_support.peImageWith(arena, 0x8664, tag, .{ .limine = true, .slot = slot, .signed = signed });
+}
+
+fn testInput(secure_boot: bool, limine: []const plan_types.LimineBinary, updates: []const plan_types.EfiBinary) Input {
+    return .{
+        .secure_boot = secure_boot,
+        .limine = limine,
+        .updates = updates,
+        .conf_path = test_conf,
+        .current_conf = "current\n",
+        .interim_conf = null,
+        .final_conf = "final\n",
+    };
+}
+
+fn expectSlotOf(bytes: []const u8, conf: []const u8) !void {
+    const at = switch (efi_binary.readSlot(bytes)) {
+        .enrolled => |at| at,
+        .wider => |wider| wider.at,
+        else => return error.TestUnexpectedResult,
+    };
+    try testing.expectEqualStrings(&store.digestBytes(conf), efi_binary.slotText(bytes, at));
+}
+
+test "switch off: a plain ESP passes the updates through and nothing else" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .plain, false), test_conf);
+    const updates = [_]plan_types.EfiBinary{testUpdate(main, try image(arena, "v2", .plain, false))};
+    const outcome = try plan(arena, testInput(false, &.{main}, &updates));
+    try testing.expectEqualDeep(Planned{ .efi_updates = &updates }, outcome.ok);
+}
+
+test "switch off: a signed binary is kept with its source" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .plain, true), test_conf);
+    const updates = [_]plan_types.EfiBinary{testUpdate(main, try image(arena, "v2", .plain, false))};
+    const planned = (try plan(arena, testInput(false, &.{main}, &updates))).ok;
+    try testing.expectEqual(@as(usize, 0), planned.efi_updates.len);
+    try testing.expectEqual(@as(usize, 1), planned.kept.len);
+    try testing.expectEqual(Kept.Reason.signed, planned.kept[0].reason);
+    try testing.expectEqualStrings(updates[0].source, planned.kept[0].source);
+    try testing.expectEqualStrings(main.path, planned.kept[0].path);
+}
+
+test "switch off: an enrolled binary is kept" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "x" }, false), test_conf);
+    const updates = [_]plan_types.EfiBinary{testUpdate(main, try image(arena, "v2", .plain, false))};
+    var in = testInput(false, &.{main}, &updates);
+    in.final_conf = null;
+    const planned = (try plan(arena, in)).ok;
+    try testing.expectEqual(@as(usize, 0), planned.efi_updates.len);
+    try testing.expectEqual(Kept.Reason.enrolled, planned.kept[0].reason);
+}
+
+test "switch off: a signed and enrolled binary is kept as signed" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "x" }, true), "other.conf");
+    const updates = [_]plan_types.EfiBinary{testUpdate(main, try image(arena, "v2", .plain, false))};
+    const planned = (try plan(arena, testInput(false, &.{main}, &updates))).ok;
+    try testing.expectEqual(Kept.Reason.signed, planned.kept[0].reason);
+}
+
+test "switch off: an enrolled binary refuses a limine.conf write" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const plain = try testBinary(arena, "EFI/BOOT/BOOTAA64.EFI", try image(arena, "v1", .plain, false), test_conf);
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "x" }, false), "LIMINE.CONF");
+    const outcome = try plan(arena, testInput(false, &.{ plain, main }, &.{}));
+    try testing.expectEqualStrings(main.path, outcome.refused.enrolled);
+}
+
+test "switch off: no limine.conf write, no refusal" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "x" }, false), test_conf);
+    var in = testInput(false, &.{main}, &.{});
+    in.final_conf = null;
+    try testing.expectEqualDeep(Planned{}, (try plan(arena, in)).ok);
+}
+
+test "switch off: an enrolled binary reading another file does not refuse" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "x" }, false), "other.conf");
+    const unknown = try testBinary(arena, "EFI/BOOT/BOOTAA64.EFI", try image(arena, "v1", .{ .enrolled = "x" }, false), null);
+    try testing.expectEqualDeep(Planned{}, (try plan(arena, testInput(false, &.{ main, unknown }, &.{}))).ok);
+}
+
+test "switch on: a changed limine.conf re-enrolls and signs" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const own = try image(arena, "v1", .{ .enrolled = "current\n" }, true);
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", own, test_conf);
+    const planned = (try plan(arena, testInput(true, &.{main}, &.{}))).ok;
+    try testing.expectEqual(@as(usize, 0), planned.interim.len);
+    try testing.expectEqual(@as(usize, 1), planned.final.len);
+    const write = planned.final[0];
+    try testing.expect(write.sign and write.enrolled);
+    try testing.expect(write.source == null);
+    try testing.expect(!efi_binary.isSigned(write.bytes));
+    try expectSlotOf(write.bytes, "final\n");
+}
+
+test "switch on: nothing changed, nothing written" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "final\n" }, true), test_conf);
+    const planned = (try plan(arena, testInput(true, &.{main}, &.{}))).ok;
+    try testing.expectEqualDeep(Planned{}, planned);
+}
+
+test "switch on: a package update keeps the slot and the signature" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "final\n" }, true), test_conf);
+    const package = try image(arena, "v2", .plain, false);
+    const updates = [_]plan_types.EfiBinary{testUpdate(main, package)};
+    const planned = (try plan(arena, testInput(true, &.{main}, &updates))).ok;
+    try testing.expectEqual(@as(usize, 0), planned.efi_updates.len);
+    const write = planned.final[0];
+    try testing.expect(write.sign and write.enrolled);
+    try testing.expectEqualStrings(updates[0].source, write.source.?);
+    const expected = try efi_binary.withSlot(arena, package, efi_binary.slotOffset(efi_binary.readSlot(package)).?, &store.digestBytes("final\n"));
+    try testing.expectEqualSlices(u8, expected, write.bytes);
+}
+
+test "switch on: a plain fallback beside an enrolled main stays plain" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "current\n" }, true), test_conf);
+    const fallback = try testBinary(arena, "EFI/limine/limine_x64.efi", try image(arena, "v1", .plain, false), test_conf);
+    const planned = (try plan(arena, testInput(true, &.{ main, fallback }, &.{}))).ok;
+    try testing.expectEqual(@as(usize, 1), planned.final.len);
+    try testing.expectEqualStrings(main.path, planned.final[0].path);
+}
+
+test "switch on: an enrolled binary reading another file is foreign" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "other\n" }, true), "other.conf");
+    const planned = (try plan(arena, testInput(true, &.{main}, &.{}))).ok;
+    try testing.expectEqual(@as(usize, 0), planned.final.len);
+    try testing.expectEqual(@as(usize, 1), planned.foreign.len);
+    try testing.expectEqualStrings("other.conf", planned.foreign[0].reads.?);
+    try testing.expectEqualStrings(main.path, planned.foreign[0].path);
+}
+
+test "switch on: a wider enrolled slot refuses a rewrite" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .wider_enrolled = "current\n" }, true), test_conf);
+    const outcome = try plan(arena, testInput(true, &.{main}, &.{}));
+    try testing.expectEqualStrings(main.path, outcome.refused.wider_slot);
+}
+
+test "switch on: a plain wider slot is handled like any plain binary" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .wider_plain, false), test_conf);
+    try testing.expectEqualDeep(Planned{}, (try plan(arena, testInput(true, &.{main}, &.{}))).ok);
+}
+
+test "switch on: without updates, enrolled binaries are enrolled from their own bytes" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const own = try image(arena, "v1", .{ .enrolled = "current\n" }, false);
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", own, test_conf);
+    const write = (try plan(arena, testInput(true, &.{main}, &.{}))).ok.final[0];
+    try testing.expect(!write.sign);
+    try testing.expectEqual(own.len, write.bytes.len);
+    try expectSlotOf(write.bytes, "final\n");
+}
+
+test "switch on: two phases enroll for each text" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "current\n" }, true), test_conf);
+    var in = testInput(true, &.{main}, &.{});
+    in.interim_conf = "interim\n";
+    const planned = (try plan(arena, in)).ok;
+    try expectSlotOf(planned.interim[0].bytes, "interim\n");
+    try expectSlotOf(planned.final[0].bytes, "final\n");
+}
+
+test "switch on: a package update lands once when the interim text writes it" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .plain, true), test_conf);
+    const updates = [_]plan_types.EfiBinary{testUpdate(main, try image(arena, "v2", .plain, false))};
+    var in = testInput(true, &.{main}, &updates);
+    in.interim_conf = "interim\n";
+    const planned = (try plan(arena, in)).ok;
+    try testing.expectEqual(@as(usize, 1), planned.interim.len);
+    try testing.expectEqual(@as(usize, 0), planned.final.len);
+    try testing.expect(!planned.interim[0].enrolled);
+}
+
+test "the slot gets the digest of the exact text" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "current\n" }, true), test_conf);
+    var in = testInput(true, &.{main}, &.{});
+    in.final_conf = "no final newline";
+    try expectSlotOf((try plan(arena, in)).ok.final[0].bytes, "no final newline");
+}
+
+test "fuzz: binaries planner" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    try testing.fuzz({}, fuzzPlan, .{ .corpus = try fuzz_support.corpus(state.allocator(), @src()) });
+}
+
+fn fuzzPlan(_: void, smith: *testing.Smith) anyerror!void {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+
+    const secure_boot = smith.value(bool);
+    const count = smith.valueRangeAtMost(u8, 0, 3);
+    var limine: std.ArrayList(plan_types.LimineBinary) = .empty;
+    var updates: std.ArrayList(plan_types.EfiBinary) = .empty;
+    var plain_esp = true;
+    const paths = [_][]const u8{ "EFI/BOOT/BOOTX64.EFI", "EFI/limine/limine_x64.efi", "EFI/BOOT/BOOTAA64.EFI" };
+    const reads = [_]?[]const u8{ null, test_conf, "LIMINE.CONF", "other.conf" };
+    for (paths[0..count]) |path| {
+        const slot: test_support.TestSlot = switch (smith.index(5)) {
+            0, 1 => .plain,
+            2 => .{ .enrolled = "current\n" },
+            3 => .wider_plain,
+            else => .{ .wider_enrolled = "current\n" },
+        };
+        const signed = smith.value(bool);
+        const bytes = try image(arena, "v1", slot, signed);
+        if (signed or slot == .enrolled or slot == .wider_enrolled) plain_esp = false;
+        const binary = try testBinary(arena, path, bytes, reads[smith.index(reads.len)]);
+        try limine.append(arena, binary);
+        if (smith.value(bool)) try updates.append(arena, testUpdate(binary, try image(arena, "v2", .plain, false)));
+    }
+    const input_value: Input = .{
+        .secure_boot = secure_boot,
+        .limine = limine.items,
+        .updates = updates.items,
+        .conf_path = test_conf,
+        .current_conf = "current\n",
+        .interim_conf = if (smith.value(bool)) "interim\n" else null,
+        .final_conf = if (smith.value(bool)) "final\n" else null,
+    };
+    switch (try plan(arena, input_value)) {
+        .refused => {},
+        .ok => |planned| {
+            if (secure_boot) {
+                try testing.expectEqual(@as(usize, 0), planned.efi_updates.len);
+                try testing.expectEqual(@as(usize, 0), planned.kept.len);
+            } else {
+                try testing.expectEqual(@as(usize, 0), planned.interim.len);
+                try testing.expectEqual(@as(usize, 0), planned.final.len);
+                try testing.expectEqual(@as(usize, 0), planned.foreign.len);
+                try testing.expectEqual(updates.items.len, planned.efi_updates.len + planned.kept.len);
+                if (plain_esp) try testing.expectEqualDeep(updates.items, planned.efi_updates);
+            }
+            for ([_][]const Write{ planned.interim, planned.final }) |writes| {
+                for (writes) |write| try testing.expect(!efi_binary.isSigned(write.bytes));
+            }
+        },
+    }
+}

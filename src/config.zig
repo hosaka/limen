@@ -19,6 +19,7 @@ pub const Config = struct {
     cmdline_macro: []const u8 = "CMDLINE",
     update_efi: bool = true,
     efi_dir: ?[]const u8 = null,
+    secure_boot: bool = false,
     log: LogTarget = .file,
     snapshots: SnapshotsMode = .auto,
     snapshots_dir: []const u8 = "/.snapshots",
@@ -99,6 +100,15 @@ fn applyLine(arena: Allocator, config: *Config, seen: *std.EnumSet(Key), line: [
                 break :blk "yes or no";
             break :blk null;
         },
+        .secure_boot => blk: {
+            config.secure_boot = if (std.mem.eql(u8, value, "yes"))
+                true
+            else if (std.mem.eql(u8, value, "no"))
+                false
+            else
+                break :blk "yes or no";
+            break :blk null;
+        },
         .log => blk: {
             config.log = std.meta.stringToEnum(LogTarget, value) orelse break :blk "file or syslog";
             break :blk null;
@@ -168,6 +178,7 @@ test "values" {
         \\reserve = 512
         \\skip_types = pre, post
         \\update_efi = no
+        \\secure_boot = yes
         \\cmdline_macro = MY_CMDLINE
         \\
     )).ok;
@@ -176,6 +187,7 @@ test "values" {
     try testing.expectEqual(Reserve{ .mib = 512 }, c.reserve);
     try testing.expectEqual(SkipTypes{ .pre = true, .post = true }, c.skip_types);
     try testing.expect(!c.update_efi);
+    try testing.expect(c.secure_boot);
     try testing.expectEqualStrings("MY_CMDLINE", c.cmdline_macro);
 }
 
@@ -204,6 +216,12 @@ test "efi_dir is absent by default and loses trailing slashes" {
     try testing.expectEqualStrings("/", (try parse(arena, "efi_dir = /")).ok.efi_dir.?);
 }
 
+test "secure_boot is off by default" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.expect(!(try parse(arena_state.allocator(), "")).ok.secure_boot);
+}
+
 test "log is file by default and syslog on request" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -229,6 +247,7 @@ test "invalid lines name the line and the problem" {
         .{ .text = "esp = /a\nesp = /b", .line = 2, .message = "'esp' is set twice" },
         .{ .text = "max_entries", .line = 1, .message = "expected 'key = value'" },
         .{ .text = "update_efi = maybe", .line = 1, .message = "invalid value 'maybe' for 'update_efi', expected yes or no" },
+        .{ .text = "secure_boot = maybe", .line = 1, .message = "invalid value 'maybe' for 'secure_boot', expected yes or no" },
         .{ .text = "esp = boot", .line = 1, .message = "invalid value 'boot' for 'esp', expected an absolute path" },
         .{ .text = "efi_dir = opt", .line = 1, .message = "invalid value 'opt' for 'efi_dir', expected an absolute path" },
         .{ .text = "log = both", .line = 1, .message = "invalid value 'both' for 'log', expected file or syslog" },
@@ -325,6 +344,8 @@ fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
         "cmdline_macro = a-b",
         "cmdline_macro =",
         "update_efi = maybe",
+        "secure_boot = yes",
+        "secure_boot = maybe",
         "efi_dir = opt",
         "log = both",
         "max_entries = 4294967296",

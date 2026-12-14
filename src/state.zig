@@ -24,8 +24,9 @@ const test_support = @import("test_support.zig");
 const conf_limit: Io.Limit = .limited(1024 * 1024);
 const pkgbase_limit: Io.Limit = .limited(4096);
 const efi_limit_bytes = 16 * 1024 * 1024;
-const efi_limit: Io.Limit = .limited(efi_limit_bytes);
-// readFileAlloc fails once the limit is reached, and an info.xml of exactly 64 KiB is valid.
+// readFileAlloc fails once the limit is reached, so these are one past the largest file read: an EFI binary of
+// exactly efi_limit_bytes, and an info.xml of exactly 64 KiB, which is valid.
+const efi_limit: Io.Limit = .limited(efi_limit_bytes + 1);
 const info_limit: Io.Limit = .limited(64 * 1024 + 1);
 const os_release_paths = [_][]const u8{ "etc/os-release", "usr/lib/os-release" };
 const default_title = "Linux";
@@ -241,7 +242,8 @@ fn readInstalled(io: Io, arena: Allocator, dir: Dir, name: []const u8, from_devi
     try esp_files.dropCachedPages(file);
     var buffer: [4096]u8 = undefined;
     var reader: Io.File.Reader = .initStreaming(file, io, &buffer);
-    return reader.interface.allocRemaining(arena, efi_limit) catch |err| switch (err) {
+    // allocRemaining, unlike readFileAlloc, reads a stream of exactly the limit.
+    return reader.interface.allocRemaining(arena, .limited(efi_limit_bytes)) catch |err| switch (err) {
         error.ReadFailed => reader.err.?,
         else => |e| e,
     };
@@ -369,9 +371,12 @@ pub fn readEfiBinaries(io: Io, arena: Allocator, target: Target, conf: Conf, efi
     var found = try findCandidates(io, arena, target, conf);
     var binaries: std.ArrayList(plan.EfiBinary) = .empty;
     for (found.paths.items) |path| {
-        const installed = readInstalled(io, arena, target.esp, path, from_device) catch |err| {
-            try found.note(arena, target, path, .file, err);
-            continue;
+        const installed = readInstalled(io, arena, target.esp, path, from_device) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                try found.note(arena, target, path, .file, err);
+                continue;
+            },
         };
         const machine = efi_binary.limineMachine(installed) orelse continue;
         const pair = findPackaged(packaged, machine) orelse continue;
@@ -758,11 +763,24 @@ fn efiFixture(arena: Allocator, root: Dir, conf_path: []const u8) !void {
 }
 
 fn readEfiFixture(arena: Allocator, root: Dir, root_display: []const u8) !EfiRead {
+    return readEfiFixtureFrom(arena, root, root_display, false);
+}
+
+fn readEfiFixtureFrom(arena: Allocator, root: Dir, root_display: []const u8, from_device: bool) !EfiRead {
     var failure: ReadFailure = undefined;
     const target = (try openTarget(testing.io, arena, root, root_display, .{}, &failure)).?;
     defer target.esp.close(testing.io);
     defer target.conf.?.dir.close(testing.io);
-    return readEfiBinaries(testing.io, arena, target, target.conf.?, null, false, &failure);
+    return readEfiBinaries(testing.io, arena, target, target.conf.?, null, from_device, &failure);
+}
+
+/// An x64 Limine binary padded with zeros to `size` bytes.
+fn writeLimineOfSize(arena: Allocator, root: Dir, path: []const u8, size: u64) !void {
+    try root.createDirPath(testing.io, std.fs.path.dirname(path).?);
+    const file = try root.createFile(testing.io, path, .{});
+    defer file.close(testing.io);
+    try file.writeStreamingAll(testing.io, try test_support.peImage(arena, x64, true, "old"));
+    try file.setLength(testing.io, size);
 }
 
 fn openFixture(arena: Allocator, root: Dir, config: Config) !Target {
@@ -897,20 +915,34 @@ test "a Limine binary of a CPU type that is not packaged is left alone" {
     try testing.expectEqual(0, read.unreadable.len);
 }
 
-test "an .efi file over the read limit is skipped" {
+test "an .efi file is read up to the read limit and skipped over it" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
-    try tmp.dir.createDirPath(testing.io, "boot/EFI/large");
-    const file = try tmp.dir.createFile(testing.io, "boot/EFI/large/x.efi", .{});
-    defer file.close(testing.io);
-    try file.setLength(testing.io, efi_limit_bytes + 1);
-    const read = try readEfiFixture(arena, tmp.dir, "");
-    try testing.expectEqual(0, read.binaries.len);
-    try testing.expectEqual(0, read.unreadable.len);
+    try writeLimineOfSize(arena, tmp.dir, "boot/EFI/large/at-limit.efi", efi_limit_bytes);
+    try writeLimineOfSize(arena, tmp.dir, "boot/EFI/large/over-limit.efi", efi_limit_bytes + 1);
+    for ([_]bool{ false, true }) |from_device| {
+        const read = try readEfiFixtureFrom(arena, tmp.dir, "", from_device);
+        try testing.expectEqual(1, read.binaries.len);
+        try testing.expectEqualStrings("EFI/large/at-limit.efi", read.binaries[0].path);
+        try testing.expectEqual(0, read.unreadable.len);
+    }
+}
+
+test "running out of memory while reading a candidate fails the read" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
+    try writeLimineOfSize(arena, tmp.dir, "boot/EFI/limine/BOOTX64.EFI", 1024 * 1024);
+    var buffer: [64 * 1024]u8 = undefined;
+    var small: std.heap.FixedBufferAllocator = .init(&buffer);
+    try testing.expectError(error.OutOfMemory, readEfiFixture(small.allocator(), tmp.dir, ""));
 }
 
 test "a non-Limine binary is never a candidate for replacement" {

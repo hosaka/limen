@@ -882,7 +882,7 @@ the same size is taken to be the same file, as in a capture ([section 8.4](#84-c
 outside limen's hooks, such as a `dracut -f` by hand, leaves the entry on the previous copy, which still boots.
 limen's next run copies the new file and renders its digest. The copies come first in the space guard
 ([section 8.5](#85-space-guard-and-pruning)). A copy that the kernels block named and no longer names is deleted after
-the last limine.conf write, unless a record or the rollback marker names it.
+the last limine.conf write, unless the new limine.conf, a record that stays or the rollback marker names it.
 
 **Turning `secure_boot` off.** The next sync renders the entries with the ESP root files again and deletes the copies
 nothing else names. An enrolled binary would then refuse that write ([section 6.4](#64-efi-binaries)), so the

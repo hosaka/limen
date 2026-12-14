@@ -173,7 +173,7 @@ vm_ok() {
 status=0
 arch_move_nested_subvolumes || status=$?
 t_eq 0 "$status" "the status of move_nested_subvolumes when every command passes"
-t_eq "$(printf '%s\n' "mount -o subvolid=5 \$(findmnt -n -v -o SOURCE /.snapshots) /mnt" \
+t_eq "$(printf '%s\n' "mount -o subvolid=5 \$(findmnt -n -v -o SOURCE /) /mnt" \
   'rmdir /mnt/@/var/lib/portables && mv /mnt/@.old/var/lib/portables /mnt/@/var/lib/portables' \
   'rmdir /mnt/@/var/lib/machines && mv /mnt/@.old/var/lib/machines /mnt/@/var/lib/machines' \
   'umount /mnt')" "$(cat "$tmp/commands")" "move_nested_subvolumes moves each into the rolled-back root"

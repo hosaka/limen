@@ -74,10 +74,22 @@ fn planOff(arena: Allocator, input: Input) Allocator.Error!Outcome {
     for (input.updates) |update| {
         const reason: ?Kept.Reason = if (update.signed) .signed else if (update.enrolled) .enrolled else null;
         if (reason) |why| {
+            if (try matchesPackage(arena, input.limine, update)) continue;
             try kept.append(arena, .{ .path = update.path, .source = update.source, .reason = why });
         } else try efi_updates.append(arena, update);
     }
     return .{ .ok = .{ .efi_updates = efi_updates.items, .kept = kept.items } };
+}
+
+/// A signed or enrolled binary never equals the plain package byte for byte, so a current one is told apart by comparing
+/// the package with the binary's own slot and signature set aside.
+fn matchesPackage(arena: Allocator, limine: []const plan_types.LimineBinary, update: plan_types.EfiBinary) Allocator.Error!bool {
+    for (limine) |binary| {
+        if (!esp.sameEspPath(binary.path, update.path)) continue;
+        const wanted = try contentWithSlot(arena, binary, update.package_bytes, .keep_own, "");
+        return efi_binary.sameIgnoringSignature(binary.bytes, wanted);
+    }
+    return false;
 }
 
 fn findUpdate(updates: []const plan_types.EfiBinary, path: []const u8) ?plan_types.EfiBinary {
@@ -102,6 +114,13 @@ fn contentWithSlot(arena: Allocator, binary: plan_types.LimineBinary, content: [
     }
 }
 
+fn hasStandardSlot(bytes: []const u8) bool {
+    return switch (efi_binary.readSlot(bytes)) {
+        .plain, .enrolled => true,
+        .none, .wider => false,
+    };
+}
+
 fn planOn(arena: Allocator, input: Input) Allocator.Error!Outcome {
     var interim: std.ArrayList(Write) = .empty;
     var final: std.ArrayList(Write) = .empty;
@@ -124,7 +143,7 @@ fn planOn(arena: Allocator, input: Input) Allocator.Error!Outcome {
             const text = phase.text orelse continue;
             const wanted = try contentWithSlot(arena, binary, content, rule, text);
             if (efi_binary.sameIgnoringSignature(before, wanted)) continue;
-            if (enrolled and binary.slot == .wider) return .{ .refused = .{ .wider_slot = binary.path } };
+            if (rule != .untouched and !hasStandardSlot(content)) return .{ .refused = .{ .wider_slot = binary.path } };
             try phase.writes.append(arena, .{
                 .path = binary.path,
                 .bytes = wanted,
@@ -340,6 +359,49 @@ test "switch on: a wider enrolled slot refuses a rewrite" {
     try testing.expectEqualStrings(main.path, outcome.refused.wider_slot);
 }
 
+test "switch on: a package with a wider slot refuses to enroll" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "current\n" }, true), test_conf);
+    const updates = [_]plan_types.EfiBinary{testUpdate(main, try image(arena, "v2", .wider_plain, false))};
+    const outcome = try plan(arena, testInput(true, &.{main}, &updates));
+    try testing.expectEqualStrings(main.path, outcome.refused.wider_slot);
+}
+
+test "switch on: a package with a wider slot refuses to replace a foreign binary" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "other\n" }, true), "other.conf");
+    const updates = [_]plan_types.EfiBinary{testUpdate(main, try image(arena, "v2", .wider_plain, false))};
+    const outcome = try plan(arena, testInput(true, &.{main}, &updates));
+    try testing.expectEqualStrings(main.path, outcome.refused.wider_slot);
+}
+
+test "switch off: a signed binary of the package's version is neither updated nor warned about" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const package = try image(arena, "v1", .plain, false);
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try test_support.fakeSign(arena, package), test_conf);
+    const updates = [_]plan_types.EfiBinary{testUpdate(main, package)};
+    try testing.expectEqualDeep(Planned{}, (try plan(arena, testInput(false, &.{main}, &updates))).ok);
+}
+
+test "switch off: an enrolled binary of the package's version is neither updated nor warned about" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const package = try image(arena, "v1", .plain, false);
+    const own = try efi_binary.withSlot(arena, package, efi_binary.slotOffset(efi_binary.readSlot(package)).?, &store.digestBytes("x"));
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", own, test_conf);
+    const updates = [_]plan_types.EfiBinary{testUpdate(main, package)};
+    var in = testInput(false, &.{main}, &updates);
+    in.final_conf = null;
+    try testing.expectEqualDeep(Planned{}, (try plan(arena, in)).ok);
+}
+
 test "switch on: a plain wider slot is handled like any plain binary" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
@@ -439,7 +501,14 @@ fn fuzzPlan(_: void, smith: *testing.Smith) anyerror!void {
         if (signed or slot == .enrolled or slot == .wider_enrolled) plain_esp = false;
         const binary = try testBinary(arena, path, bytes, reads[smith.index(reads.len)]);
         try limine.append(arena, binary);
-        if (smith.value(bool)) try updates.append(arena, testUpdate(binary, try image(arena, "v2", .plain, false)));
+        if (smith.value(bool)) {
+            const package = switch (smith.index(3)) {
+                0 => try image(arena, "v2", .plain, false),
+                1 => try image(arena, "v2", .wider_plain, false),
+                else => try efi_binary.unsignedImage(arena, bytes),
+            };
+            try updates.append(arena, testUpdate(binary, package));
+        }
     }
     const input_value: Input = .{
         .secure_boot = secure_boot,
@@ -451,21 +520,37 @@ fn fuzzPlan(_: void, smith: *testing.Smith) anyerror!void {
         .final_conf = if (smith.value(bool)) "final\n" else null,
     };
     switch (try plan(arena, input_value)) {
-        .refused => {},
+        .refused => try testing.expect(!plain_esp),
         .ok => |planned| {
             if (secure_boot) {
+                try expectEnrolledForText(input_value, planned);
                 try testing.expectEqual(@as(usize, 0), planned.efi_updates.len);
                 try testing.expectEqual(@as(usize, 0), planned.kept.len);
             } else {
                 try testing.expectEqual(@as(usize, 0), planned.interim.len);
                 try testing.expectEqual(@as(usize, 0), planned.final.len);
                 try testing.expectEqual(@as(usize, 0), planned.foreign.len);
-                try testing.expectEqual(updates.items.len, planned.efi_updates.len + planned.kept.len);
+                try testing.expect(updates.items.len >= planned.efi_updates.len + planned.kept.len);
                 if (plain_esp) try testing.expectEqualDeep(updates.items, planned.efi_updates);
             }
             for ([_][]const Write{ planned.interim, planned.final }) |writes| {
                 for (writes) |write| try testing.expect(!efi_binary.isSigned(write.bytes));
             }
         },
+    }
+}
+
+fn expectEnrolledForText(input_value: Input, planned: Planned) !void {
+    const text = input_value.final_conf orelse input_value.current_conf;
+    for (input_value.limine) |binary| {
+        if (!isEnrolled(binary.slot) or !readsLimenConf(binary, input_value.conf_path)) continue;
+        var bytes = binary.bytes;
+        for ([_][]const Write{ planned.interim, planned.final }) |writes| {
+            for (writes) |write| {
+                if (std.mem.eql(u8, write.path, binary.path)) bytes = write.bytes;
+            }
+        }
+        const at = efi_binary.slotOffset(efi_binary.readSlot(bytes)).?;
+        try testing.expectEqualStrings(&store.digestBytes(text), efi_binary.slotText(bytes, at));
     }
 }

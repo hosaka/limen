@@ -114,7 +114,7 @@ fn planOn(arena: Allocator, input: Input) Allocator.Error!Outcome {
         const rule: SlotRule = if (!enrolled) .untouched else if (reads_limen) .limen else .keep_own;
         if (rule == .keep_own) try foreign.append(arena, .{ .path = binary.path, .reads = binary.reads });
 
-        const final_text = input.final_conf orelse input.interim_conf orelse input.current_conf;
+        const final_text = input.final_conf orelse input.current_conf;
         const phases = [_]struct { text: ?[]const u8, writes: *std.ArrayList(Write) }{
             .{ .text = input.interim_conf, .writes = &interim },
             .{ .text = final_text, .writes = &final },
@@ -384,6 +384,19 @@ test "switch on: a package update lands once when the interim text writes it" {
     try testing.expectEqual(@as(usize, 1), planned.interim.len);
     try testing.expectEqual(@as(usize, 0), planned.final.len);
     try testing.expect(!planned.interim[0].enrolled);
+}
+
+test "switch on: a two-phase run without a final text enrolls for the current text" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const main = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "current\n" }, true), test_conf);
+    var in = testInput(true, &.{main}, &.{});
+    in.interim_conf = "interim\n";
+    in.final_conf = null;
+    const planned = (try plan(arena, in)).ok;
+    try expectSlotOf(planned.interim[0].bytes, "interim\n");
+    try expectSlotOf(planned.final[0].bytes, "current\n");
 }
 
 test "the slot gets the digest of the exact text" {

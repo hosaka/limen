@@ -1,0 +1,30 @@
+--- tree
+boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
+boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
+--- efi boot/EFI/limine/limine_x64.efi
+x64 limine old
+--- efi boot/EFI/BOOT/BOOTX64.EFI
+x64 limine old
+--- efi usr/share/limine/BOOTX64.EFI
+x64 limine new
+--- conf path
+boot/limine.conf
+--- command
+verify
+--- limine.conf
+timeout: 5
+${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
+
+# BEGIN limen kernels
+/CachyOS
+    comment: kernel 6.18.67_1
+    protocol: linux
+    path: boot():/vmlinuz-6.18.67_1
+    module_path: boot():/initramfs-6.18.67_1.img
+    cmdline: ${CMDLINE}
+# END limen kernels
+--- error
+--- stdout
+limen: /boot/EFI/BOOT/BOOTX64.EFI differs from /usr/share/limine/BOOTX64.EFI, the next sync replaces it
+limen: /boot/EFI/limine/limine_x64.efi differs from /usr/share/limine/BOOTX64.EFI, the next sync replaces it
+limen: checked 1 kernel and 2 EFI binaries: 2 problems, re-run with --repair

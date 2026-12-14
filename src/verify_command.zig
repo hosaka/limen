@@ -17,6 +17,7 @@ const snapshots = @import("snapshots.zig");
 const commands = @import("commands.zig");
 const limine_conf = @import("limine_conf.zig");
 const report = @import("report.zig");
+const plan_mod = @import("plan.zig");
 const verify_mod = @import("verify.zig");
 const test_support = @import("test_support.zig");
 
@@ -137,14 +138,14 @@ fn checkKernelFiles(ctx: *const Context, esp_root: []const layout.EspFile) Alloc
     return .{ .empty = empty.items, .kernels = versions.items.len };
 }
 
-const EfiFindings = struct { checks: []const verify_mod.EfiCheck, missing_dir: ?[]const u8 };
-const no_efi: EfiFindings = .{ .checks = &.{}, .missing_dir = null };
+const EfiFindings = struct { checks: []const verify_mod.EfiCheck, missing_dir: ?[]const u8, unreadable: []const plan_mod.Unreadable };
+const no_efi: EfiFindings = .{ .checks = &.{}, .missing_dir = null, .unreadable = &.{} };
 
 fn checkEfi(ctx: *const Context, target: state.Target, conf: state.Conf, failure: *state.ReadFailure) !EfiFindings {
-    const read = try state.readEfiBinaries(ctx.io, ctx.arena, target.root, target.root_display, conf, ctx.config.efi_dir, true, failure);
+    const read = try state.readEfiBinaries(ctx.io, ctx.arena, target, conf, ctx.config.efi_dir, true, failure);
     const checks = try ctx.arena.alloc(verify_mod.EfiCheck, read.binaries.len);
-    for (read.binaries, checks) |binary, *check| check.* = .{ .name = binary.name, .differs = binary.differs };
-    return .{ .checks = checks, .missing_dir = read.missing_dir };
+    for (read.binaries, checks) |binary, *check| check.* = .{ .path = binary.path, .source = binary.source, .differs = binary.differs };
+    return .{ .checks = checks, .missing_dir = read.missing_dir, .unreadable = read.unreadable };
 }
 
 pub fn readFindings(ctx: *const Context, target: state.Target, conf: ?state.Conf, env: snapshots.Environment, failure: *state.ReadFailure) !verify_mod.Findings {
@@ -158,15 +159,18 @@ pub fn readFindings(ctx: *const Context, target: state.Target, conf: ?state.Conf
     const kernel_files = try checkKernelFiles(ctx, esp_root);
     const check_efi = env.booted == .normal and ctx.config.update_efi;
     const efi: EfiFindings = if (check_efi) if (conf) |c| try checkEfi(ctx, target, c, failure) else no_efi else no_efi;
-    return .{ .store = checks, .empty = kernel_files.empty, .kernels = kernel_files.kernels, .efi = efi.checks, .efi_dir_missing = efi.missing_dir };
+    return .{
+        .store = checks,
+        .empty = kernel_files.empty,
+        .kernels = kernel_files.kernels,
+        .efi = efi.checks,
+        .efi_dir_missing = efi.missing_dir,
+        .efi_unreadable = efi.unreadable,
+    };
 }
 
-fn reportPaths(ctx: *const Context, target: state.Target) Allocator.Error!verify_mod.Paths {
-    return .{
-        .esp = std.mem.trimEnd(u8, target.esp_display, "/"),
-        .conf_dir = if (target.conf) |conf| std.fs.path.dirname(conf.display) orelse "" else "",
-        .efi_dir = std.mem.trimEnd(u8, try state.efiDirDisplay(ctx.arena, ctx.root_display, ctx.config.efi_dir), "/"),
-    };
+fn reportPaths(target: state.Target) verify_mod.Paths {
+    return .{ .esp = std.mem.trimEnd(u8, target.esp_display, "/") };
 }
 
 fn storeRepairable(ctx: *const Context, target: state.Target, env: snapshots.Environment) bool {
@@ -201,14 +205,12 @@ pub fn verify(ctx: *const Context, repair: bool) Exit {
         report.printReadFailure(ctx, err, read_failure);
         return .failure;
     };
-    const paths = reportPaths(ctx, target) catch {
-        report.printReadFailure(ctx, error.OutOfMemory, read_failure);
-        return .failure;
-    };
+    const paths = reportPaths(target);
     const repairable: verify_mod.Repairable = .{ .store = storeRepairable(ctx, target, env), .efi = env.booted == .normal };
     if (findings.efi_dir_missing) |dir| {
         ctx.err.print("limen: warning: efi_dir {s} does not exist, the EFI binary was not checked\n", .{dir}) catch {};
     }
+    report.warnEfiUnreadable(ctx.err, findings.efi_unreadable);
     verify_mod.writeReport(ctx.out, findings, paths, repairable) catch return .failure;
     return if (verify_mod.problemCount(findings) > 0) .failure else .ok;
 }
@@ -260,7 +262,7 @@ const RepairJob = struct {
         const restore_preface = restorePreface(ctx.arena, target, plan.restores, left) catch return report.failOutOfMemory(ctx, outcome);
         const exit = report.finish(ctx, target, conf, input, planned.largest, plan, restore_preface, outcome);
         if (exit == .failure or left == 0) return exit;
-        const paths = reportPaths(ctx, target) catch return report.failOutOfMemory(ctx, outcome);
+        const paths = reportPaths(target);
         if (!records_planned and verify_mod.storeProblems(findings) > 0) {
             ctx.out.print("limen: {s}, so the store was left as it is\n", .{storeLeftReason(ctx, env, conf)}) catch {};
         }
@@ -360,21 +362,8 @@ test "the report prints store paths like the repair does when the ESP is the roo
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var out: Io.Writer.Allocating = .init(arena);
-    var err: Io.Writer.Allocating = .init(arena);
-    const ctx: Context = .{
-        .io = testing.io,
-        .arena = arena,
-        .root = tmp.dir,
-        .root_display = "",
-        .config = .{},
-        .dry_run = false,
-        .verbose = false,
-        .out = &out.writer,
-        .err = &err.writer,
-    };
     const target: state.Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/", .conf = null };
-    const paths = try reportPaths(&ctx, target);
+    const paths = reportPaths(target);
     const repair_path = try state.espDisplayPath(arena, target, "limen/store/x");
     const report_path = try std.fmt.allocPrint(arena, "{s}/limen/store/x", .{paths.esp});
     try testing.expectEqualStrings("/limen/store/x", repair_path);

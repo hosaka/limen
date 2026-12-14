@@ -268,7 +268,7 @@ fn expectFailure(steps: Steps, expected: []const u8) !void {
         .out = &out.writer,
         .err = &err.writer,
     };
-    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf", .esp_path = "EFI/limine/limine.conf" };
     const target: state.Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = conf };
     const digest: @FieldType(restore.Copy, "digest") = @splat('0');
     const copies = [_]restore.Copy{

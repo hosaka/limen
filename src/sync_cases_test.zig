@@ -28,21 +28,25 @@ const section_prefix = "--- ";
 const file_section_prefix = "file ";
 const bzimage_section_prefix = "bzimage ";
 const initramfs_section_prefix = "initramfs ";
+const efi_section_prefix = "efi ";
 const expected_file_prefix = "expected ";
 
 // A case file is a list of sections, each started by a "--- name" line: tree (files, one per line, "path <<< content"
-// or a trailing "/" for a directory), "file <path>" (a file whose content is the whole section), "bzimage <path>" (a boot image of the kernel version in
-// the section's first line), "initramfs <path>" (an initramfs image built from "archive" and member lines), config,
-// limine.conf (input), mountinfo and cmdline (the running system; without both the root is not the running
-// system), space ("<free> <total>" of the ESP in bytes), command (the command line after "limen", default sync), stdin
-// (makes stdin a terminal that holds the section's text, without it stdin is not a terminal), expected (final
-// limine.conf), error (stderr of a failing run, which changes nothing unless expected is given too), exit (the first
-// run's exit code, by default 1 with error and 0 without), "expected <path>" (a file's content after the first run),
-// stdout and stderr of the first run, log (the first run's log line without its timestamp; empty when the run logs
-// nothing), remaining (every file under boot/limen after the first run, sorted), absent (paths, one per line, that no
-// longer exist after the first run) and "top level" (the btrfs top level a rollback finds in top/, one fact per line:
-// "subvolume <path> <id>", "directory <path>" or "default <id>", of which each run sees those whose path exists under
-// top/).
+// or a trailing "/" for a directory), "file <path>" (a file whose content is the whole section), "bzimage <path>" (a
+// boot image of the kernel version in the section's first line), "initramfs <path>" (an initramfs image built from
+// "archive" and member lines), "efi <path>" (a PE image from the line "<x64|ia32|aa64> <limine|other> <tag>", which
+// limine makes a Limine binary, and the same line gives the same bytes), config, limine.conf (input), "conf path"
+// (where limine.conf goes and is read back from, relative to the root, by default boot/EFI/limine/limine.conf),
+// mountinfo and cmdline (the running system; without both the root is not the running system), space ("<free> <total>"
+// of the ESP in bytes), command (the command line after "limen", default sync), stdin (makes stdin a terminal that
+// holds the section's text, without it stdin is not a terminal), expected (final limine.conf), error (stderr of a
+// failing run, which changes nothing unless expected is given too), exit (the first run's exit code, by default 1 with
+// error and 0 without), "expected <path>" (a file's content after the first run), "expected efi <path>" (a file that
+// holds the PE image of the section's line after the first run), stdout and stderr of the first run, log (the first
+// run's log line without its timestamp; empty when the run logs nothing), remaining (every file under boot/limen after
+// the first run, sorted), absent (paths, one per line, that no longer exist after the first run) and "top level" (the
+// btrfs top level a rollback finds in top/, one fact per line: "subvolume <path> <id>", "directory <path>" or "default
+// <id>", of which each run sees those whose path exists under top/).
 const File = struct { path: []const u8, content: []const u8 };
 
 const Case = struct {
@@ -51,6 +55,7 @@ const Case = struct {
     expected_files: []const File = &.{},
     config: ?[]const u8 = null,
     limine_conf: ?[]const u8 = null,
+    conf_path: []const u8 = test_support.conf_path,
     mountinfo: ?[]const u8 = null,
     cmdline: ?[]const u8 = null,
     space: ?[]const u8 = null,
@@ -113,6 +118,18 @@ fn initramfsFromSection(arena: Allocator, content: []const u8) !([]u8) {
     return test_support.initramfsImage(arena, parts.items);
 }
 
+const Machine = enum(u16) { x64 = 0x8664, ia32 = 0x014c, aa64 = 0xaa64 };
+const EfiKind = enum { limine, other };
+
+fn efiFromSection(arena: Allocator, content: []const u8) ![]u8 {
+    var words = std.mem.tokenizeAny(u8, content, " \t\n");
+    const machine = std.meta.stringToEnum(Machine, words.next() orelse "") orelse return error.InvalidCaseEfi;
+    const kind = std.meta.stringToEnum(EfiKind, words.next() orelse "") orelse return error.InvalidCaseEfi;
+    const tag = words.next() orelse return error.InvalidCaseEfi;
+    if (words.next() != null) return error.InvalidCaseEfi;
+    return test_support.peImage(arena, @backingInt(machine), kind == .limine, tag);
+}
+
 fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const u8, content: []const u8) !void {
     if (std.mem.startsWith(u8, name, file_section_prefix)) {
         try files.input.append(arena, .{ .path = name[file_section_prefix.len..], .content = content });
@@ -123,6 +140,11 @@ fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const 
     } else if (std.mem.startsWith(u8, name, initramfs_section_prefix)) {
         const image = try initramfsFromSection(arena, content);
         try files.input.append(arena, .{ .path = name[initramfs_section_prefix.len..], .content = image });
+    } else if (std.mem.startsWith(u8, name, efi_section_prefix)) {
+        try files.input.append(arena, .{ .path = name[efi_section_prefix.len..], .content = try efiFromSection(arena, content) });
+    } else if (std.mem.startsWith(u8, name, expected_file_prefix ++ efi_section_prefix)) {
+        const path = name[expected_file_prefix.len + efi_section_prefix.len ..];
+        try files.expected.append(arena, .{ .path = path, .content = try efiFromSection(arena, content) });
     } else if (std.mem.startsWith(u8, name, expected_file_prefix)) {
         try files.expected.append(arena, .{ .path = name[expected_file_prefix.len..], .content = content });
     } else if (std.mem.eql(u8, name, "tree")) {
@@ -131,6 +153,8 @@ fn setSection(arena: Allocator, result: *Case, files: *CaseFiles, name: []const 
         result.config = content;
     } else if (std.mem.eql(u8, name, "limine.conf")) {
         result.limine_conf = content;
+    } else if (std.mem.eql(u8, name, "conf path")) {
+        result.conf_path = std.mem.trimEnd(u8, content, "\n");
     } else if (std.mem.eql(u8, name, "mountinfo")) {
         result.mountinfo = content;
     } else if (std.mem.eql(u8, name, "cmdline")) {
@@ -392,7 +416,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     try root.createDirPath(testing.io, "top");
     for (case.files) |file| try test_support.writeFile(root, file.path, file.content);
     const input = case.limine_conf orelse return error.MissingLimineConf;
-    try test_support.writeFile(root, test_support.conf_path, input);
+    try test_support.writeFile(root, case.conf_path, input);
 
     if ((case.mountinfo == null) != (case.cmdline == null)) return error.MountinfoWithoutCmdline;
     var setup: Setup = .{
@@ -412,7 +436,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     const initial_tree = try snapshotTree(arena, root);
     const initial_store_bytes = (try listTree(arena, root, store_path, false)).file_bytes;
     const first = try run(arena, root, setup);
-    const final_conf = try readAll(arena, root, test_support.conf_path);
+    const final_conf = try readAll(arena, root, case.conf_path);
 
     if (case.@"error") |expected_error| {
         try testing.expectEqual(expected_exit orelse .failure, first.exit);
@@ -445,7 +469,7 @@ fn runCase(arena: Allocator, case: Case) !void {
     try testing.expectEqualStrings(expected, final_conf);
     if (dry_run) try testing.expectEqualStrings(initial_tree, try snapshotTree(arena, root));
     if (!std.mem.eql(u8, expected, input)) {
-        try testing.expectEqualStrings(input, try readAll(arena, root, test_support.conf_path ++ ".old"));
+        try testing.expectEqualStrings(input, try readAll(arena, root, try std.mem.concat(arena, u8, &.{ case.conf_path, ".old" })));
     }
     if (case.stdout) |stdout| try testing.expectEqualStrings(stdout, first.out);
     for (case.expected_files) |file| try testing.expectEqualStrings(file.content, try readAll(arena, root, file.path));

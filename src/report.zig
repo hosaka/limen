@@ -332,7 +332,7 @@ pub fn printPlanned(
     plan: plan_mod.Plan,
     preface: Preface,
 ) void {
-    printPlannedActions(ctx, target, conf, input, plan, preface);
+    printPlannedActions(ctx, target, input, plan, preface);
     if (plan.new_conf) |new_conf| {
         ctx.out.print("limen: {s} would change to:\n{s}", .{ conf.display, new_conf }) catch {};
     } else {
@@ -344,17 +344,13 @@ pub fn printPlanned(
 pub fn printPlannedActions(
     ctx: *const Context,
     target: state.Target,
-    conf: state.Conf,
     input: plan_mod.SyncInput,
     plan: plan_mod.Plan,
     preface: Preface,
 ) void {
     ctx.out.writeAll(preface.planned) catch {};
     printInputWarnings(ctx, target, input);
-    const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
-    for (plan.efi_updates) |binary| {
-        ctx.out.print("limen: would update {s}/{s} from {s}\n", .{ conf_dir_display, binary.name, binary.source }) catch {};
-    }
+    printEfiUpdates(ctx, target, "would update", plan.efi_updates);
     printDefaultKernel(ctx, plan);
     printPlannedRemovals(ctx.arena, ctx.out, target, plan) catch {};
 }
@@ -370,7 +366,7 @@ pub fn failExecution(
     outcome: *Outcome,
 ) Exit {
     if (!preface.shown) printInputWarnings(ctx, target, input);
-    printUpdatedEfi(ctx, std.fs.path.dirname(conf.display) orelse "", plan.efi_updates[0..failure.efi_written]);
+    printEfiUpdates(ctx, target, "updated", plan.efi_updates[0..failure.efi_written]);
     if (failure.deleting or failure.interim) printDrops(ctx.out, plan.drops) catch {};
     return failWrite(ctx, outcome, conf, failure, preface);
 }
@@ -389,7 +385,7 @@ pub fn printDone(
         ctx.out.writeAll(preface.repeated) catch {};
         printInputWarnings(ctx, target, input);
     }
-    printUpdatedEfi(ctx, std.fs.path.dirname(conf.display) orelse "", plan.efi_updates);
+    printEfiUpdates(ctx, target, "updated", plan.efi_updates);
     if (!preface.shown) printDefaultKernel(ctx, plan);
     printDrops(ctx.out, plan.drops) catch {};
     printSnapshotSummary(ctx.out, plan) catch {};
@@ -476,6 +472,14 @@ fn printInputWarnings(ctx: *const Context, target: state.Target, input: plan_mod
     if (input.efi_dir_missing) |dir| {
         ctx.err.print("limen: warning: efi_dir {s} does not exist, the EFI binary was not updated\n", .{dir}) catch {};
     }
+    warnEfiUnreadable(ctx.err, input.efi_unreadable);
+}
+
+pub fn warnEfiUnreadable(w: *Io.Writer, unreadable: []const plan_mod.Unreadable) void {
+    for (unreadable) |entry| switch (entry.kind) {
+        .file => w.print("limen: warning: could not read {s} ({s}), it was not checked for Limine\n", .{ entry.path, reason(entry.err) }) catch {},
+        .directory => w.print("limen: warning: could not list {s} ({s}), its files were not checked for Limine\n", .{ entry.path, reason(entry.err) }) catch {},
+    };
 }
 
 pub fn dropReasonText(drop_reason: snapshots.DropReason) []const u8 {
@@ -615,9 +619,10 @@ fn logOutcome(arena: Allocator, prefix: []const u8, plan: plan_mod.Plan, conf_st
     return text.written();
 }
 
-fn printUpdatedEfi(ctx: *const Context, conf_dir_display: []const u8, binaries: []const plan_mod.EfiBinary) void {
+fn printEfiUpdates(ctx: *const Context, target: state.Target, verb: []const u8, binaries: []const plan_mod.EfiBinary) void {
     for (binaries) |binary| {
-        ctx.out.print("limen: updated {s}/{s} from {s}\n", .{ conf_dir_display, binary.name, binary.source }) catch {};
+        const path = state.espDisplayPath(ctx.arena, target, binary.path) catch binary.path;
+        ctx.out.print("limen: {s} {s} from {s}\n", .{ verb, path, binary.source }) catch {};
     }
 }
 
@@ -632,6 +637,20 @@ fn printDefaultKernel(ctx: *const Context, plan: plan_mod.Plan) void {
         ctx.out.print("{s}{s}", .{ if (i == 0) "" else ", ", kernel.version }) catch {};
     }
     ctx.out.writeAll("\n") catch {};
+}
+
+test "an unreadable file or directory met while looking for Limine gets a warning of its own" {
+    var aw: Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    warnEfiUnreadable(&aw.writer, &.{
+        .{ .path = "/boot/EFI/Microsoft/Boot/bootmgfw.efi", .kind = .file, .err = error.InputOutput },
+        .{ .path = "/boot/EFI/Vendor", .kind = .directory, .err = error.AccessDenied },
+    });
+    try testing.expectEqualStrings(
+        "limen: warning: could not read /boot/EFI/Microsoft/Boot/bootmgfw.efi (input/output error), it was not checked for Limine\n" ++
+            "limen: warning: could not list /boot/EFI/Vendor (permission denied), its files were not checked for Limine\n",
+        aw.written(),
+    );
 }
 
 test "a btrfs root whose subvolume path cannot go into rootflags gets the placeholder" {
@@ -792,7 +811,7 @@ test "a failed directory sync is worded as a sync, not a deletion" {
         .out = &out.writer,
         .err = &err.writer,
     };
-    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf", .esp_path = "EFI/limine/limine.conf" };
     const failure: execute_mod.Failure = .{
         .path = "/boot/limen/store",
         .err = error.ReadOnlyFileSystem,
@@ -833,7 +852,7 @@ fn expectRenamedFailure(path: []const u8, interim: bool, expected: []const u8) !
         .out = &out.writer,
         .err = &err.writer,
     };
-    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf", .esp_path = "EFI/limine/limine.conf" };
     const failure: execute_mod.Failure = .{
         .path = path,
         .err = error.InputOutput,

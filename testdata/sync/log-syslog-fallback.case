@@ -8,8 +8,10 @@ usr/lib/modules/6.18.26_1/kernel/
 etc/os-release <<< PRETTY_NAME="Void Linux"
 run/
 var/log/
-boot/EFI/limine/BOOTX64.EFI <<< old
-usr/share/limine/BOOTX64.EFI <<< new
+--- efi boot/EFI/limine/BOOTX64.EFI
+x64 limine old
+--- efi usr/share/limine/BOOTX64.EFI
+x64 limine new
 --- config
 log = syslog
 --- limine.conf

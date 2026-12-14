@@ -8,6 +8,7 @@ const layout = @import("layout.zig");
 const snapshots = @import("snapshots.zig");
 const join = @import("join.zig");
 const list = @import("list.zig");
+const plan = @import("plan.zig");
 const fuzz_support = @import("fuzz_support.zig");
 
 pub const StoreState = enum { intact, damaged, missing };
@@ -23,9 +24,17 @@ pub const Named = struct {
 pub const Source = struct { name: []const u8, size: u64 };
 pub const StoreCheck = struct { file: Named, state: StoreState, size: u64, source: ?Source = null };
 pub const EmptyFile = struct { name: []const u8, role: layout.FileRole };
-pub const EfiCheck = struct { name: []const u8, differs: bool };
-pub const Findings = struct { store: []const StoreCheck, empty: []const EmptyFile, kernels: usize, efi: []const EfiCheck, efi_dir_missing: ?[]const u8 = null };
-pub const Paths = struct { esp: []const u8, conf_dir: []const u8, efi_dir: []const u8 };
+/// `path` is relative to the ESP, and `source` is the display path of the packaged binary it is compared with.
+pub const EfiCheck = struct { path: []const u8, source: []const u8, differs: bool };
+pub const Findings = struct {
+    store: []const StoreCheck,
+    empty: []const EmptyFile,
+    kernels: usize,
+    efi: []const EfiCheck,
+    efi_dir_missing: ?[]const u8 = null,
+    efi_unreadable: []const plan.Unreadable = &.{},
+};
+pub const Paths = struct { esp: []const u8 };
 pub const Repairable = struct { store: bool, efi: bool };
 pub const Repair = struct { damaged: []const []const u8, restorable: []const snapshots.NewFile };
 
@@ -153,7 +162,7 @@ fn writeEmptyLines(w: *Io.Writer, findings: Findings, paths: Paths) Io.Writer.Er
 fn writeEfiLines(w: *Io.Writer, findings: Findings, paths: Paths) Io.Writer.Error!void {
     for (findings.efi) |check| {
         if (!check.differs) continue;
-        try w.print("limen: {s}/{s} differs from {s}/{s}, the next sync replaces it\n", .{ paths.conf_dir, check.name, paths.efi_dir, check.name });
+        try w.print("limen: {s}/{s} differs from {s}, the next sync replaces it\n", .{ paths.esp, check.path, check.source });
     }
 }
 
@@ -244,7 +253,8 @@ fn render(findings: Findings, repairable: Repairable) ![]const u8 {
 }
 
 const all_repairable: Repairable = .{ .store = true, .efi = true };
-const test_paths: Paths = .{ .esp = "/boot", .conf_dir = "/boot/EFI/limine", .efi_dir = "/usr/share/limine" };
+const test_paths: Paths = .{ .esp = "/boot" };
+const differing_efi: EfiCheck = .{ .path = "EFI/limine/BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .differs = true };
 const store_name = "0123456789abcdef0123456789abcdef";
 
 test "a store file several records share is listed once with all their snapshots" {
@@ -297,7 +307,7 @@ test "the report names each problem and what can restore it" {
             .{ .name = "vmlinuz-6.18.66_1", .role = .vmlinuz },
         },
         .kernels = 2,
-        .efi = &.{.{ .name = "BOOTX64.EFI", .differs = true }},
+        .efi = &.{differing_efi},
     };
     const out = try render(findings, all_repairable);
     defer testing.allocator.free(out);
@@ -313,18 +323,25 @@ test "the report names each problem and what can restore it" {
     );
 }
 
-test "the report names a configured efi_dir" {
+test "the report names each differing binary by its ESP path and the packaged binary" {
     const findings: Findings = .{
         .store = &.{},
         .empty = &.{},
         .kernels = 1,
-        .efi = &.{.{ .name = "BOOTX64.EFI", .differs = true }},
+        .efi = &.{
+            .{ .path = "EFI/BOOT/BOOTX64.EFI", .source = "/opt/limine/bin/BOOTX64.EFI", .differs = true },
+            .{ .path = "EFI/BOOT/BOOTIA32.EFI", .source = "/opt/limine/bin/BOOTIA32.EFI", .differs = false },
+            .{ .path = "EFI/limine/limine_x64.efi", .source = "/opt/limine/bin/BOOTX64.EFI", .differs = true },
+        },
     };
-    var aw: Io.Writer.Allocating = .init(testing.allocator);
-    defer aw.deinit();
-    const paths: Paths = .{ .esp = "/boot", .conf_dir = "/boot/EFI/limine", .efi_dir = "/opt/limine/bin" };
-    try writeReport(&aw.writer, findings, paths, all_repairable);
-    try testing.expect(std.mem.find(u8, aw.written(), "differs from /opt/limine/bin/BOOTX64.EFI, the next sync replaces it\n") != null);
+    const out = try render(findings, all_repairable);
+    defer testing.allocator.free(out);
+    try testing.expectEqualStrings(
+        "limen: /boot/EFI/BOOT/BOOTX64.EFI differs from /opt/limine/bin/BOOTX64.EFI, the next sync replaces it\n" ++
+            "limen: /boot/EFI/limine/limine_x64.efi differs from /opt/limine/bin/BOOTX64.EFI, the next sync replaces it\n" ++
+            "limen: checked 1 kernel and 3 EFI binaries: 2 problems, re-run with --repair\n",
+        out,
+    );
 }
 
 test "the report lists several snapshots and kernels of one store file" {
@@ -382,7 +399,7 @@ test "only problems that --repair can fix suggest it" {
 }
 
 test "an EFI difference suggests --repair where it can act, a store problem only where records can be restored" {
-    const efi_only: Findings = .{ .store = &.{}, .empty = &.{}, .kernels = 0, .efi = &.{.{ .name = "BOOTX64.EFI", .differs = true }} };
+    const efi_only: Findings = .{ .store = &.{}, .empty = &.{}, .kernels = 0, .efi = &.{differing_efi} };
     const suggested = try render(efi_only, .{ .store = false, .efi = true });
     defer testing.allocator.free(suggested);
     try testing.expectStringEndsWith(suggested, "1 EFI binary: 1 problem, re-run with --repair\n");
@@ -495,7 +512,7 @@ fn fuzzReport(_: void, smith: *testing.Smith) anyerror!void {
     const efi = try arena.alloc(EfiCheck, smith.valueRangeAtMost(u8, 0, 3));
     var differing: usize = 0;
     for (efi) |*check| {
-        check.* = .{ .name = "BOOTX64.EFI", .differs = smith.value(bool) };
+        check.* = .{ .path = "EFI/BOOT/BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .differs = smith.value(bool) };
         if (check.differs) differing += 1;
     }
     const findings: Findings = .{ .store = checks, .empty = empty, .kernels = smith.valueRangeAtMost(u8, 0, 3), .efi = efi };

@@ -57,7 +57,7 @@ pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf,
         // A replaced file must be gone before its restore is copied, which only the two-phase order does.
         std.debug.assert(p.store_replaces.len == 0);
         try writeStore(io, arena, target, p, failure);
-        try writeEfi(io, arena, conf, p, failure);
+        try writeEfi(io, arena, target, p, failure);
         if (p.new_conf) |new_conf| try replaceConf(io, arena, conf, p.current_conf, new_conf, true, failure);
         try deleteUnreferenced(io, arena, target, p, failure);
     }
@@ -73,7 +73,7 @@ pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf,
 // entries without naming the new ones yet, the files it no longer names are deleted, and only then are the new
 // files copied and named. limine.conf never names a missing file in between (invariant 12.1.3).
 fn executeFreeingFirst(io: Io, arena: Allocator, target: state.Target, conf: state.Conf, p: plan.Plan, interim: []const u8, failure: *Failure) error{Failed}!void {
-    try writeEfi(io, arena, conf, p, failure);
+    try writeEfi(io, arena, target, p, failure);
     const interim_written = !std.mem.eql(u8, interim, p.current_conf);
     if (interim_written) {
         try replaceConf(io, arena, conf, p.current_conf, interim, true, failure);
@@ -104,17 +104,24 @@ fn writeStore(io: Io, arena: Allocator, target: state.Target, p: plan.Plan, fail
 }
 
 // Binaries land before limine.conf so an interrupted run never leaves a new conf paired with old binaries.
-fn writeEfi(io: Io, arena: Allocator, conf: state.Conf, p: plan.Plan, failure: *Failure) error{Failed}!void {
-    const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
+fn writeEfi(io: Io, arena: Allocator, target: state.Target, p: plan.Plan, failure: *Failure) error{Failed}!void {
     for (p.efi_updates) |binary| {
         var renamed = false;
-        esp.writeAtomic(io, conf.dir, binary.name, binary.package_bytes, &renamed) catch |err| {
+        writeBinary(io, target.esp, binary, &renamed) catch |err| {
             failure.renamed = renamed;
             if (renamed) failure.efi_written += 1;
-            return fail(failure, arena, &.{ conf_dir_display, "/", binary.name }, err);
+            return failAt(failure, arena, target, binary.path, err);
         };
         failure.efi_written += 1;
     }
+}
+
+// The write goes through the binary's own directory, as only a sync of that directory makes the rename durable.
+fn writeBinary(io: Io, esp_dir: Io.Dir, binary: plan.EfiBinary, renamed: *bool) !void {
+    // A directory fsync needs a real handle, which on this platform means opening it with iterate.
+    var dir = try esp_dir.openDir(io, std.fs.path.dirname(binary.path) orelse ".", .{ .iterate = true });
+    defer dir.close(io);
+    try esp.writeAtomic(io, dir, std.fs.path.basename(binary.path), binary.package_bytes, renamed);
 }
 
 fn replaceConf(io: Io, arena: Allocator, conf: state.Conf, old_text: []const u8, new_text: []const u8, backup: bool, failure: *Failure) error{Failed}!void {
@@ -331,7 +338,7 @@ fn testTarget(tmp: *testing.TmpDir) state.Target {
         .root_display = "",
         .esp = tmp.dir,
         .esp_display = "/boot",
-        .conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = test_conf_display },
+        .conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = test_conf_display, .esp_path = "EFI/limine/limine.conf" },
     };
 }
 
@@ -346,20 +353,27 @@ test "EFI first, then the backup, then the new limine.conf" {
     defer tmp.cleanup();
     const io = testing.io;
     try tmp.dir.writeFile(io, .{ .sub_path = "limine.conf", .data = "old\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "BOOTX64.EFI", .data = "efi-old" });
+    try test_support.writeFile(tmp.dir, "EFI/BOOT/BOOTX64.EFI", "efi-old");
     const target = testTarget(&tmp);
-    const efi = [_]plan.EfiBinary{.{ .name = "BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .package_bytes = "efi-new", .differs = true }};
+    const efi = [_]plan.EfiBinary{.{ .path = "EFI/BOOT/BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .package_bytes = "efi-new", .differs = true }};
     var failure: Failure = undefined;
     try execute(io, arena_state.allocator(), target, target.conf.?, testPlan(&efi, "new\n"), &failure);
 
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("new\n", try tmp.dir.readFile(io, "limine.conf", &buf));
     try testing.expectEqualStrings("old\n", try tmp.dir.readFile(io, "limine.conf.old", &buf));
-    try testing.expectEqualStrings("efi-new", try tmp.dir.readFile(io, "BOOTX64.EFI", &buf));
-    var it = tmp.dir.iterate();
+    try testing.expectEqualStrings("efi-new", try tmp.dir.readFile(io, "EFI/BOOT/BOOTX64.EFI", &buf));
+    try testing.expectEqual(3, try countEntries(tmp.dir, "."));
+    try testing.expectEqual(1, try countEntries(tmp.dir, "EFI/BOOT"));
+}
+
+fn countEntries(dir: Io.Dir, path: []const u8) !usize {
+    var sub = try dir.openDir(testing.io, path, .{ .iterate = true });
+    defer sub.close(testing.io);
+    var it = sub.iterate();
     var count: usize = 0;
-    while (try it.next(io)) |_| count += 1;
-    try testing.expectEqual(3, count);
+    while (try it.next(testing.io)) |_| count += 1;
+    return count;
 }
 
 test "nothing to do touches nothing" {
@@ -383,10 +397,10 @@ test "a failed EFI update leaves limine.conf unchanged" {
     const io = testing.io;
     try tmp.dir.writeFile(io, .{ .sub_path = "limine.conf", .data = "old\n" });
     const target = testTarget(&tmp);
-    const efi = [_]plan.EfiBinary{.{ .name = "missing/BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .package_bytes = "efi-new", .differs = true }};
+    const efi = [_]plan.EfiBinary{.{ .path = "EFI/missing/BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .package_bytes = "efi-new", .differs = true }};
     var failure: Failure = undefined;
     try testing.expectError(error.Failed, execute(io, arena_state.allocator(), target, target.conf.?, testPlan(&efi, "new\n"), &failure));
-    try testing.expectEqualStrings("/boot/EFI/limine/missing/BOOTX64.EFI", failure.path);
+    try testing.expectEqualStrings("/boot/EFI/missing/BOOTX64.EFI", failure.path);
     try testing.expect(!failure.conf_replaced);
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("old\n", try tmp.dir.readFile(io, "limine.conf", &buf));
@@ -420,7 +434,7 @@ test "a failed backup after an EFI update counts the written binary" {
     try tmp.dir.writeFile(io, .{ .sub_path = "BOOTX64.EFI", .data = "efi-old" });
     try tmp.dir.createDir(io, "limine.conf.old", .default_dir);
     const target = testTarget(&tmp);
-    const efi = [_]plan.EfiBinary{.{ .name = "BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .package_bytes = "efi-new", .differs = true }};
+    const efi = [_]plan.EfiBinary{.{ .path = "BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .package_bytes = "efi-new", .differs = true }};
     var failure: Failure = undefined;
     try testing.expectError(error.Failed, execute(io, arena_state.allocator(), target, target.conf.?, testPlan(&efi, "new\n"), &failure));
     try testing.expectEqualStrings(test_conf_display ++ ".old", failure.path);

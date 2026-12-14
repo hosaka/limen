@@ -69,7 +69,8 @@ These upstream features are deliberately left out. Some are listed in [Later](#1
 - Parsing and rewriting arbitrary limine.conf content: the upstream config tree parser, machine-id based
   entry targeting, entry sorting, multiple distributions sharing one limine.conf.
 - Installing or registering Limine: `limine-install`, `efibootmgr` boot entries, the fallback loader at
-  `\EFI\BOOT\BOOTX64.EFI`. limen never writes EFI variables.
+  `\EFI\BOOT\BOOTX64.EFI`. limen never writes EFI variables. It does update the Limine binaries that are already
+  on the ESP, the fallback loader included ([section 6.4](#64-efi-binaries)).
 - Adding other systems to the menu itself. `scan` reads the firmware's boot entries and prints Limine entries for the
   user to paste ([section 6.5](#65-entries-for-other-systems)).
 - Unified kernel images (UKIs).
@@ -310,9 +311,9 @@ root privileges or real ESP needed.
 
 ### 5.3 State on the ESP
 
-limen owns `<esp>/limen/` and nothing else on the ESP, apart from the marker blocks in limine.conf,
-`BOOT*.EFI` next to limine.conf, and (only in `restore-kernels` and the three forms of `rollback`) kernel files in the
-ESP root.
+limen owns `<esp>/limen/` and nothing else on the ESP, apart from the marker blocks in limine.conf, the Limine
+binaries under `EFI/` and next to limine.conf ([section 6.4](#64-efi-binaries)), and (only in `restore-kernels` and
+the three forms of `rollback`) kernel files in the ESP root.
 
 ```
 /boot/limen/
@@ -524,15 +525,67 @@ It is described in [section 10](#10-command-line-interface).
 
 If anything fails before step 3 completes, limine.conf is unchanged and limen says so.
 
-### 6.4 EFI binary
+### 6.4 EFI binaries
 
-As the current hook does: for every `BOOT*.EFI` next to limine.conf, if `<efi_dir>/<same name>` (`efi_dir`,
-default `/usr/share/limine`) exists and differs, replace it atomically (temporary file in the same directory, then rename, synced as in
-[section 6.3](#63-writing)) and report it.
-A configured `efi_dir` that does not exist gets the warning `limen: warning: efi_dir <path> does not exist, the EFI
-binary was not updated`, and the rest of the sync goes on.
-This runs on every `sync` (config `update_efi = yes`, the default). Without a fallback loader, a half-written
-`BOOTX64.EFI` would leave the machine unbootable, so the atomic replace is not optional.
+limen keeps every Limine binary on the ESP equal to the one the limine package ships, wherever it sits and with no
+setting. That covers a Limine next to limine.conf, as at `EFI/limine/BOOTX64.EFI`, and one elsewhere under `EFI/`,
+such as `EFI/limine/limine_x64.efi` and the fallback loader `EFI/BOOT/BOOTX64.EFI` with limine.conf at the ESP root.
+
+**Candidates.** Every regular file whose name ends in `.efi`, ignoring ASCII case:
+
+- in limine.conf's directory
+- anywhere under `<esp>/EFI/`, at any depth
+
+A directory is listed once, also when limine.conf sits under `EFI/`, and an ESP without `EFI/` is no error. Files
+outside these places are left alone, limen's store included. A file larger than the read limit for EFI binaries
+(16 MiB) is no candidate, and is not read.
+
+**Recognising Limine.** A file is a Limine binary when:
+
+- it is a PE image: `MZ` at offset 0, and `PE\0\0` at the offset in the u32 at 0x3C, inside the file
+- it contains `++CONFIG_B2SUM_SIGNATURE++`, the marker `limine enroll-config` writes the config hash after. The
+  marker stays in an enrolled binary.
+
+Its CPU type is the COFF `Machine` field, the u16 right after `PE\0\0`.
+
+**Packaged binaries.** The `.efi` files directly in `efi_dir` (default `/usr/share/limine`) that are Limine binaries,
+keyed by CPU type. When two have the same CPU type, the first by name wins, as Limine ships one per type. A packaged
+file that cannot be read fails the run, naming it. Without any packaged Limine binary there is nothing to pair, and
+the ESP is not looked at.
+
+**Update.** Each installed Limine binary whose CPU type has a packaged binary is replaced when their bytes differ. The
+replace is atomic: a temporary file in the binary's own directory, then a rename, synced as in
+[section 6.3](#63-writing). The binaries land before limine.conf. Without a fallback loader, a half-written binary
+would leave the machine unbootable, so the atomic replace is not optional. An installed Limine binary with no packaged
+binary of its type is left alone, silently, and so is every file that is not Limine, such as Windows' boot manager or
+shim.
+
+**Messages.** Each replaced binary is reported with its ESP path and the packaged file, in path order:
+
+```
+limen: updated /boot/EFI/BOOT/BOOTX64.EFI from /usr/share/limine/BOOTX64.EFI
+limen: updated /boot/EFI/limine/limine_x64.efi from /usr/share/limine/BOOTX64.EFI
+```
+
+A dry run says `would update` instead.
+
+**Files that cannot be read.** The candidates include Windows' and other vendors' files, and a damaged one must not
+block every kernel hook. A candidate that cannot be read, or a directory that cannot be listed, gets a warning in
+every command, and the run goes on:
+
+```
+limen: warning: could not read /boot/EFI/Microsoft/Boot/bootmgfw.efi (input/output error), it was not checked for Limine
+limen: warning: could not list /boot/EFI/Vendor (permission denied), its files were not checked for Limine
+```
+
+**Settings.** This runs on every `sync`, kernel hook and snapper plugin run, with `update_efi = yes`, the default.
+`update_efi = no` turns it all off. A configured `efi_dir` that does not exist gets the warning `limen: warning:
+efi_dir <path> does not exist, the EFI binary was not updated`, and the rest of the sync goes on. A missing default
+`efi_dir` is quiet.
+
+**What it costs.** Each run reads every `.efi` under `EFI/`, which on an ESP shared with Windows is a few MB. Several
+Linux systems sharing one ESP, each with its own Limine, would all get this system's Limine. One Limine per ESP is the
+usual case, and several distributions sharing one limine.conf is a non-goal ([section 1](#non-goals)).
 
 ### 6.5 Entries for other systems
 
@@ -1129,11 +1182,15 @@ damage earlier, and `verify --repair` fixes what it can.
   whether or not a root has its modules, must not be empty. Fallback images (`initramfs-<x>-fallback.img`) are not
   kernel files and are left alone. Live kernel entries carry no hash
   ([section 7](#7-kernel-entries)), so there is nothing to compare their content against.
-- In a normal boot with `update_efi = yes`, every `BOOT*.EFI` next to limine.conf must equal its counterpart in
-  `efi_dir`, as `sync` checks it ([section 6.4](#64-efi-binary)). A difference is more often a limine
-  package update that no `sync` has followed yet than damage, and the message says that the next `sync` replaces
-  the file. A configured `efi_dir` that does not exist gets a warning, as in `sync`, and the EFI binaries are not
-  checked. In a snapshot boot this check is left out, because `efi_dir` is then the snapshot's.
+- In a normal boot with `update_efi = yes`, every Limine binary that `sync` would update must equal the packaged
+  binary of its CPU type ([section 6.4](#64-efi-binaries)). The line names the binary's ESP path and the packaged
+  file, for example `limen: /boot/EFI/BOOT/BOOTX64.EFI differs from /usr/share/limine/BOOTX64.EFI, the next sync
+  replaces it`. A difference is more often a limine package update that no `sync` has followed yet than damage, so
+  the message says that the next `sync` replaces the file. The summary counts every Limine binary that has a packaged
+  binary of its type. A candidate that cannot be read, or a directory that cannot be listed, gets the warning of
+  section 6.4 and counts no problem, because limen cannot tell whether it is Limine and `--repair` could not fix it.
+  A configured `efi_dir` that does not exist gets a warning, as in `sync`, and the EFI binaries are not checked. In a
+  snapshot boot this check is left out, because `efi_dir` is then the snapshot's.
 
 **The report** comes from the reading step alone, not from a plan. For each record, the reading step hashes its
 store files, and for a record with a damaged or missing one, the ESP files its kernel would be restored from,
@@ -1150,9 +1207,10 @@ they can stay cached for days, and a flipped bit on the device would not show un
 hashing any file on the ESP, `verify` drops that file's cached pages (`posix_fadvise` with `POSIX_FADV_DONTNEED`,
 [section 4.1](#41-standard-library-pointers-verified-against-the-0171-source)), and the hash reads what the device
 holds, which is what Limine reads at boot. This covers the store files, the ESP files that could restore them, and
-the `BOOT*.EFI` files. A failed drop fails the run naming the file, because a hash of cached pages would vouch for a
-device it never read. The copy's own read-back during a capture or a restore still may come from the cache
-([section 8.4](#84-capture-and-eliminate)). `verify` is the check that goes to the device.
+the EFI binary candidates. A failed drop fails the run naming the file, because a hash of cached pages would vouch for
+a device it never read. An EFI candidate is the exception, as a file that cannot be read
+([section 6.4](#64-efi-binaries)). The copy's own read-back during a capture or a restore still may come from the
+cache ([section 8.4](#84-capture-and-eliminate)). `verify` is the check that goes to the device.
 
 **The repair is part of planning.** The reading step passes the digests to the planner, and step 3 of planning
 ([section 8.5](#85-space-guard-and-pruning)) looks for damaged store files as well as missing ones. When the ESP file
@@ -1197,7 +1255,8 @@ limen: checked 4 store files (262 MiB), 2 kernels and 1 EFI binary: 3 problems, 
 
 The summary suggests `--repair` only for problems it can fix there. A store problem gets the suggestion in a normal boot
 with snapshot support active and a snapshots block in limine.conf, an EFI difference in any normal boot. The summary counts the distinct store files that records name. With no problems, it ends in `no problems`. Without
-root, a file it cannot read for lack of permission fails the run naming that file, as for any other read failure.
+root, a file it cannot read for lack of permission fails the run naming that file, as for any other read failure,
+except an EFI candidate, which gets the warning of [section 6.4](#64-efi-binaries).
 
 **With `--repair`,** `verify` is a mutating command like `sync`. It needs root, takes the lock, reads everything again
 under it, and refuses in a snapshot boot ([section 8.8](#88-booted-into-a-snapshot)). It executes the plan described
@@ -1532,7 +1591,7 @@ When = PostTransaction
 Exec = /bin/sh -c 'for limen in /usr/local/bin/limen /usr/bin/limen; do [ -x "$limen" ] && exec "$limen" kernel-hook; done; exit 0'
 ```
 
-The second target makes a limine upgrade run `sync`, which copies the new `BOOT*.EFI` to the ESP ([section 6.4](#64-efi-binary)).
+The second target makes a limine upgrade run `sync`, which updates the Limine binaries on the ESP ([section 6.4](#64-efi-binaries)).
 
 pacman runs `Exec` without a shell, so the loop is wrapped in `/bin/sh -c`. It runs hooks inside the target root,
 so no `--root` is passed. The `95-` prefix orders it after the `90-` install hooks of mkinitcpio and dracut, which
@@ -1883,7 +1942,7 @@ line, surrounding whitespace is trimmed, an unknown key is an error (exit 2), so
 # limine_conf =                       # relative to esp; default: search (section 6.1)
 # title =                             # default: PRETTY_NAME from /etc/os-release
 # cmdline_macro = CMDLINE
-# update_efi = yes                    # copy BOOT*.EFI from efi_dir next to limine.conf
+# update_efi = yes                    # update the Limine binaries on the ESP from efi_dir
 # efi_dir = /usr/share/limine         # for example a custom Limine build's bin directory
 # log = file                          # file (/var/log/limen.log) | syslog (/dev/log)
 # snapshots = auto                    # auto | off
@@ -1918,13 +1977,13 @@ The executor must preserve these. Tests should assert them.
    kernel's btrfs interface instead ([section 8.11](#811-rolling-back)).
 8. A second run with no state change in between plans no actions.
 9. limen only writes under `<esp>/limen/`, the two marker blocks of limine.conf (and, for `init`, the
-   `${<cmdline_macro>}=` line and the kernels and snapshots marker lines), `limine.conf.old`, `BOOT*.EFI` next to
-   limine.conf, `<esp>/vmlinuz-*` and `<esp>/initramfs-*.img` (written by `restore-kernels` and `rollback`, which
-   also move the files they replace into the store, put back by `rollback --undo`, deleted by `rollback --finish`),
-   `/var/log/limen.log` (with `log = syslog` it sends the line to `/dev/log` instead, and writes the file only when
-   that fails) and the lock file. On btrfs it only creates `<root>.old` and exchanges it with the root subvolume
-   (`rollback`, and `rollback --undo` exchanges them back), and deletes `<root>.old` (`rollback --finish`). It never
-   writes EFI variables.
+   `${<cmdline_macro>}=` line and the kernels and snapshots marker lines), `limine.conf.old`, the Limine binaries
+   under `EFI/` and next to limine.conf, `<esp>/vmlinuz-*` and `<esp>/initramfs-*.img` (written by `restore-kernels`
+   and `rollback`, which also move the files they replace into the store, put back by `rollback --undo`, deleted by
+   `rollback --finish`), `/var/log/limen.log` (with `log = syslog` it sends the line to `/dev/log` instead, and
+   writes the file only when that fails) and the lock file. On btrfs it only creates `<root>.old` and exchanges it
+   with the root subvolume (`rollback`, and `rollback --undo` exchanges them back), and deletes `<root>.old`
+   (`rollback --finish`). It never writes EFI variables.
 10. Leftover temporary files in `<esp>/limen/` from an interrupted run are deleted by the next mutating run
     (under the lock) that renders the snapshots block from the records. With `snapshots = off`, with inactive
     support or without the snapshots pair, limen leaves `<esp>/limen/` alone, leftovers included.

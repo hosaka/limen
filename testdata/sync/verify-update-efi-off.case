@@ -1,8 +1,10 @@
 --- tree
 boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1
 boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
-boot/EFI/limine/BOOTX64.EFI <<< efi installed
-usr/share/limine/BOOTX64.EFI <<< efi packaged
+--- efi boot/EFI/limine/BOOTX64.EFI
+x64 limine installed
+--- efi usr/share/limine/BOOTX64.EFI
+x64 limine packaged
 --- config
 update_efi = no
 --- command

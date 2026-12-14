@@ -8,8 +8,11 @@ const record = @import("record.zig");
 const snapshots = @import("snapshots.zig");
 const store = @import("store.zig");
 
-/// `source` is the display path of the file `package_bytes` was read from.
-pub const EfiBinary = struct { name: []const u8, source: []const u8, package_bytes: []const u8, differs: bool };
+/// `path` is relative to the ESP, and `source` is the display path of the file `package_bytes` was read from.
+pub const EfiBinary = struct { path: []const u8, source: []const u8, package_bytes: []const u8, differs: bool };
+
+/// A file or directory that could not be read while looking for EFI binaries, by its display path.
+pub const Unreadable = struct { path: []const u8, kind: enum { file, directory }, err: anyerror };
 
 /// What becomes of the snapshots block: `copy` leaves it, the records and the store as they are (support inactive,
 /// or no snapshots pair), `empty` renders it empty (`snapshots = off`), `active` plans it.
@@ -23,6 +26,7 @@ pub const SyncInput = struct {
     efi: []const EfiBinary,
     /// The display path of a configured `efi_dir` that does not exist.
     efi_dir_missing: ?[]const u8 = null,
+    efi_unreadable: []const Unreadable = &.{},
     booted: snapshots.Booted = .normal,
     snapshots: Snapshots = .copy,
     /// Leftovers of an interrupted run, relative to the ESP; deleted only when the snapshots block is planned.
@@ -271,13 +275,13 @@ test "only differing EFI binaries are planned" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const efi = [_]EfiBinary{
-        .{ .name = "BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .package_bytes = "x64", .differs = true },
-        .{ .name = "BOOTIA32.EFI", .source = "/usr/share/limine/BOOTIA32.EFI", .package_bytes = "ia32", .differs = false },
+        .{ .path = "EFI/BOOT/BOOTX64.EFI", .source = "/usr/share/limine/BOOTX64.EFI", .package_bytes = "x64", .differs = true },
+        .{ .path = "EFI/BOOT/BOOTIA32.EFI", .source = "/usr/share/limine/BOOTIA32.EFI", .package_bytes = "ia32", .differs = false },
     };
     const conf = conf_prefix ++ block_head ++ entry_6_18_67 ++ conf_suffix;
     const plan = (try planSync(arena_state.allocator(), syncInput(conf, .{ .kernels = &.{kernel}, .skipped = &.{} }, &efi))).ok;
     try testing.expectEqual(1, plan.efi_updates.len);
-    try testing.expectEqualStrings("BOOTX64.EFI", plan.efi_updates[0].name);
+    try testing.expectEqualStrings("EFI/BOOT/BOOTX64.EFI", plan.efi_updates[0].path);
 }
 
 const snapshots_block = "# BEGIN limen snapshots\nstale\n# END limen snapshots\n";

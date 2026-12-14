@@ -3,13 +3,15 @@ boot/vmlinuz-6.18.67_1 <<< vmlinuz 6.18.67_1 rebuilt
 boot/initramfs-6.18.67_1.img <<< initramfs 6.18.67_1
 boot/initramfs-6.12.68_1.img <<< initramfs 6.12.68_1
 boot/initramfs-6.18.66_1.img
-boot/EFI/limine/BOOTX64.EFI <<< efi installed
-usr/share/limine/BOOTX64.EFI <<< efi packaged
 boot/limen/store/0d8b1be7ea409972bbcdefda354b5052 <<< vmlinuz 6.12.68_1
 boot/limen/store/4d10182beab418f53618d6bd8a179164 <<< damaged
 boot/limen/store/4dda06d531b134faa5e633931bea5494 <<< damaged
 boot/limen/store/26be0615b63892d9ccab7d48b2b3b442 <<< initramfs 6.18.67_1 old
 boot/limen/store/b529151dea08dd735de32ce71a9c8e50 <<< vmlinuz 6.18.67_1 rebuilt
+--- efi boot/EFI/limine/BOOTX64.EFI
+x64 limine installed
+--- efi usr/share/limine/BOOTX64.EFI
+x64 limine packaged
 --- file boot/limen/records/1
 limen 1
 kernel 6.12.68_1

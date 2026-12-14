@@ -123,7 +123,7 @@ const RollbackJob = struct {
             .text = std.fmt.allocPrint(ctx.arena, "roll back to snapshot {d}?", .{self.num}) catch return report.failOutOfMemory(ctx, outcome),
             .action = "roll back",
         };
-        if (ask(ctx, target, conf, planned.sync_input, planned.plan, &checked.preface, question, outcome)) |exit| return exit;
+        if (ask(ctx, target, planned.sync_input, planned.plan, &checked.preface, question, outcome)) |exit| return exit;
         return carryOut(ctx, target, conf, top_level, checked, outcome);
     }
 };
@@ -135,7 +135,6 @@ const Question = struct { text: []const u8, action: []const u8 };
 fn ask(
     ctx: *const Context,
     target: state.Target,
-    conf: state.Conf,
     input: plan_mod.SyncInput,
     plan: plan_mod.Plan,
     preface: *report.Preface,
@@ -150,7 +149,7 @@ fn ask(
         },
         .ask => |reader| reader,
     };
-    report.printPlannedActions(ctx, target, conf, input, plan, preface.*);
+    report.printPlannedActions(ctx, target, input, plan, preface.*);
     preface.shown = true;
     ctx.err.print("limen: {s} [y/N] ", .{question.text}) catch {};
     // stdout and stderr are buffered, and the question must be on the screen while limen waits for the answer.
@@ -530,7 +529,7 @@ const FinishJob = struct {
         }
         if (delete_old or planned.deleted_kernels.len > 0) {
             const question: Question = .{ .text = "finish the rollback?", .action = "finish" };
-            if (ask(ctx, target, conf, planned.input, planned.plan, &checked.prefaces.preface, question, outcome)) |exit| return exit;
+            if (ask(ctx, target, planned.input, planned.plan, &checked.prefaces.preface, question, outcome)) |exit| return exit;
             checked.prefaces.old_root_kept.shown = checked.prefaces.preface.shown;
         }
         return carryOutFinish(ctx, target, conf, top_level, checked, outcome);
@@ -1349,7 +1348,7 @@ fn carryOutScripted(
         .out = &out.writer,
         .err = &err.writer,
     };
-    const conf: state.Conf = .{ .dir = esp, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const conf: state.Conf = .{ .dir = esp, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf", .esp_path = "EFI/limine/limine.conf" };
     const target: state.Target = .{ .root = esp, .root_display = "", .esp = esp, .esp_display = "/boot", .conf = conf };
     const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const kernels = [_]layout.Kernel{.{
@@ -1661,7 +1660,7 @@ test "an undo that fails after limine.conf is in place reports the exchange and 
         .out = &out.writer,
         .err = &err.writer,
     };
-    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf", .esp_path = "EFI/limine/limine.conf" };
     const target: state.Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = conf };
     const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const kernels = [_]layout.Kernel{.{
@@ -1736,7 +1735,7 @@ test "an undo whose sync fails exchanges back and syncs once more after a failed
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const conf: state.Conf = .{ .dir = undefined, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const conf: state.Conf = .{ .dir = undefined, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf", .esp_path = "EFI/limine/limine.conf" };
     const target: state.Target = .{ .root = undefined, .root_display = "", .esp = undefined, .esp_display = "/boot", .conf = conf };
     const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const checked: UndoChecked = .{
@@ -1818,7 +1817,7 @@ fn carryOutUndoScripted(arena: Allocator, esp: Io.Dir, top_level: *ScriptedTopLe
         .out = &out.writer,
         .err = &err.writer,
     };
-    const conf: state.Conf = .{ .dir = esp, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const conf: state.Conf = .{ .dir = esp, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf", .esp_path = "EFI/limine/limine.conf" };
     const target: state.Target = .{ .root = esp, .root_display = "", .esp = esp, .esp_display = "/boot", .conf = conf };
     const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const kernels = [_]layout.Kernel{.{
@@ -1999,7 +1998,7 @@ test "an old root that cannot be deleted leaves the changes on the ESP reported"
         .out = &out.writer,
         .err = &err.writer,
     };
-    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf", .esp_path = "EFI/limine/limine.conf" };
     const target: state.Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = conf };
     const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const kernels = [_]layout.Kernel{.{
@@ -2110,7 +2109,7 @@ test "leftoverOld: only as root, on the running system, in a normal boot" {
         .sub_path = "limine.conf",
         .data = "${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet\n\n# BEGIN limen kernels\n# END limen kernels\n",
     });
-    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf", .esp_path = "EFI/limine/limine.conf" };
     const target: state.Target = .{ .root = tmp.dir, .root_display = "", .esp = tmp.dir, .esp_display = "/boot", .conf = conf };
     const live: snapshots.Live = .{
         .mountinfo = "28 1 0:26 /@ / rw - btrfs /dev/vda3 rw,subvol=/@\n",
@@ -2155,7 +2154,7 @@ test "leftoverOld: only as root, on the running system, in a normal boot" {
 
 /// Asks the question of a rollback to snapshot 12 whose plan renders one kernel.
 fn askRollbackTo12(ctx: *const Context, outcome: *Outcome) ?Exit {
-    const conf: state.Conf = .{ .dir = undefined, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf" };
+    const conf: state.Conf = .{ .dir = undefined, .name = "limine.conf", .display = "/boot/EFI/limine/limine.conf", .esp_path = "EFI/limine/limine.conf" };
     const target: state.Target = .{ .root = undefined, .root_display = "", .esp = undefined, .esp_display = "/boot", .conf = conf };
     const kernels = [_]layout.Kernel{.{
         .version = "6.18.60_1",
@@ -2165,7 +2164,7 @@ fn askRollbackTo12(ctx: *const Context, outcome: *Outcome) ?Exit {
     const input: plan_mod.SyncInput = .{ .conf_text = "old\n", .macro_name = "CMDLINE", .title = "Linux", .discovery = .{ .kernels = &kernels, .skipped = &.{} }, .efi = &.{} };
     const plan: plan_mod.Plan = .{ .efi_updates = &.{}, .current_conf = "old\n", .new_conf = "new\n", .kernels = &kernels, .skipped = &.{} };
     var preface: report.Preface = .{};
-    return ask(ctx, target, conf, input, plan, &preface, .{ .text = "roll back to snapshot 12?", .action = "roll back" }, outcome);
+    return ask(ctx, target, input, plan, &preface, .{ .text = "roll back to snapshot 12?", .action = "roll back" }, outcome);
 }
 
 /// A buffered writer, as stderr is, that passes on to `sink` only what it drains.

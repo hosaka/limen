@@ -8,6 +8,7 @@ const Config = config_file.Config;
 const layout = @import("layout.zig");
 const bzimage = @import("layout/bzimage.zig");
 const esp_files = @import("esp.zig");
+const efi_binary = @import("efi_binary.zig");
 const initramfs = @import("initramfs.zig");
 const initramfs_image = @import("initramfs/image.zig");
 const os_release = @import("os_release.zig");
@@ -22,14 +23,16 @@ const test_support = @import("test_support.zig");
 
 const conf_limit: Io.Limit = .limited(1024 * 1024);
 const pkgbase_limit: Io.Limit = .limited(4096);
-const efi_limit: Io.Limit = .limited(16 * 1024 * 1024);
+const efi_limit_bytes = 16 * 1024 * 1024;
+const efi_limit: Io.Limit = .limited(efi_limit_bytes);
 // readFileAlloc fails once the limit is reached, and an info.xml of exactly 64 KiB is valid.
 const info_limit: Io.Limit = .limited(64 * 1024 + 1);
 const os_release_paths = [_][]const u8{ "etc/os-release", "usr/lib/os-release" };
 const default_title = "Linux";
 const vmlinuz_prefix = "vmlinuz-";
 
-pub const Conf = struct { dir: Dir, name: []const u8, display: []const u8 };
+/// `esp_path` is limine.conf's path relative to the ESP.
+pub const Conf = struct { dir: Dir, name: []const u8, display: []const u8, esp_path: []const u8 };
 pub const Target = struct { root: Dir, root_display: []const u8, esp: Dir, esp_display: []const u8, conf: ?Conf };
 
 pub const ReadFailure = struct { path: []const u8, err: anyerror };
@@ -97,7 +100,7 @@ pub fn openTarget(io: Io, arena: Allocator, root: Dir, root_display: []const u8,
         .root_display = root_display,
         .esp = esp,
         .esp_display = esp_display,
-        .conf = .{ .dir = conf_dir, .name = std.fs.path.basename(conf_path), .display = display },
+        .conf = .{ .dir = conf_dir, .name = std.fs.path.basename(conf_path), .display = display, .esp_path = conf_path },
     };
 }
 
@@ -217,8 +220,8 @@ fn readTitle(io: Io, arena: Allocator, root: Dir, root_display: []const u8, conf
     return default_title;
 }
 
-fn isEfiBinary(name: []const u8) bool {
-    return std.ascii.startsWithIgnoreCase(name, "boot") and std.ascii.endsWithIgnoreCase(name, ".efi");
+fn isEfiName(name: []const u8) bool {
+    return std.ascii.endsWithIgnoreCase(name, ".efi");
 }
 
 /// With `from_device`, the installed file's cached pages are dropped first so that the read comes from the device.
@@ -235,42 +238,143 @@ fn readInstalled(io: Io, arena: Allocator, dir: Dir, name: []const u8, from_devi
     };
 }
 
-pub const EfiRead = struct { binaries: []const plan.EfiBinary, missing_dir: ?[]const u8 };
+pub const EfiRead = struct { binaries: []const plan.EfiBinary, missing_dir: ?[]const u8, unreadable: []const plan.Unreadable };
 
 /// The display path of the directory the EFI binaries come from, `efi_dir` or the default.
-pub fn efiDirDisplay(arena: Allocator, root_display: []const u8, efi_dir: ?[]const u8) Allocator.Error![]const u8 {
+fn efiDirDisplay(arena: Allocator, root_display: []const u8, efi_dir: ?[]const u8) Allocator.Error![]const u8 {
     return displayPath(arena, root_display, efi_dir orelse config_file.default_efi_dir);
 }
 
-/// A missing directory gives no binaries, and is reported in `missing_dir` only when `efi_dir` names it, so that a typo
-/// does not pass silently while a system without the default directory stays quiet.
-pub fn readEfiBinaries(io: Io, arena: Allocator, root: Dir, root_display: []const u8, conf: Conf, efi_dir: ?[]const u8, from_device: bool, failure: *ReadFailure) !EfiRead {
-    const source_display = try efiDirDisplay(arena, root_display, efi_dir);
-    const maybe_source_dir = openDirIfPresent(io, root, relative(efi_dir orelse config_file.default_efi_dir)) catch |err|
-        return noteFailure(failure, arena, &.{source_display}, err);
-    const source_dir = maybe_source_dir orelse return .{ .binaries = &.{}, .missing_dir = if (efi_dir != null) source_display else null };
-    defer source_dir.close(io);
-    const conf_dir_display = std.fs.path.dirname(conf.display) orelse "";
-    const source_files = try listFiles(io, arena, source_dir, source_display, failure);
-    var binaries: std.ArrayList(plan.EfiBinary) = .empty;
-    for (try listFiles(io, arena, conf.dir, conf_dir_display, failure)) |installed| {
-        if (!isEfiBinary(installed.name)) continue;
-        for (source_files) |packaged| {
-            if (!std.ascii.eqlIgnoreCase(installed.name, packaged.name)) continue;
-            const package_bytes = source_dir.readFileAlloc(io, packaged.name, arena, efi_limit) catch |err|
-                return noteFailure(failure, arena, &.{ source_display, "/", packaged.name }, err);
-            const installed_bytes = readInstalled(io, arena, conf.dir, installed.name, from_device) catch |err|
-                return noteFailure(failure, arena, &.{ conf_dir_display, "/", installed.name }, err);
-            try binaries.append(arena, .{
-                .name = installed.name,
-                .source = try std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, source_display, "/"), packaged.name }),
-                .package_bytes = package_bytes,
-                .differs = !std.mem.eql(u8, package_bytes, installed_bytes),
-            });
-            break;
+const Packaged = struct { machine: u16, source: []const u8, bytes: []const u8 };
+
+fn findPackaged(packaged: []const Packaged, machine: u16) ?Packaged {
+    for (packaged) |binary| {
+        if (binary.machine == machine) return binary;
+    }
+    return null;
+}
+
+fn byFileName(_: void, a: layout.EspFile, b: layout.EspFile) bool {
+    return std.mem.lessThan(u8, a.name, b.name);
+}
+
+/// The Limine binaries directly in `dir`, one for each CPU type: the first by name when several share one.
+fn readPackaged(io: Io, arena: Allocator, dir: Dir, display: []const u8, failure: *ReadFailure) ![]const Packaged {
+    const files = try listFiles(io, arena, dir, display, failure);
+    std.mem.sort(layout.EspFile, files, {}, byFileName);
+    var packaged: std.ArrayList(Packaged) = .empty;
+    for (files) |file| {
+        if (!isEfiName(file.name)) continue;
+        const bytes = dir.readFileAlloc(io, file.name, arena, efi_limit) catch |err|
+            return noteFailure(failure, arena, &.{ display, "/", file.name }, err);
+        const machine = efi_binary.limineMachine(bytes) orelse continue;
+        if (findPackaged(packaged.items, machine) != null) continue;
+        const source = try std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, display, "/"), file.name });
+        try packaged.append(arena, .{ .machine = machine, .source = source, .bytes = bytes });
+    }
+    return packaged.items;
+}
+
+const efi_tree = "EFI";
+
+const Candidates = struct {
+    /// Relative to the ESP.
+    paths: std.ArrayList([]const u8) = .empty,
+    unreadable: std.ArrayList(plan.Unreadable) = .empty,
+
+    fn note(self: *Candidates, arena: Allocator, target: Target, path: []const u8, kind: @FieldType(plan.Unreadable, "kind"), err: anyerror) Allocator.Error!void {
+        const display = if (path.len == 0) target.esp_display else try espDisplayPath(arena, target, path);
+        try self.unreadable.append(arena, .{ .path = display, .kind = kind, .err = err });
+    }
+};
+
+/// The `.efi` files in `dir`, at `path` relative to the ESP, and with `recursive` in its subdirectories too.
+fn collectCandidates(io: Io, arena: Allocator, target: Target, dir: Dir, path: []const u8, recursive: bool, found: *Candidates) Allocator.Error!void {
+    var it = dir.iterate();
+    while (it.next(io) catch |err| return found.note(arena, target, path, .directory, err)) |entry| {
+        switch (entry.kind) {
+            .directory => if (recursive) {
+                const entry_path = try std.fs.path.join(arena, &.{ path, entry.name });
+                const subdir = dir.openDir(io, entry.name, .{ .iterate = true }) catch |err| {
+                    try found.note(arena, target, entry_path, .directory, err);
+                    continue;
+                };
+                defer subdir.close(io);
+                try collectCandidates(io, arena, target, subdir, entry_path, true, found);
+            },
+            .file => if (isEfiName(entry.name)) {
+                const entry_path = try std.fs.path.join(arena, &.{ path, entry.name });
+                const stat = dir.statFile(io, entry.name, .{}) catch |err| {
+                    try found.note(arena, target, entry_path, .file, err);
+                    continue;
+                };
+                if (stat.size <= efi_limit_bytes) try found.paths.append(arena, entry_path);
+            },
+            else => {},
         }
     }
-    return .{ .binaries = binaries.items, .missing_dir = null };
+}
+
+// The ESP is FAT, where any case of the name opens the same directory.
+fn insideEfiTree(path: []const u8) bool {
+    const first = path[0 .. std.mem.findScalar(u8, path, '/') orelse path.len];
+    return std.ascii.eqlIgnoreCase(first, efi_tree);
+}
+
+/// The `.efi` files under `EFI/` and next to limine.conf, in path order.
+fn findCandidates(io: Io, arena: Allocator, target: Target, conf: Conf) Allocator.Error!Candidates {
+    var found: Candidates = .{};
+    var walked = false;
+    if (target.esp.openDir(io, efi_tree, .{ .iterate = true })) |tree| {
+        defer tree.close(io);
+        try collectCandidates(io, arena, target, tree, efi_tree, true, &found);
+        walked = true;
+    } else |err| switch (err) {
+        error.FileNotFound, error.NotDir => {},
+        else => try found.note(arena, target, efi_tree, .directory, err),
+    }
+    const conf_dir = std.fs.path.dirname(conf.esp_path) orelse "";
+    if (!walked or !insideEfiTree(conf_dir)) try collectCandidates(io, arena, target, conf.dir, conf_dir, false, &found);
+    std.mem.sort([]const u8, found.paths.items, {}, lessThan);
+    return found;
+}
+
+fn byPath(_: void, a: plan.Unreadable, b: plan.Unreadable) bool {
+    return std.mem.lessThan(u8, a.path, b.path);
+}
+
+/// Pairs every Limine binary under `EFI/` and next to limine.conf with the packaged binary of its CPU type. One
+/// without such a packaged binary is left out, and so is every file that is not Limine. A missing `efi_dir` gives no
+/// binaries, and is reported in `missing_dir` only when `efi_dir` names it, so that a typo does not pass silently
+/// while a system without the default directory stays quiet.
+pub fn readEfiBinaries(io: Io, arena: Allocator, target: Target, conf: Conf, efi_dir: ?[]const u8, from_device: bool, failure: *ReadFailure) !EfiRead {
+    const source_display = try efiDirDisplay(arena, target.root_display, efi_dir);
+    const maybe_source_dir = openDirIfPresent(io, target.root, relative(efi_dir orelse config_file.default_efi_dir)) catch |err|
+        return noteFailure(failure, arena, &.{source_display}, err);
+    const source_dir = maybe_source_dir orelse
+        return .{ .binaries = &.{}, .missing_dir = if (efi_dir != null) source_display else null, .unreadable = &.{} };
+    defer source_dir.close(io);
+    const packaged = try readPackaged(io, arena, source_dir, source_display, failure);
+    if (packaged.len == 0) return .{ .binaries = &.{}, .missing_dir = null, .unreadable = &.{} };
+
+    var found = try findCandidates(io, arena, target, conf);
+    var binaries: std.ArrayList(plan.EfiBinary) = .empty;
+    for (found.paths.items) |path| {
+        const installed = readInstalled(io, arena, target.esp, path, from_device) catch |err| {
+            try found.note(arena, target, path, .file, err);
+            continue;
+        };
+        const machine = efi_binary.limineMachine(installed) orelse continue;
+        const pair = findPackaged(packaged, machine) orelse continue;
+        try binaries.append(arena, .{
+            .path = path,
+            .source = pair.source,
+            .package_bytes = pair.bytes,
+            .differs = !std.mem.eql(u8, pair.bytes, installed),
+        });
+    }
+    std.mem.sort(plan.Unreadable, found.unreadable.items, {}, byPath);
+    return .{ .binaries = binaries.items, .missing_dir = null, .unreadable = found.unreadable.items };
 }
 
 pub fn readConfText(io: Io, arena: Allocator, conf: Conf, failure: *ReadFailure) ![]const u8 {
@@ -285,9 +389,9 @@ pub fn readSyncInput(io: Io, arena: Allocator, target: Target, conf: Conf, confi
 /// Reads the rest of what a sync plans from, for limine.conf's text `conf_text`.
 pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, conf_text: []const u8, config: Config, failure: *ReadFailure) !plan.SyncInput {
     const efi: EfiRead = if (config.update_efi)
-        try readEfiBinaries(io, arena, target.root, target.root_display, conf, config.efi_dir, false, failure)
+        try readEfiBinaries(io, arena, target, conf, config.efi_dir, false, failure)
     else
-        .{ .binaries = &.{}, .missing_dir = null };
+        .{ .binaries = &.{}, .missing_dir = null, .unreadable = &.{} };
     return .{
         .conf_text = conf_text,
         .macro_name = config.cmdline_macro,
@@ -295,6 +399,7 @@ pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, co
         .discovery = try layout.discover(arena, try readLayoutInput(io, arena, target, failure)),
         .efi = efi.binaries,
         .efi_dir_missing = efi.missing_dir,
+        .efi_unreadable = efi.unreadable,
     };
 }
 
@@ -625,16 +730,30 @@ pub fn readKernelsInput(
     };
 }
 
-fn populate(root: Dir, esp_efi_name: []const u8) !void {
+const x64 = 0x8664;
+
+fn populate(arena: Allocator, root: Dir) !void {
     try test_support.writeFile(root, "boot/vmlinuz-6.18.67_1", "k");
     try test_support.writeFile(root, "boot/initramfs-6.18.67_1.img", "i");
     try test_support.writeFile(root, "usr/lib/modules/6.18.67_1/modules.builtin", "");
     try root.createDirPath(testing.io, "usr/lib/modules/6.18.25_1/build");
     try test_support.writeFile(root, "etc/os-release", "PRETTY_NAME=\"Test Linux\"\n");
-    try test_support.writeFile(root, "boot/EFI/limine/limine.conf", "");
-    var buf: [64]u8 = undefined;
-    try test_support.writeFile(root, try std.fmt.bufPrint(&buf, "boot/EFI/limine/{s}", .{esp_efi_name}), "old");
-    try test_support.writeFile(root, "usr/share/limine/BOOTX64.EFI", "new");
+    try efiFixture(arena, root, "boot/EFI/limine/limine.conf");
+    try test_support.writeFile(root, "boot/EFI/limine/BOOTX64.EFI", try test_support.peImage(arena, x64, true, "old"));
+}
+
+/// An empty limine.conf at `conf_path` and a new x64 Limine binary in the default efi_dir.
+fn efiFixture(arena: Allocator, root: Dir, conf_path: []const u8) !void {
+    try test_support.writeFile(root, conf_path, "");
+    try test_support.writeFile(root, "usr/share/limine/BOOTX64.EFI", try test_support.peImage(arena, x64, true, "new"));
+}
+
+fn readEfiFixture(arena: Allocator, root: Dir, root_display: []const u8) !EfiRead {
+    var failure: ReadFailure = undefined;
+    const target = (try openTarget(testing.io, arena, root, root_display, .{}, &failure)).?;
+    defer target.esp.close(testing.io);
+    defer target.conf.?.dir.close(testing.io);
+    return readEfiBinaries(testing.io, arena, target, target.conf.?, null, false, &failure);
 }
 
 fn openFixture(arena: Allocator, root: Dir, config: Config) !Target {
@@ -680,7 +799,7 @@ test "readSyncInput" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, "BOOTX64.EFI");
+    try populate(arena, tmp.dir);
     const target = try openFixture(arena, tmp.dir, .{});
     defer target.esp.close(testing.io);
     defer target.conf.?.dir.close(testing.io);
@@ -692,27 +811,167 @@ test "readSyncInput" {
     try testing.expectEqualStrings("Test Linux", input.title);
     try testing.expectEqualStrings("CMDLINE", input.macro_name);
     try testing.expectEqual(@as(usize, 1), input.efi.len);
-    try testing.expectEqualStrings("BOOTX64.EFI", input.efi[0].name);
-    try testing.expectEqualStrings("new", input.efi[0].package_bytes);
+    try testing.expectEqualStrings("EFI/limine/BOOTX64.EFI", input.efi[0].path);
+    try testing.expectEqualStrings("/usr/share/limine/BOOTX64.EFI", input.efi[0].source);
+    try testing.expectEqualStrings(try test_support.peImage(arena, x64, true, "new"), input.efi[0].package_bytes);
     try testing.expect(input.efi[0].differs);
 }
 
-test "EFI names match case-insensitively" {
+test "candidates end in .efi in any case" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, "bootx64.efi");
-    const target = try openFixture(arena, tmp.dir, .{});
-    defer target.esp.close(testing.io);
-    defer target.conf.?.dir.close(testing.io);
-    var failure: ReadFailure = undefined;
-    const input = try readSyncInput(testing.io, arena, target, target.conf.?, .{}, &failure);
-    try testing.expectEqual(@as(usize, 1), input.efi.len);
-    try testing.expectEqualStrings("bootx64.efi", input.efi[0].name);
-    try testing.expectEqualStrings("new", input.efi[0].package_bytes);
-    try testing.expect(input.efi[0].differs);
+    try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
+    const old = try test_support.peImage(arena, x64, true, "old");
+    const paths = [_][]const u8{ "EFI/a/BOOTX64.EFI", "EFI/b/limine_x64.efi", "EFI/c/x.Efi" };
+    for (paths) |path| try test_support.writeFile(tmp.dir, try std.mem.concat(arena, u8, &.{ "boot/", path }), old);
+    try test_support.writeFile(tmp.dir, "boot/EFI/c/x.efi.old", old);
+    const read = try readEfiFixture(arena, tmp.dir, "");
+    try testing.expectEqual(paths.len, read.binaries.len);
+    for (paths, read.binaries) |path, binary| {
+        try testing.expectEqualStrings(path, binary.path);
+        try testing.expectEqualStrings("/usr/share/limine/BOOTX64.EFI", binary.source);
+        try testing.expect(binary.differs);
+    }
+    try testing.expectEqual(0, read.unreadable.len);
+}
+
+test "no EFI directory gives no candidates and no warning" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/limine.conf");
+    try test_support.writeFile(tmp.dir, "boot/vmlinuz-linux", "k");
+    const read = try readEfiFixture(arena, tmp.dir, "");
+    try testing.expectEqual(0, read.binaries.len);
+    try testing.expectEqual(0, read.unreadable.len);
+    try testing.expect(read.missing_dir == null);
+}
+
+test "outside EFI/, only limine.conf's own directory is looked at" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/limine.conf");
+    const old = try test_support.peImage(arena, x64, true, "old");
+    try test_support.writeFile(tmp.dir, "boot/BOOTX64.EFI", old);
+    try test_support.writeFile(tmp.dir, "boot/limine/BOOTX64.EFI", old);
+    const read = try readEfiFixture(arena, tmp.dir, "");
+    try testing.expectEqual(1, read.binaries.len);
+    try testing.expectEqualStrings("BOOTX64.EFI", read.binaries[0].path);
+}
+
+test "a Limine binary of a CPU type that is not packaged is left alone" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
+    try test_support.writeFile(tmp.dir, "boot/EFI/BOOT/BOOTIA32.EFI", try test_support.peImage(arena, 0x014c, true, "old"));
+    const read = try readEfiFixture(arena, tmp.dir, "");
+    try testing.expectEqual(0, read.binaries.len);
+    try testing.expectEqual(0, read.unreadable.len);
+}
+
+test "an .efi file over the read limit is skipped" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
+    try tmp.dir.createDirPath(testing.io, "boot/EFI/large");
+    const file = try tmp.dir.createFile(testing.io, "boot/EFI/large/x.efi", .{});
+    defer file.close(testing.io);
+    try file.setLength(testing.io, efi_limit_bytes + 1);
+    const read = try readEfiFixture(arena, tmp.dir, "");
+    try testing.expectEqual(0, read.binaries.len);
+    try testing.expectEqual(0, read.unreadable.len);
+}
+
+test "a non-Limine binary is never a candidate for replacement" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
+    try test_support.writeFile(tmp.dir, "boot/EFI/limine/BOOTX64.EFI", try test_support.peImage(arena, x64, false, "shim"));
+    const read = try readEfiFixture(arena, tmp.dir, "");
+    try testing.expectEqual(0, read.binaries.len);
+}
+
+test "an unreadable candidate is reported and the read goes on" {
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
+    try test_support.writeFile(tmp.dir, "boot/EFI/limine/BOOTX64.EFI", try test_support.peImage(arena, x64, true, "old"));
+    try test_support.writeFile(tmp.dir, "boot/EFI/Microsoft/x.efi", "windows");
+    try tmp.dir.setFilePermissions(testing.io, "boot/EFI/Microsoft/x.efi", @fromBackingInt(0), .{});
+    const read = try readEfiFixture(arena, tmp.dir, "/mnt");
+    try testing.expectEqual(1, read.binaries.len);
+    try testing.expectEqualStrings("EFI/limine/BOOTX64.EFI", read.binaries[0].path);
+    try testing.expectEqual(1, read.unreadable.len);
+    try testing.expectEqualStrings("/mnt/boot/EFI/Microsoft/x.efi", read.unreadable[0].path);
+    try testing.expectEqual(.file, read.unreadable[0].kind);
+    try testing.expectEqual(error.AccessDenied, read.unreadable[0].err);
+}
+
+test "a directory that cannot be listed is reported and the walk goes on" {
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/limine.conf");
+    try test_support.writeFile(tmp.dir, "boot/EFI/BOOT/BOOTX64.EFI", try test_support.peImage(arena, x64, true, "old"));
+    try tmp.dir.createDirPath(testing.io, "boot/EFI/Vendor");
+    try tmp.dir.setFilePermissions(testing.io, "boot/EFI/Vendor", @fromBackingInt(0), .{});
+    defer tmp.dir.setFilePermissions(testing.io, "boot/EFI/Vendor", .default_dir, .{}) catch {};
+    const read = try readEfiFixture(arena, tmp.dir, "");
+    try testing.expectEqual(1, read.binaries.len);
+    try testing.expectEqualStrings("EFI/BOOT/BOOTX64.EFI", read.binaries[0].path);
+    try testing.expectEqual(1, read.unreadable.len);
+    try testing.expectEqualStrings("/boot/EFI/Vendor", read.unreadable[0].path);
+    try testing.expectEqual(.directory, read.unreadable[0].kind);
+    try testing.expectEqual(error.AccessDenied, read.unreadable[0].err);
+}
+
+test "limine.conf's directory is still checked when EFI/ cannot be listed" {
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
+    try test_support.writeFile(tmp.dir, "boot/EFI/limine/BOOTX64.EFI", try test_support.peImage(arena, x64, true, "old"));
+    // Search permission alone lets limine.conf be opened through EFI/, but not EFI/ be listed.
+    try tmp.dir.setFilePermissions(testing.io, "boot/EFI", @fromBackingInt(0o100), .{});
+    defer tmp.dir.setFilePermissions(testing.io, "boot/EFI", .default_dir, .{}) catch {};
+    const read = try readEfiFixture(arena, tmp.dir, "");
+    try testing.expectEqual(1, read.binaries.len);
+    try testing.expectEqualStrings("EFI/limine/BOOTX64.EFI", read.binaries[0].path);
+    try testing.expectEqual(1, read.unreadable.len);
+    try testing.expectEqualStrings("/boot/EFI", read.unreadable[0].path);
+    try testing.expectEqual(.directory, read.unreadable[0].kind);
+}
+
+test "limine.conf's directory is inside the EFI tree by its first component, in any case" {
+    for ([_][]const u8{ "EFI", "EFI/limine", "efi/limine", "Efi/BOOT/x" }) |path| try testing.expect(insideEfiTree(path));
+    for ([_][]const u8{ "", "limine", "EFIx/limine", "boot/EFI" }) |path| try testing.expect(!insideEfiTree(path));
 }
 
 test "update_efi = no reads no EFI binaries" {
@@ -721,7 +980,7 @@ test "update_efi = no reads no EFI binaries" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, "BOOTX64.EFI");
+    try populate(arena, tmp.dir);
     const config: Config = .{ .update_efi = false };
     const target = try openFixture(arena, tmp.dir, config);
     defer target.esp.close(testing.io);
@@ -757,7 +1016,7 @@ test "read failures name the path" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const io = testing.io;
-    try populate(tmp.dir, "BOOTX64.EFI");
+    try populate(arena, tmp.dir);
     var failure: ReadFailure = undefined;
 
     try tmp.dir.deleteFile(io, "etc/os-release");
@@ -906,7 +1165,7 @@ test "readSnapshotState lists records, store files and leftovers" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, "BOOTX64.EFI");
+    try populate(arena, tmp.dir);
     try test_support.writeFile(tmp.dir, "boot/limen/records/4", record_text);
     try test_support.writeFile(tmp.dir, "boot/limen/records/8d2e4f6a1c3b5e7f", "partial");
     try test_support.writeFile(tmp.dir, "boot/limen/store/" ++ hex_b[0..32], "bb");
@@ -936,7 +1195,7 @@ test "readSnapshotState finds the records whose snapshot lacks their kernel's mo
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, "BOOTX64.EFI");
+    try populate(arena, tmp.dir);
     const xml = "<snapshot><type>single</type><num>{d}</num><date>2026-12-08 11:37:00</date></snapshot>";
     for ([_]u32{ 3, 4, 5 }) |num| {
         try test_support.writeFile(tmp.dir, try std.fmt.allocPrint(arena, "boot/limen/records/{d}", .{num}), record_text);
@@ -961,7 +1220,7 @@ test "a malformed record is named" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, "BOOTX64.EFI");
+    try populate(arena, tmp.dir);
     try test_support.writeFile(tmp.dir, "boot/limen/records/3", "limen 2\n");
     const target = try openFixture(arena, tmp.dir, .{});
     defer target.esp.close(testing.io);
@@ -978,7 +1237,7 @@ test "a restore reads only its own record and names it when it is malformed" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, "BOOTX64.EFI");
+    try populate(arena, tmp.dir);
     try test_support.writeFile(tmp.dir, "boot/limen/records/3", "limen 2\n");
     try tmp.dir.createDirPath(testing.io, ".snapshots/4/snapshot/usr/lib/modules");
     const target = try openFixture(arena, tmp.dir, .{});
@@ -998,7 +1257,7 @@ test "the kernels input takes the modules from the system given" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try populate(tmp.dir, "BOOTX64.EFI");
+    try populate(arena, tmp.dir);
     try test_support.writeFile(tmp.dir, "top/@.old/usr/lib/modules/6.18.60_1/modules.builtin", "");
     const target = try openFixture(arena, tmp.dir, .{});
     defer target.esp.close(testing.io);

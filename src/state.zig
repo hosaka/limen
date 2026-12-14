@@ -359,7 +359,6 @@ pub const LimineRead = struct { binaries: []const plan.LimineBinary, unreadable:
 /// Reads every Limine binary under `EFI/` and next to limine.conf, with or without a packaged binary of its CPU type.
 /// Files that are not Limine are left out.
 pub fn readLimineBinaries(io: Io, arena: Allocator, target: Target, conf: Conf, from_device: bool, failure: *ReadFailure) !LimineRead {
-    _ = failure;
     var found = try findCandidates(io, arena, target, conf);
     var binaries: std.ArrayList(plan.LimineBinary) = .empty;
     for (found.paths.items) |path| {
@@ -371,13 +370,23 @@ pub fn readLimineBinaries(io: Io, arena: Allocator, target: Target, conf: Conf, 
             },
         };
         const machine = efi_binary.limineMachine(installed) orelse continue;
+        const slot = efi_binary.readSlot(installed);
+        // Only an enrolled binary can refuse a changed limine.conf, so only it is probed, and a failed probe must not
+        // pass as "reads nothing".
+        const reads = if (isEnrolled(slot))
+            esp_files.limineReads(io, arena, target.esp, path) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return noteFailure(failure, arena, &.{try espDisplayPath(arena, target, path)}, err),
+            }
+        else
+            null;
         try binaries.append(arena, .{
             .path = path,
             .bytes = installed,
             .machine = machine,
-            .slot = efi_binary.readSlot(installed),
+            .slot = slot,
             .signed = efi_binary.isSigned(installed),
-            .reads = esp_files.limineReads(io, arena, target.esp, path) catch null,
+            .reads = reads,
         });
     }
     std.mem.sort(plan.Unreadable, found.unreadable.items, {}, byPath);
@@ -1471,7 +1480,7 @@ test "every Limine binary is read, with or without a packaged one" {
     try testing.expectEqualStrings("EFI/a64/BOOTAA64.EFI", read.binaries[0].path);
     try testing.expectEqual(@as(u16, 0xAA64), read.binaries[0].machine);
     try testing.expectEqualStrings("EFI/limine/BOOTX64.EFI", read.binaries[1].path);
-    try testing.expectEqualStrings("EFI/limine/limine.conf", read.binaries[1].reads.?);
+    try testing.expectEqual(@as(?[]const u8, null), read.binaries[1].reads);
 }
 
 test "a signed enrolled binary is read as such" {
@@ -1516,4 +1525,32 @@ test "readEfiBinaries marks a signed or enrolled pair" {
     try testing.expectEqual(2, read.binaries.len);
     try testing.expect(!read.binaries[0].signed and !read.binaries[0].enrolled);
     try testing.expect(read.binaries[1].signed and read.binaries[1].enrolled);
+}
+
+test "an enrolled binary whose limine.conf search fails fails the read" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
+    const image = try test_support.peImageWith(arena, x64, "old", .{ .limine = true, .slot = .{ .enrolled = read_conf_text } });
+    try test_support.writeFile(tmp.dir, "boot/EFI/other/BOOTX64.EFI", image);
+    // A symlink to itself where the search expects the directory boot/limine fails with something else than not found.
+    try tmp.dir.symLink(testing.io, "boot", "boot/boot", .{});
+    try testing.expectError(error.SymLinkLoop, readLimineFixture(arena, tmp.dir));
+}
+
+test "a plain binary is not searched" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try efiFixture(arena, tmp.dir, "boot/EFI/limine/limine.conf");
+    try test_support.writeFile(tmp.dir, "boot/EFI/other/BOOTX64.EFI", try test_support.peImage(arena, x64, true, "old"));
+    try tmp.dir.symLink(testing.io, "boot", "boot/boot", .{});
+    const read = try readLimineFixture(arena, tmp.dir);
+    try testing.expectEqual(1, read.binaries.len);
+    try testing.expectEqual(@as(?[]const u8, null), read.binaries[0].reads);
 }

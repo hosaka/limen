@@ -45,10 +45,33 @@ pub fn limineReads(io: Io, arena: Allocator, esp: Dir, binary_path: []const u8) 
     return null;
 }
 
-/// FAT matches names without regard to case.
+/// FAT matches names without regard to case, and a path with empty or `.` segments names the same file. `..` is left
+/// alone, as it cannot be resolved without the file system.
 pub fn sameEspPath(a: []const u8, b: []const u8) bool {
-    return std.ascii.eqlIgnoreCase(a, b);
+    var left = pathSegments(a);
+    var right = pathSegments(b);
+    while (true) {
+        const x = left.next();
+        const y = right.next();
+        if (x == null or y == null) return x == null and y == null;
+        if (!std.ascii.eqlIgnoreCase(x.?, y.?)) return false;
+    }
 }
+
+fn pathSegments(path: []const u8) SegmentIterator {
+    return .{ .inner = std.mem.splitScalar(u8, path, '/') };
+}
+
+const SegmentIterator = struct {
+    inner: std.mem.SplitIterator(u8, .scalar),
+
+    fn next(self: *SegmentIterator) ?[]const u8 {
+        while (self.inner.next()) |segment| {
+            if (segment.len != 0 and !std.mem.eql(u8, segment, ".")) return segment;
+        }
+        return null;
+    }
+};
 
 pub fn listFiles(io: Io, arena: Allocator, dir: Dir) ![]layout.EspFile {
     var files: std.ArrayList(layout.EspFile) = .empty;
@@ -248,4 +271,11 @@ test "no limine.conf anywhere gives null" {
 test "ESP paths compare without case" {
     try testing.expect(sameEspPath("EFI/Limine/limine.conf", "efi/limine/LIMINE.CONF"));
     try testing.expect(!sameEspPath("EFI/limine/limine.conf", "limine.conf"));
+}
+
+test "ESP paths compare without dot and empty segments" {
+    try testing.expect(sameEspPath("./EFI//limine/limine.conf", "EFI/limine/limine.conf"));
+    try testing.expect(sameEspPath("EFI/./Limine/limine.conf/", "efi/limine/LIMINE.CONF"));
+    try testing.expect(!sameEspPath("EFI/limine/limine.conf", "EFI/limine"));
+    try testing.expect(!sameEspPath("EFI/../limine.conf", "limine.conf"));
 }

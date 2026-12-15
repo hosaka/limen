@@ -26,15 +26,14 @@ image holds limen or the files of `dist/`: the scenarios install them.
   The packages of the installed `linux` and `limine` stay in pacman's cache, for a reinstall without the network. The local
   package repository `/opt/limen-test/repo` holds the mirror's `linux`, `linux-lts`, `dracut` and `tree` with the
   dependencies the image lacks. The scenarios install from it with `pacman --config /opt/limen-test/pacman.conf`,
-  which names that repository alone, since they have no network.
+  which names that repository alone, since they have no network. sbctl is installed, with no keys created.
 
 The commands below run from the repository root.
 
 ## Requirements
 
 - `qemu-system-x86_64` and `qemu-img`
-- the OVMF firmware files `OVMF_CODE.secure.4m.fd` and `OVMF_VARS.4m.fd`, and `OVMF_CODE.4m.fd` for the Arch
-  build (the `edk2-ovmf` package on Void)
+- the OVMF firmware files `OVMF_CODE.secure.4m.fd` and `OVMF_VARS.4m.fd` (the `edk2-ovmf` package on Void)
 - an `ssh` and `scp` client
 - write access to `/dev/kvm`
 - Zig, to build limen before each run

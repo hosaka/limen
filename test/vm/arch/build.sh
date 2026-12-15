@@ -54,7 +54,7 @@ for tool in truncate sfdisk losetup mknod blkid mount umount mountpoint chroot t
   command -v "$tool" >/dev/null || error "$tool is required"
 done
 [ -w /dev/kvm ] || error "/dev/kvm is not writable"
-for firmware in OVMF_CODE.4m.fd OVMF_VARS.4m.fd; do
+for firmware in OVMF_CODE.secure.4m.fd OVMF_VARS.4m.fd; do
   [ -f "$ovmf/$firmware" ] || error "no $firmware in $ovmf, install edk2-ovmf or set OVMF_DIR"
 done
 # The mounts of a private mount namespace go away with the build however it ends, SIGKILL included, so the chroots'
@@ -307,7 +307,7 @@ mkdir -p "$mnt/var/lib/pacman" "$mnt/var/cache/pacman/pkg" "$mnt/var/log"
 
 step "installing the base system"
 # snap-pac's post hook runs in the transaction that installs it, before any snapper config exists.
-SNAP_PAC_SKIP=y bootstrap_pacman -Sy base mkinitcpio limine btrfs-progs openssh efibootmgr dosfstools snapper snap-pac
+SNAP_PAC_SKIP=y bootstrap_pacman -Sy base mkinitcpio limine btrfs-progs openssh efibootmgr dosfstools snapper snap-pac sbctl
 # pacman --root keeps its downloads in the bootstrap's cache, and the limine-upgrade scenario reinstalls limine
 # without the network.
 limine_packages=("$bootstrap"/var/cache/pacman/pkg/limine-*.pkg.tar.zst)
@@ -447,8 +447,9 @@ qemu_status=0
 # --foreground leaves QEMU in the terminal's process group, so that Ctrl-C stops it. panic=10 with -no-reboot ends a
 # kernel panic. A root that never appears leaves the systemd initramfs in its emergency shell until the timeout.
 timeout --foreground 900 qemu-system-x86_64 \
-  -machine q35 -accel kvm -cpu host -smp 2 -m 2048 \
-  -drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE.4m.fd" \
+  -machine q35,smm=on -accel kvm -cpu host -smp 2 -m 2048 \
+  -global driver=cfi.pflash01,property=secure,value=on \
+  -drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE.secure.4m.fd" \
   -drive "if=pflash,format=raw,file=$work/ovmf-vars.fd" \
   -drive "if=virtio,format=raw,file=$work/disk.raw" \
   -kernel "$work/vmlinuz" -initrd "$work/initramfs.img" \

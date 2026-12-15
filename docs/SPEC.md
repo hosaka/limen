@@ -2,17 +2,17 @@
 
 limen keeps the [Limine](https://github.com/Limine-Bootloader/Limine) boot menu of a Linux system in sync with
 its kernels and makes btrfs snapshots taken by [snapper](https://github.com/openSUSE/snapper) bootable.
-It is a single, dependency-free Zig binary that replaces two Java tools and the logic of a shell kernel hook.
-It is developed on and for Void Linux, but nothing in the binary is Void-specific (see
+It is a single, dependency-free Zig binary that replaces two Java tools ([section 2](#2-what-limen-replaces)). It is
+developed on Void Linux and supports Void, Arch and CachyOS. Nothing in the binary is specific to a distribution (see
 [section 5.5](#55-distribution-specific-parts)).
 
 The name is Latin for "threshold", the root of *in limine*, "at the threshold", which is where a boot
 loader lives. *e limine*, "out of the threshold", gives the subcommand that removes snapshot entries:
 `eliminate`.
 
-This document is the hand-over for implementation. Everything marked **verified** was checked on the target
-machine on 2026-12-07/08, or in the test VM where it says so; everything else is design. Read the whole
-document before writing code, then work through the milestones in [section 14](#14-milestones) in order.
+This document is the reference for limen's behavior, for contributors and for the edge cases and exceptions that the
+README leaves out. It changes with each new feature and each change in behavior. Everything marked **verified** was
+checked by hand on the reference machine, or in the test VMs where it says so.
 
 License: `GPL-3.0-or-later` (the upstream tools it replaces are GPLv3 too). Follow the commit and comment
 conventions in [`AGENTS.md`](../AGENTS.md).
@@ -42,8 +42,8 @@ conventions in [`AGENTS.md`](../AGENTS.md).
 ### Goals
 
 1. **Kernel entries.** After every kernel install or removal, limine.conf lists the installed kernels, newest
-   first, exactly as the current `60-limine` kernel hook does. The logic moves into the binary; limen ships a
-   thin hook script that only runs it, which replaces the bash script in the user's chezmoi repo.
+   first ([section 7](#7-kernel-entries)). The logic is in the binary, and the kernel hooks limen ships only run it
+   ([section 9.1](#91-kernel-hook)).
 2. **Bootable snapshots.** When snapper creates a snapshot of `/`, limen stores the kernel and initramfs the
    snapshot needs on the ESP and adds a boot entry that boots the snapshot read-only with a RAM overlay. When
    snapper deletes the snapshot, the entry and any files no other entry needs disappear. Snapshot entries are
@@ -58,10 +58,13 @@ conventions in [`AGENTS.md`](../AGENTS.md).
    should stay in the low thousands of lines.
 5. **Idempotent.** Every mutating command rebuilds its output from on-disk state, so running it twice changes
    nothing the second time, and a missed trigger is repaired by the next `limen sync`.
-6. **Distribution-neutral.** No Void-specific names, paths or defaults in the binary. What differs between
-   distributions sits behind small seams with one file per variant (see
-   [section 5.5](#55-distribution-specific-parts)), so adding a distribution or mkinitcpio means adding a
-   file, not threading conditions through the core. The MVP implements one variant of each seam.
+6. **Distribution-neutral.** No names, paths or defaults of a distribution in the binary. What differs between
+   distributions sits behind two small seams with one file per variant (see
+   [section 5.5](#55-distribution-specific-parts)). The kernel layout has `versioned` for `vmlinuz-<ver>` and
+   `pkgbase` for `vmlinuz-<pkgbase>`. The initramfs generator's overlay has `dracut`, for dracut's `overlayfs`
+   module, and `systemd`, for systemd's volatile root, which mkinitcpio with limen's hook or dracut puts in the
+   initramfs. Adding a distribution or an initramfs generator means adding a file, not threading conditions through
+   the core.
 
 ### Non-goals
 
@@ -152,11 +155,6 @@ enrolled and signed, and keeps it that way, so a binary the user left plain stay
 every binary and limine.conf's new text before its first change, so a failure while preparing, sbctl's included,
 changes nothing, and only renames and syncs sit between a binary's rename and limine.conf's ([section 6.3](#63-writing)). And the installed kernels' entries boot hashed copies in limen's store
 ([section 7](#7-kernel-entries)), so an initramfs rebuilt outside limen's hooks cannot stop the boot.
-
-The kernel hook whose logic limen takes over lives in the user's chezmoi repo at
-`~/.local/share/chezmoi/system/etc/kernel.d/post-install/executable_60-limine` (installed as
-`/etc/kernel.d/post-install/60-limine`, with a `post-remove/60-limine` symlink to it). It is ~90 lines of bash
-and the behavior limen's kernel entries must reproduce; read it.
 
 ## 3. Target system
 

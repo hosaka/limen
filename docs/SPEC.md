@@ -1840,16 +1840,22 @@ where it is how to take back a rollback before the reboot. It checks, before any
    top-level mount: `no kernel in /boot has modules in /@.old`.
 
 Then it copies each of those files from the store back to its name in the ESP root, as `restore-kernels` copies: a
-temporary file in the store, verified, then renamed over the name, with its syncs. Then it exchanges the names,
-syncs the btrfs file system, writes limine.conf with the kernels block rendered for the new P's modules, and deletes
-the marker last, syncing `<esp>/limen/`. Like `restore-kernels`, it leaves the snapshots block, the EFI binary, the
-records and the store alone, so the store copies stay until a later run's garbage collection finds them unused.
-`secure_boot = yes` makes the same exceptions as for `restore-kernels`, see above. A
-failure while copying stops the run before the exchange: the roots are as they were, and the message names the files
-put back already and ends with `run 'limen rollback --undo' again`. That run completes the undo, because the files
-already back are skipped, and until then the ESP can hold files of both roots. A failure after the copies and before
-the new limine.conf is renamed into place exchanges the names back. A later failure keeps the exchange, prints the
-lines of a run that succeeded and fails with `/@ and /@.old are exchanged, but <what failed>`. Without a marker,
+temporary file in the store, verified, then renamed over the name, with its syncs. Then it exchanges the names and
+syncs the btrfs file system, a second time if the first sync fails, as `rollback` does. It writes limine.conf with the
+kernels block rendered for the new P's modules, and deletes the marker last, syncing `<esp>/limen/`. Like
+`restore-kernels`, it leaves the snapshots block, the EFI binary, the records and the store alone, so the store copies
+stay until a later run's garbage collection finds them unused. `secure_boot = yes` makes the same exceptions as for
+`restore-kernels`, see above. A failure while copying stops the run before the exchange: the roots are as they were,
+and the message names the files put back already and ends with `run 'limen rollback --undo' again`. That run completes
+the undo, because the files already back are skipped, and until then the ESP can hold files of both roots. A failure
+after the copies and before the new limine.conf is renamed into place exchanges the names back. If that fails too, the
+message says that the names stay exchanged while limine.conf is not updated and ends with
+`run 'limen rollback --undo' twice`, as each run exchanges the names and renders for the root that ends up as P. When
+the sync right after the exchange fails twice, limen cannot tell whether the file system kept the exchange, so if
+exchanging back fails too, the message says that the names may be exchanged or as they were after the reboot and
+points to `limen rollback --undo` in a snapshot boot, which renders the kernels for whichever root ends up as P. A
+later failure keeps the exchange, prints the lines of a run that succeeded and fails with
+`/@ and /@.old are exchanged, but <what failed>`. Without a marker,
 after a rollback by an older limen or by hand, there is nothing to put back. A file such a rollback replaced, often
 the initramfs of a kernel version that both roots have modules for, then stays snapshot N's copy, which boots.
 
@@ -2607,8 +2613,6 @@ The gaps a user can meet today, each explained in the section it links to. What 
   an update before `--finish` ([section 8.11](#811-rolling-back)).
 - **What `--undo` puts back.** Only the files the rollback marker lists, and it refuses once a power cut left a
   replaced file in neither directory ([section 8.11](#811-rolling-back)).
-- **`--undo`'s sync.** It syncs once, without `rollback`'s second try, and when that sync and the exchange back both
-  fail, its message takes the exchange as kept ([section 8.11](#811-rolling-back)).
 - **Rebuilds outside the hooks.** With `secure_boot = yes`, a rebuilt initramfs boots from limen's next run on, which
   comes at once only with snap-pac and snapshot entries ([section 9](#9-integration-kernel-hook-and-snapper-plugin)).
 - **A power cut between the renames.** With `secure_boot = yes`, one between an enrolled binary's rename and

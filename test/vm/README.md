@@ -197,8 +197,8 @@ The Void scenarios are in `test/vm/void/scenarios/`:
   setup's sync, the kernel hook, an initramfs rebuilt by the `initramfs-regenerate` trigger, whose boot still loads
   the previous store copy, the `limen sync` that names the rebuilt one, a hand edit of `limine.conf` followed by
   `limen sync`, and `default_entry` set to a snapshot's entry, also followed by `limen sync`. A second `limen sync`
-  changes no file on the ESP, and the scenario logs how long a sync takes. A hand edit without a sync stops Limine on the checksum of `limine.conf`,
-  which the scenario reads on the console before it stops QEMU itself.
+  changes no file on the ESP, and the scenario logs how long a sync takes. A hand edit without a sync stops Limine on
+  the checksum of `limine.conf`, which the scenario reads on the console before it stops QEMU itself.
 - `secure-boot-rollback`: with Secure Boot enforced and the initramfs rebuilt after a snapshot, `limen rollback` in
   a boot of the snapshot's entry restores the snapshot's initramfs, which the VM then boots. It boots again after
   `--finish`.

@@ -1890,8 +1890,9 @@ kernel hook, a snapshot or a `limen sync`. Until then the kernel's entry boots t
 ([section 7](#7-kernel-entries)). On Void, a package with the `initramfs-regenerate` trigger, such as `nvidia-dkms`,
 rebuilds every initramfs through dracut's kernel hook alone, and xbps has no hook that runs after a transaction. On
 Arch, mkinitcpio's own pacman hook rebuilds on firmware, systemd, cryptsetup, dkms and `modprobe.d` changes, where
-limen's does not fire. With snap-pac, the snapshot after the transaction comes after mkinitcpio's hook, so the snapper
-plugin names the rebuilt initramfs before the transaction ends. limen adds no hooks for these rebuilds.
+limen's does not fire. With snap-pac and snapshot entries, the snapshot after the transaction comes after mkinitcpio's
+hook, so the snapper plugin names the rebuilt initramfs before the transaction ends. limen adds no hooks for these
+rebuilds.
 
 ### 9.1 Kernel hook
 
@@ -2531,11 +2532,15 @@ These ran on the reference machine ([appendix 17.9](#179-the-reference-machine))
   overlay root, on 2026-12-08 ([appendix 17.3](#173-dracut-details-verified),
   [appendix 17.4](#174-booting-a-snapshot-by-hand-verified)).
 - limen keeps the machine's kernel and snapshot entries.
-- `limen rollback` to a snapshot with the same kernel, then `limen rollback --finish` and `limen verify`, on
-  2026-12-12.
+- `limen rollback` from a snapshot boot to a snapshot with the same kernel, then `limen rollback --finish` and
+  `limen verify`, on 2026-12-12.
+- `limen rollback` from a normal boot, then `limen rollback --undo`, on 2026-12-12.
+- The Windows entry that `limen scan` printed boots from Limine's menu, on 2026-12-12.
 
-**Still to check: Secure Boot.** Its steps passed in the test VMs ([section 13](#13-testing)). Once, on the reference
-machine, which goes back to Secure Boot off afterwards:
+### Still to check: Secure Boot
+
+Its steps passed in the test VMs ([section 13](#13-testing)). It runs once on the reference machine, which goes back to
+Secure Boot off afterwards:
 
 1. Have Windows' BitLocker recovery key at hand, as the firmware's keys change. BitLocker may ask for it again at the
    undo in step 7, as turning Secure Boot off changes what it measures.
@@ -2568,76 +2573,58 @@ machine, which goes back to Secure Boot off afterwards:
 The gaps a user can meet today, each explained in the section it links to. What limen leaves out on purpose is in the
 [non-goals](#non-goals).
 
-- **Kernel layouts.** Kernels are found only as `vmlinuz-<ver>` with `initramfs-<ver>.img`, or `vmlinuz-<pkgbase>` with
-  `initramfs-<pkgbase>.img`, in the ESP root. Unified kernel images, `kernel-install`'s layout and Arch's fallback
-  image get no entry ([section 5.5](#55-distribution-specific-parts), [section 7](#7-kernel-entries)).
-- **One Limine per ESP.** Every Limine binary on the ESP gets this system's packaged Limine, so several Linux systems
-  that share an ESP, each with its own Limine, all end up with this system's ([section 6.4](#64-efi-binaries)).
-- **No transaction hooks on Void.** xbps runs no hook before or after a transaction, so a snapshot taken while dracut
-  writes a new initramfs can capture a half-written file ([section 12.3](#123-locking)).
-- **No kernel guard on Void.** The guard is a pacman hook. On Void, a kernel package installed, updated or reconfigured
-  in a snapshot boot still writes its files to the live ESP ([section 8.8](#88-booted-into-a-snapshot),
-  [section 9.1](#91-kernel-hook)).
-- **xbps ignores the hook's exit code.** A failed kernel hook shows only in xbps's output and limen's log, and the new
-  kernel gets its entry from the first `limen sync` after the cause is fixed ([section 9.1](#91-kernel-hook)).
-- **The dracut overlay is not checked.** On a root without systemd's volatile root, `capture` does not look for
-  dracut's `overlayfs` module, and an entry whose initramfs lacks it boots a read-only root where most services fail
-  ([section 8.4](#84-capture-and-eliminate), [section 8.6](#86-snapshot-command-line)).
-- **Initramfs compression.** On a root with systemd's volatile root, an initramfs compressed with xz, lz4, lzma, bzip2
-  or lzop, or with zstd and a window over 64 MiB, gets no snapshot entry, as limen cannot read it
-  ([section 8.4](#84-capture-and-eliminate)).
-- **Snapshot subvolume paths.** A snapshots subvolume whose path has whitespace, a comma, a double quote or a control
-  character leaves snapshot support inactive, as a boot entry cannot carry it
-  ([section 8.1](#81-when-snapshot-support-is-active)).
-- **Store damage shows late.** A capture may read its copy back from the page cache, and `sync` never reads a store
-  file again, so only `verify`, or the entry's boot, finds a store file that went bad on the ESP
-  ([section 8.10](#810-verifying-the-store)).
-- **Plugin failures before the lock.** A broken `/etc/limen.conf`, an ESP that cannot be opened or the lock timeout
-  write no log line, and snapper shows no plugin output, so their message is only in `/var/log/snapper.log`
+- **x86_64 only.** limen is built, released and tested for x86_64 Linux, and its free-space check and the `pkgbase`
+  layout's version read assume x86_64 ([section 3.1](#31-requirements)).
+- **Kernel layouts.** Unified kernel images, `kernel-install`'s layout and Arch's fallback image get no entry
+  ([section 7](#7-kernel-entries)).
+- **One Limine per ESP.** Every Limine binary on the ESP gets this system's Limine, also one that another system
+  sharing the ESP installed ([section 6.4](#64-efi-binaries)).
+- **No transaction hooks on Void.** A snapshot taken while dracut writes an initramfs can capture a half-written file
+  ([section 12.3](#123-locking)).
+- **No kernel guard on Void.** A kernel package change in a snapshot boot, or between a rollback and its reboot, still
+  writes the ESP files of the normal entry ([section 9.1](#91-kernel-hook)).
+- **xbps ignores the hook's exit code.** A kernel whose hook failed gets its entry from the first `limen sync` after
+  the cause is fixed ([section 9.1](#91-kernel-hook)).
+- **The dracut overlay is not checked.** Without systemd's volatile root, an initramfs that lacks dracut's `overlayfs`
+  module still gets snapshot entries, which boot a read-only root ([section 8.4](#84-capture-and-eliminate)).
+- **Initramfs compression.** With systemd's volatile root, an initramfs that limen cannot read, such as one compressed
+  with xz, gets no snapshot entry ([section 8.4](#84-capture-and-eliminate)).
+- **Snapshot subvolume paths.** One with whitespace, a comma, a double quote or a control character leaves snapshot
+  support inactive ([section 8.1](#81-when-snapshot-support-is-active)).
+- **Store damage shows late.** `sync` never reads a store file again, so only `verify` or the entry's boot finds one
+  that went bad ([section 8.10](#810-verifying-the-store)).
+- **Plugin failures before the lock.** Their message is only in `/var/log/snapper.log`
   ([section 9.2](#92-snapper-plugin)).
-- **Nested snapshots.** `rollback` needs the snapshots in a subvolume of their own, outside the root subvolume. A
-  `/.snapshots` nested in the root, as snapper and CachyOS set it up, has to be moved first, with the README's
-  commands. With it nested, a snapshot boot may not know its number, and `restore-kernels` cannot read the snapshot
-  there ([section 8.8](#88-booted-into-a-snapshot), [section 8.9](#89-restoring-kernels),
-  [section 8.11](#811-rolling-back)).
-- **Nested subvolumes.** Subvolumes nested in the root subvolume, such as systemd's `/var/lib/machines` and
-  `/var/lib/portables`, are in no snapshot. A rollback leaves them in `<root>.old`, and `--finish` refuses until they
-  are moved or deleted, and while `<root>.old` is the btrfs default subvolume ([section 8.11](#811-rolling-back)).
-- **The root named by path.** `rollback` and `restore-kernels` refuse unless `${CMDLINE}` names the root subvolume with
-  `rootflags=subvol=` and no `subvolid=` ([section 8.9](#89-restoring-kernels)). Named through a symlink, every normal
-  boot reads as one between a rollback and its reboot, in which `sync` refuses ([section 8.11](#811-rolling-back)).
-- **The rolled-back limen.** limen lives in the root subvolume, so after a rollback's reboot the limen that runs is
-  snapshot N's. When it is older than `rollback`, it needs an update before `--finish`
+- **Nested snapshots.** `rollback` refuses a `/.snapshots` nested in the root subvolume, which has to be moved first
   ([section 8.11](#811-rolling-back)).
-- **What `--undo` puts back.** `rollback --undo` puts back only the kernel files the rollback marker lists, so after a
-  rollback by hand a replaced file stays snapshot N's copy. A power cut while a replaced file moves into the store can
-  leave it in neither directory, and `--undo` then refuses ([section 8.11](#811-rolling-back)).
-- **`--undo`'s sync.** `rollback --undo` syncs once after its exchange, where `rollback` syncs again after a failure.
-  When that sync and the exchange back both fail, its message takes the exchange as kept, which btrfs may not have
-  done ([section 8.11](#811-rolling-back)).
-- **Rebuilds outside the hooks.** With `secure_boot = yes`, an initramfs rebuilt outside limen's hooks, such as by a
-  driver package on Void, or by mkinitcpio's own pacman hook on Arch without snap-pac, boots from limen's next run on.
-  Until then the kernel's entry boots the store copy from before the rebuild
-  ([section 9](#9-integration-kernel-hook-and-snapper-plugin)).
-- **A power cut between the renames.** With `secure_boot = yes`, a power cut between the rename of an enrolled binary
-  and limine.conf's stops Limine at the next boot, and the repair needs another system ([section 6.3](#63-writing)). A
-  power cut before such a rename leaves a temporary file that nothing deletes.
-- **A wider hash slot.** An enrolled binary whose hash slot is wider, as in Limine's development branch, is not
-  enrolled into, and a run that would rewrite it fails ([section 6.4](#64-efi-binaries)).
-- **sbctl's keys.** Signing uses the running system's keys, so a `--root` run that needs signing fails
-  ([section 6.4](#64-efi-binaries)). sbctl keeps them in `/var/lib/sbctl`, which rolls back with the root, so after a
-  rollback to a snapshot from before the setup every change that needs signing fails (the README's Secure Boot
-  section).
-- **BitLocker.** Setting Secure Boot up changes the firmware's keys, and turning it off changes what the firmware
-  measures, so Windows' BitLocker may ask for its recovery key after either (the README's Secure Boot section,
-  [section 14](#14-status)).
-- **Firmware entries with one name.** `scan` prints them all, without a warning. Limine finds an `efi_boot_entry` entry
-  by its description, so every pasted entry with that description boots the first of them in `BootOrder`
-  ([section 6.5](#65-entries-for-other-systems)).
+- **Nested subvolumes.** They are in no snapshot, so a rollback leaves them in `<root>.old`, and `--finish` refuses
+  until they are moved or deleted ([section 8.11](#811-rolling-back)).
+- **The default subvolume.** `--finish` refuses while `<root>.old` is the btrfs default subvolume
+  ([section 8.11](#811-rolling-back)).
+- **The root named by path.** `rollback` and `restore-kernels` need `rootflags=subvol=` with the root subvolume's own
+  path, without `subvolid=` and not through a symlink ([section 8.11](#811-rolling-back)).
+- **The rolled-back limen.** After a rollback's reboot, snapshot N's limen runs, and one older than `rollback` needs
+  an update before `--finish` ([section 8.11](#811-rolling-back)).
+- **What `--undo` puts back.** Only the files the rollback marker lists, and it refuses once a power cut left a
+  replaced file in neither directory ([section 8.11](#811-rolling-back)).
+- **`--undo`'s sync.** It syncs once, without `rollback`'s second try, and when that sync and the exchange back both
+  fail, its message takes the exchange as kept ([section 8.11](#811-rolling-back)).
+- **Rebuilds outside the hooks.** With `secure_boot = yes`, a rebuilt initramfs boots from limen's next run on, which
+  comes at once only with snap-pac and snapshot entries ([section 9](#9-integration-kernel-hook-and-snapper-plugin)).
+- **A power cut between the renames.** With `secure_boot = yes`, one between an enrolled binary's rename and
+  limine.conf's needs a repair from another system ([section 6.3](#63-writing)).
+- **A wider hash slot.** limen does not enroll into the wider slot of Limine's development branch
+  ([section 6.4](#64-efi-binaries)).
+- **sbctl's keys.** A `--root` run cannot sign, and `/var/lib/sbctl` rolls back with the root, keys included
+  ([section 6.4](#64-efi-binaries), the README's Secure Boot section).
+- **BitLocker.** Setting Secure Boot up, or turning it off, may make Windows' BitLocker ask for its recovery key
+  ([section 14](#14-status)).
+- **Firmware entries with one name.** Each pasted `efi_boot_entry` entry with that name boots the first of them in
+  `BootOrder` ([section 6.5](#65-entries-for-other-systems)).
 - **The limine-* tools.** limine-entry-tool and limine-snapper-sync are not compatible with limen and must not be used
-  together ([section 2](#2-what-limen-replaces), [section 3.4](#34-cachyos)).
-- **No migration.** limen does not migrate from other tools. It expects a limine.conf maintained by hand, to which it
-  adds its marker lines and macro ([section 9.4](#94-installation)).
+  together ([section 2](#2-what-limen-replaces)).
+- **No migration.** limen does not migrate from other tools, and expects a limine.conf maintained by hand
+  ([section 9.4](#94-installation)).
 
 ## 16. Later
 

@@ -2656,10 +2656,10 @@ Ideas that fit the design; none is part of the MVP.
 - Excluding snapshots by description (types are covered by `skip_types`), for timeline snapshots, which are
   `single` like hand-made ones.
 - Caching digests by path, size and mtime, so that an hourly capture with an unchanged kernel doesn't re-hash
-  ~130 MiB from the ESP every time. Measure first. It is probably well under a second. With `secure_boot = yes`
-  every run hashes the installed kernels ([section 7](#7-kernel-entries)). In the Void test VM, with 39 MiB of
-  kernels and initramfs images, a `limen sync` with nothing to change took 85 to 87 ms after a reboot and 42 to 45 ms
-  right after another one.
+  ~130 MiB from the ESP every time. With `secure_boot = yes` every run hashes the installed kernels
+  ([section 7](#7-kernel-entries)). In the Void test VM, with 39 MiB of kernels and initramfs images, a `limen sync`
+  with nothing to change took 85 to 87 ms after a reboot and 42 to 45 ms right after another one. At that rate,
+  hashing ~130 MiB takes well under a second, so the cache waits for a machine where a sync takes noticeably longer.
 - Creating or capturing a snapshot on every kernel install. There is no use case yet. Snapshots stay snapper's
   job, and limen only reacts to them.
 

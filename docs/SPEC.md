@@ -1486,7 +1486,7 @@ one, and the store copy's rename puts it over the damaged file. It is not delete
 block, which boots the default entry, would name a missing file until the copy lands. Records that share the copy keep
 their entries, as their file is then intact again. The reserve check ([section 8.5](#85-space-guard-and-pruning)) counts
 the copy as new store bytes and frees nothing for the damaged file, so free space stays above the reserve while both
-exist. The copy lands on an existing file, as one of `restore-kernels --force` does
+exist. The copy lands on an existing file, as a copy of `restore-kernels --force` does
 ([section 8.9](#89-restoring-kernels)). A power cut before its rename leaves the damaged file under its name and the
 copy as a temporary file in the store ([invariant 10](#121-safety-invariants)). One between the store directory sync and
 the file sync can leave the name on the clusters the damaged file freed, which fsck.fat empties. Either way the kernel's

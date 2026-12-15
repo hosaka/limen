@@ -338,7 +338,7 @@ vm_secure_boot_setup() {
 
 # vm_secure_boot_switch_on: sets Limine and limen up for the keys sbctl enrolled, as limen's README says.
 vm_secure_boot_switch_on() {
-  local conf=/boot/EFI/limine/limine.conf binary=/boot/EFI/limine/BOOTX64.EFI synced
+  local conf=/boot/EFI/limine/limine.conf binary=/boot/EFI/limine/BOOTX64.EFI synced listed
   # Enrolling changes bytes that a signature covers, so it starts from the packaged binary, which has none, and the
   # binary is signed after it.
   vm_ok "cp /usr/share/limine/BOOTX64.EFI $binary.new && mv $binary.new $binary &&
@@ -348,7 +348,10 @@ vm_secure_boot_switch_on() {
     echo 'secure_boot = yes' >>/etc/limen.conf" || return
   synced=$(vm_ok "limen sync") || return
   assert_contains "$synced" "limen: enrolled limine.conf in $binary and signed it" \
-    "the output of limen sync after turning secure_boot on"
+    "the output of limen sync after turning secure_boot on" || return
+  # sbctl's own hooks sign again only the files in its database, which sbctl sign -s adds the binary to.
+  listed=$(vm_ok "sbctl list-files 2>&1") || return
+  assert_contains "$listed" "$binary" "the files in sbctl's database after turning secure_boot on"
 }
 
 # vm_efi_variable <name>: the last byte of the EFI global variable, which holds the value of SecureBoot and

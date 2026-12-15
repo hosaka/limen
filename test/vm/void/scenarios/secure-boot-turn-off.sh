@@ -39,6 +39,8 @@ vm_ok "sbctl reset"
 vm_reboot || fail "no boot after sbctl reset, the console ends with:"$'\n'"$(console_tail)"
 secure_boot=$(vm_efi_variable SecureBoot)
 assert_eq 0 "$secure_boot" "SecureBoot after sbctl reset"
+listed=$(vm_ok "sbctl list-files 2>&1")
+assert_contains "$listed" "$binary" "the files in sbctl's database before sbctl remove-file"
 vm_ok "cp $package $binary.new && mv $binary.new $binary && sync && sbctl remove-file $binary"
 listed=$(vm_ok "sbctl list-files 2>&1")
 [[ $listed != *"$binary"* ]] || fail "sbctl's database still holds $binary:"$'\n'"$listed"

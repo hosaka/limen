@@ -139,6 +139,7 @@ vm_ok() {
     *SetupMode-*) printf '%s\n' "$setup_mode_bytes" ;;
     "cat /boot/EFI/limine/limine.conf") printf '%s\n' "$limine_conf" ;;
     "limen sync") printf '%s\n' "$sync_output" ;;
+    "sbctl list-files 2>&1") printf '%s\n' "$sbctl_files" ;;
   esac
 }
 
@@ -167,6 +168,7 @@ limine_conf=$'timeout: 3\n\n# BEGIN limen kernels\n/Void Linux\n# END limen kern
 t_eq $'# BEGIN limen kernels\n/Void Linux\n# END limen kernels' "$(vm_kernels_block)" "vm_kernels_block prints the block alone"
 
 sync_output=$'limen: enrolled limine.conf in /boot/EFI/limine/BOOTX64.EFI and signed it\nlimen: kernel 6.18.67_1 is the default, no other kernels'
+sbctl_files=/boot/EFI/limine/BOOTX64.EFI
 : >"$guest_commands"
 t_ok "vm_secure_boot_setup holds when the sync enrolls and signs the binary" vm_secure_boot_setup
 setup_steps() {
@@ -186,6 +188,10 @@ t_ok "vm_secure_boot_switch_on holds when the sync enrolls and signs the binary"
 t_eq "$switch_on_steps" "$(setup_steps)" "vm_secure_boot_switch_on leaves the keys as they are"
 t_ok "vm_secure_boot_switch_on replaces a secure_boot line that is there" grep -qF \
   "touch /etc/limen.conf && sed -i '/^secure_boot *=/d' /etc/limen.conf &&" "$guest_commands"
+t_ok "vm_secure_boot_setup looks the binary up in sbctl's database" grep -qx "sbctl list-files 2>&1" "$guest_commands"
+sbctl_files=''
+t_fails "vm_secure_boot_setup fails when sbctl's database does not hold the binary" vm_secure_boot_setup
+sbctl_files=/boot/EFI/limine/BOOTX64.EFI
 sync_output='limen: /boot/EFI/limine/limine.conf unchanged'
 t_fails "vm_secure_boot_setup fails when the sync does not enroll the binary" vm_secure_boot_setup
 t_done

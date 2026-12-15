@@ -54,8 +54,7 @@ assert_eq "" "$VM_STDERR" "the errors of limen sync after a limine update"
 
 # Secure Boot again, from the firmware's setup mode that sbctl reset left. efivarfs makes a variable that exists
 # immutable, and the first setup left KEK and db.
-vm_ok "chattr -i /sys/firmware/efi/efivars/KEK-* /sys/firmware/efi/efivars/db-* &&
-  sed -i '/^secure_boot = /d' /etc/limen.conf"
+vm_ok "chattr -i /sys/firmware/efi/efivars/KEK-* /sys/firmware/efi/efivars/db-*"
 vm_secure_boot_setup
 vm_reboot_secure_boot "after the second Secure Boot setup"
 
@@ -73,3 +72,11 @@ next_limine y
 vm_ok "limen sync"
 assert_eq "limen: warning: $binary is signed, so it was not updated from $package, set secure_boot = yes in /etc/limen.conf to have limen sign it" \
   "$VM_STDERR" "the errors of limen sync after a limine update with the binary signed"
+
+# Turning secure_boot on again from the signed copy that the steps leave, with sbctl's keys still enrolled.
+vm_secure_boot_switch_on
+vm_reboot_secure_boot "after turning secure_boot on again"
+conf_hash=$(vm_ok "b2sum $conf | cut -d ' ' -f 1")
+assert_eq "$conf_hash" "$(vm_enrolled_hash "$binary")" "the hash enrolled in $binary after turning secure_boot on again"
+verified=$(vm_ok "sbctl verify 2>&1")
+assert_contains "$verified" "$binary is signed" "the output of sbctl verify after turning secure_boot on again"

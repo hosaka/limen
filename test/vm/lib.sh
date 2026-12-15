@@ -329,18 +329,26 @@ vm_stop() {
   done
 }
 
-# vm_secure_boot_setup: from the firmware's setup mode, makes and enrolls Secure Boot keys, then sets Limine and
-# limen up as limen's README says. Secure Boot is on from the next boot.
+# vm_secure_boot_setup: from the firmware's setup mode, makes and enrolls Secure Boot keys, then turns
+# secure_boot on. Secure Boot is on from the next boot.
 vm_secure_boot_setup() {
-  local conf=/boot/EFI/limine/limine.conf binary=/boot/EFI/limine/BOOTX64.EFI synced
   vm_ok "sbctl create-keys && sbctl enroll-keys -m" || return
-  # Enrolling changes bytes that the signature covers, so the binary is signed after it.
-  vm_ok "limine enroll-config $binary \$(b2sum $conf | cut -d ' ' -f 1) &&
+  vm_secure_boot_switch_on
+}
+
+# vm_secure_boot_switch_on: sets Limine and limen up for the keys sbctl enrolled, as limen's README says.
+vm_secure_boot_switch_on() {
+  local conf=/boot/EFI/limine/limine.conf binary=/boot/EFI/limine/BOOTX64.EFI synced
+  # Enrolling changes bytes that a signature covers, so it starts from the packaged binary, which has none, and the
+  # binary is signed after it.
+  vm_ok "cp /usr/share/limine/BOOTX64.EFI $binary.new && mv $binary.new $binary &&
+    limine enroll-config $binary \$(b2sum $conf | cut -d ' ' -f 1) &&
     sbctl sign -s $binary" || return
-  vm_ok "echo 'secure_boot = yes' >>/etc/limen.conf" || return
+  vm_ok "touch /etc/limen.conf && sed -i '/^secure_boot *=/d' /etc/limen.conf &&
+    echo 'secure_boot = yes' >>/etc/limen.conf" || return
   synced=$(vm_ok "limen sync") || return
   assert_contains "$synced" "limen: enrolled limine.conf in $binary and signed it" \
-    "the output of limen sync after the Secure Boot setup"
+    "the output of limen sync after turning secure_boot on"
 }
 
 # vm_efi_variable <name>: the last byte of the EFI global variable, which holds the value of SecureBoot and

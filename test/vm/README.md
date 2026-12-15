@@ -215,7 +215,8 @@ The Void scenarios are in `test/vm/void/scenarios/`:
   hash and deletes their store copies. The VM boots, `limen verify` finds no problems, and the next limine update
   reaches the binary. After a second setup, the binary is replaced with a signed copy of the packaged one instead, and
   the VM boots the same entries with Secure Boot enforced, while a limine update leaves the signed binary as it was,
-  with a warning.
+  with a warning. From that signed binary, the README's setup turns `secure_boot` on again, and the VM boots with the
+  binary enrolled and signed.
 
 The Arch scenarios are in `test/vm/arch/scenarios/`:
 

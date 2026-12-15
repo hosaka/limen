@@ -169,13 +169,23 @@ t_eq $'# BEGIN limen kernels\n/Void Linux\n# END limen kernels' "$(vm_kernels_bl
 sync_output=$'limen: enrolled limine.conf in /boot/EFI/limine/BOOTX64.EFI and signed it\nlimen: kernel 6.18.67_1 is the default, no other kernels'
 : >"$guest_commands"
 t_ok "vm_secure_boot_setup holds when the sync enrolls and signs the binary" vm_secure_boot_setup
-t_eq "sbctl create-keys,sbctl enroll-keys -m,limine enroll-config,sbctl sign -s,secure_boot = yes,limen sync" \
-  "$(grep -o -e 'sbctl create-keys' -e 'sbctl enroll-keys -m' -e 'limine enroll-config' -e 'sbctl sign -s' \
-    -e 'secure_boot = yes' -e '^limen sync$' "$guest_commands" | paste -sd ,)" \
-  "vm_secure_boot_setup enrolls the keys, enrolls the binary before signing it, then turns the switch on and syncs"
+setup_steps() {
+  grep -o -e 'sbctl create-keys' -e 'sbctl enroll-keys -m' -e 'cp /usr/share/limine/BOOTX64.EFI' \
+    -e 'mv /boot/EFI/limine/BOOTX64.EFI.new' -e 'limine enroll-config' -e 'sbctl sign -s' -e 'secure_boot = yes' \
+    -e '^limen sync$' "$guest_commands" | paste -sd ,
+}
+switch_on_steps="cp /usr/share/limine/BOOTX64.EFI,mv /boot/EFI/limine/BOOTX64.EFI.new,limine enroll-config"
+switch_on_steps+=",sbctl sign -s,secure_boot = yes,limen sync"
+t_eq "sbctl create-keys,sbctl enroll-keys -m,$switch_on_steps" "$(setup_steps)" \
+  "vm_secure_boot_setup enrolls the keys, then a fresh packaged binary before signing it, then turns the switch on"
 t_ok "vm_secure_boot_setup enrolls the hash of limine.conf in the image's binary" grep -qF \
   "limine enroll-config /boot/EFI/limine/BOOTX64.EFI \$(b2sum /boot/EFI/limine/limine.conf | cut -d ' ' -f 1)" \
   "$guest_commands"
+: >"$guest_commands"
+t_ok "vm_secure_boot_switch_on holds when the sync enrolls and signs the binary" vm_secure_boot_switch_on
+t_eq "$switch_on_steps" "$(setup_steps)" "vm_secure_boot_switch_on leaves the keys as they are"
+t_ok "vm_secure_boot_switch_on replaces a secure_boot line that is there" grep -qF \
+  "touch /etc/limen.conf && sed -i '/^secure_boot *=/d' /etc/limen.conf &&" "$guest_commands"
 sync_output='limen: /boot/EFI/limine/limine.conf unchanged'
 t_fails "vm_secure_boot_setup fails when the sync does not enroll the binary" vm_secure_boot_setup
 t_done

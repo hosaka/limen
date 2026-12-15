@@ -306,3 +306,9 @@ EOF
   done
   vm_ok "$chain"
 }
+
+# arch_vary_initramfs: makes the next initramfs differ from the last, through a file that mkinitcpio includes.
+arch_vary_initramfs() {
+  vm_ok "echo 'FILES+=(/etc/limen-test-marker)' >/etc/mkinitcpio.conf.d/90-limen-test.conf &&
+    date +%s%N >/etc/limen-test-marker"
+}

@@ -111,6 +111,19 @@ vm_ok() {
 t_eq $'//12  2026-12-08 20:40 UTC  twelve\n    protocol: linux' "$(snapshot_entry 12)" "snapshot_entry ends at the next entry"
 t_eq $'//1  2026-12-08 20:39 UTC  one\n    protocol: linux' "$(snapshot_entry 1)" "snapshot_entry ends at the end of the block"
 t_eq "" "$(snapshot_entry 2)" "snapshot_entry prints nothing for a snapshot without an entry"
+vm_ok() {
+  bash -c "$1"
+}
+slot=$(printf 'a%.0s' {1..64})$(printf 'b%.0s' {1..64})
+{
+  printf 'MZ\n\0\0\n'
+  printf '++CONFIG_B2SUM_SIGNATURE++%s0' "$slot"
+  printf '\n++CONFIG_B2SUM_SIGNATURE++%0128d' 0
+} >"$tmp/BOOTX64.EFI"
+t_eq "$slot" "$(vm_enrolled_hash "$tmp/BOOTX64.EFI")" "vm_enrolled_hash reads the 128 bytes after the first marker"
+printf 'MZ\n\0\0\n' >"$tmp/plain.efi"
+t_fails "vm_enrolled_hash fails for a binary without the marker" vm_enrolled_hash "$tmp/plain.efi"
+
 store_entry=$'/Void Linux\n    protocol: linux\n    path: boot():/limen/store/aaaa#aaaa1111\n    module_path: boot():/limen/store/bbbb#bbbb2222'
 t_eq bbbb2222 "$(vm_path_digest module_path <<<"$store_entry")" "vm_path_digest takes the hash suffix of the option's path"
 t_eq aaaa1111 "$(vm_path_digest path <<<"$store_entry")" "vm_path_digest matches the option's whole name"

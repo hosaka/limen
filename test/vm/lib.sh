@@ -362,6 +362,13 @@ vm_secure_boot_active() {
     fail "Secure Boot is not active: SecureBoot is $secure_boot and SetupMode is $setup_mode"
 }
 
+# vm_enrolled_hash <binary>: the hash enrolled in a Limine binary on the guest, the 128 bytes after the first
+# ++CONFIG_B2SUM_SIGNATURE++.
+vm_enrolled_hash() {
+  vm_ok "offset=\$(LC_ALL=C grep -aboF '++CONFIG_B2SUM_SIGNATURE++' $1 | head -n 1 | cut -d : -f 1) &&
+    [ -n \"\$offset\" ] && dd if=$1 bs=1 skip=\$((offset + 26)) count=128 status=none"
+}
+
 # The lines of limen's kernels block in limine.conf.
 vm_kernels_block() {
   local text

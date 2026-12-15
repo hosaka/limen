@@ -262,6 +262,13 @@ The Arch scenarios are in `test/vm/arch/scenarios/`:
 - `verify-repair`: with one byte of a snapshot's store kernel changed, `limen verify` reports it and
   `verify --repair` restores it from the live `vmlinuz-linux`, found by the version in its boot header. The
   snapshot's entry then boots, past Limine's hash check.
+- `secure-boot-pacman`: from the firmware's setup mode, sbctl makes and enrolls keys, a stand-in for the previous
+  Limine is enrolled, signed and saved in sbctl's database, `secure_boot = yes` is set and snap-pac is on.
+  Reinstalling `limine` makes limen's hook update the binary, enroll `limine.conf` and sign it. Reinstalling
+  `mkinitcpio` rebuilds the initramfs through mkinitcpio's hook alone, and snap-pac's post snapshot has the kernels
+  block name the rebuilt one before the transaction ends. Reinstalling `linux` runs sbctl's hook after limen's.
+  After each, the binary holds the hash of `limine.conf`, `sbctl verify` lists it as signed, and the VM reboots with
+  Secure Boot enforced.
 
 A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/<image>/lib.sh`, which provide the helpers
 (`vm_ok`, `vm_run`, `vm_copy_out`, `vm_reboot`, the `assert_*` functions and the image's own).

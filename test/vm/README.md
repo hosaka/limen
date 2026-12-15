@@ -193,6 +193,23 @@ The Void scenarios are in `test/vm/void/scenarios/`:
   `limen scan --protocol efi` prints with the partition mounted boots it from Limine, as `BootCurrent` tells. Without
   the mount, the path stays in capitals and scan warns. A second entry with the same description is printed too, an
   inactive one is not, `-v` names the skipped ones, and a snapshot boot prints the same entries.
+- `secure-boot`: from the firmware's setup mode, sbctl makes and enrolls keys, the Limine binary is enrolled and
+  signed, and `secure_boot = yes` is set. The VM then reboots with Secure Boot enforced after each of these: the
+  setup's sync, the kernel hook, an initramfs rebuilt by the `initramfs-regenerate` trigger, whose boot still loads
+  the previous store copy, the `limen sync` that names the rebuilt one, a hand edit of `limine.conf` followed by
+  `limen sync`, and `default_entry` set to a snapshot's entry, also followed by `limen sync`. A second `limen sync`
+  changes no file on the ESP, and the scenario logs how long a sync takes. A hand edit without a sync stops Limine on the checksum of `limine.conf`,
+  which the scenario reads on the console before it stops QEMU itself.
+- `secure-boot-rollback`: with Secure Boot enforced and the initramfs rebuilt after a snapshot, `limen rollback` in
+  a boot of the snapshot's entry restores the snapshot's initramfs, which the VM then boots. It boots again after
+  `--finish`.
+- `secure-boot-no-sbctl`: with sbctl moved away, a hand edit inside limen's block is undone by a `limen sync` that
+  signs nothing, because the binary is enrolled for the result already. After a hand edit outside the block, the
+  sync has to sign the binary, so it fails, says that sbctl was not found, and changes no file on the ESP. With
+  sbctl back, a sync enrolls and signs the binary, and the VM boots with Secure Boot enforced.
+- `secure-boot-off`: with the binary enrolled and `secure_boot` off, the kernel hook refuses the entry of a new
+  kernel, which would break the enrolled hash, and leaves `limine.conf` and the binary as they were, so the VM still
+  boots.
 
 The Arch scenarios are in `test/vm/arch/scenarios/`:
 

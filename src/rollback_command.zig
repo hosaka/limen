@@ -173,7 +173,7 @@ fn carryOut(ctx: *const Context, target: state.Target, conf: state.Conf, top_lev
     const names = checked.names;
     const planned = checked.planned;
 
-    var prepared = report.prepareBinaries(ctx, target, planned.plan, outcome) orelse return .failure;
+    var prepared = report.prepareBinaries(ctx, target, conf, planned.plan, outcome) orelse return .failure;
     defer prepared.discard(io);
     var store_dir = target.esp.openDir(io, store.store_dir, .{}) catch |err| {
         const path = state.espDisplayPath(ctx.arena, target, store.store_dir) catch store.store_dir;
@@ -593,7 +593,7 @@ const FinishChecked = struct {
 fn carryOutFinish(ctx: *const Context, target: state.Target, conf: state.Conf, top_level: anytype, checked: FinishChecked, outcome: *Outcome) Exit {
     const planned = checked.planned;
     const prefaces = checked.prefaces;
-    var prepared = report.prepareBinaries(ctx, target, planned.plan, outcome) orelse return .failure;
+    var prepared = report.prepareBinaries(ctx, target, conf, planned.plan, outcome) orelse return .failure;
     defer prepared.discard(ctx.io);
     // The old root goes last, so that a failure on the ESP leaves it in place for the next run to delete.
     var failure: execute.Failure = undefined;
@@ -893,7 +893,7 @@ fn putBackAlready(arena: Allocator, target: state.Target, put_back: []const rest
 fn carryOutUndo(ctx: *const Context, target: state.Target, conf: state.Conf, top_level: anytype, checked: UndoChecked, outcome: *Outcome) Exit {
     const names = checked.names;
     const kernels = checked.kernels;
-    var prepared = report.prepareBinaries(ctx, target, kernels.plan, outcome) orelse return .failure;
+    var prepared = report.prepareBinaries(ctx, target, conf, kernels.plan, outcome) orelse return .failure;
     defer prepared.discard(ctx.io);
     var failure: execute.Failure = undefined;
     // The files go back before the exchange, so that a run that stops on the way leaves the roots as they were, and
@@ -1369,7 +1369,7 @@ test "a failure after a binary enrolled for the new limine.conf landed says what
     const arena = arena_state.allocator();
     const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const conf = "/boot/EFI/limine/limine.conf";
-    const cause = "could not write /boot/EFI/limine/limine.conf.old: is a directory";
+    const cause = "could not sync /boot/EFI/limine/limine_x64.efi after writing it: input/output error";
     const ahead = ", and a Limine binary is enrolled for the limine.conf that was not written, which stops Limine at the next boot";
 
     try testing.expectEqualStrings(
@@ -1880,7 +1880,7 @@ test "a failed undo after a binary enrolled for the new limine.conf landed says 
     const arena = arena_state.allocator();
     const names: rollback_mod.Names = .{ .root = "/@", .old = "/@.old" };
     const conf = "/boot/EFI/limine/limine.conf";
-    const cause = "could not write /boot/EFI/limine/limine.conf.old: is a directory";
+    const cause = "could not sync /boot/EFI/limine/limine_x64.efi after writing it: input/output error";
     const ahead = ", and a Limine binary is enrolled for the limine.conf that was not written, which stops Limine at the next boot";
 
     try testing.expectEqualStrings(

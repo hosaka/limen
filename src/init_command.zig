@@ -101,7 +101,7 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
         .skipped = &.{},
         .binaries = binaries,
     };
-    var staged = report.prepareBinaries(ctx, target, written, outcome) orelse return .failure;
+    var staged = report.prepareBinaries(ctx, target, conf, written, outcome) orelse return .failure;
     defer staged.discard(ctx.io);
     var failure: execute_mod.Failure = undefined;
     execute_mod.execute(ctx.io, ctx.arena, target, conf, written, &staged, &failure) catch {

@@ -72,9 +72,12 @@ pub fn copyVerifiedTo(io: Io, src: Dir, src_name: []const u8, staging: Dir, dest
 pub const Staged = struct {
     file: Io.File.Atomic,
     size: u64,
+    /// The directory of a file staged by `stageInPlace`, opened for the syncs after its rename.
+    syncable: ?Dir = null,
 
     /// Deletes the temporary unless it was published.
     pub fn discard(self: *Staged, io: Io) void {
+        if (self.syncable) |dir| dir.close(io);
         self.file.deinit(io);
     }
 };
@@ -156,20 +159,27 @@ pub fn stageBytes(io: Io, dir: Dir, dest_name: []const u8, bytes: []const u8) !S
     return .{ .file = af, .size = bytes.len };
 }
 
-/// Renames a file staged by `stageBytes` over its destination in the same directory, then syncs the file before the
-/// directory, the order SPEC 6.3 gives the EFI binaries: a power cut can leave the temporary's entry naming the new
-/// file's clusters, but never the destination on the clusters its old content freed. `renamed` is set as for `publish`.
+/// `stageBytes` for `publishInPlace`, which then has only the rename and the syncs left to do.
+pub fn stageInPlace(io: Io, dir: Dir, dest_name: []const u8, bytes: []const u8) !Staged {
+    var staged = try stageBytes(io, dir, dest_name, bytes);
+    errdefer staged.discard(io);
+    // A directory fsync needs a real handle, which on this platform means opening it with iterate.
+    staged.syncable = try staged.file.dir.openDir(io, ".", .{ .iterate = true });
+    return staged;
+}
+
+/// Renames a file staged by `stageInPlace` over its destination in the same directory, then syncs the file before the
+/// directory, the order SPEC 6.3 gives the EFI binaries and limine.conf: a power cut can leave the temporary's entry
+/// naming the new file's clusters, but never the destination on the clusters its old content freed. `renamed` is set
+/// as for `publish`.
 pub fn publishInPlace(io: Io, staged: *Staged, renamed: *bool) !void {
     const af = &staged.file;
-    // As in publish, the directory is opened for fsync before the rename.
-    var dir_syncable = try af.dir.openDir(io, ".", .{ .iterate = true });
-    defer dir_syncable.close(io);
     const temp_name = std.fmt.hex(af.file_basename_hex);
     try Dir.rename(af.dir, &temp_name, af.dir, af.dest_sub_path, io);
     af.file_exists = false;
     renamed.* = true;
     try af.file.sync(io);
-    try esp.syncDir(io, dir_syncable);
+    try esp.syncDir(io, staged.syncable.?);
 }
 
 /// Moves `src_name` from `src` into the store under its digest, which the caller knows, without copying it.
@@ -529,12 +539,12 @@ test "bytes staged beside a file replace it in place, and discarded leave it alo
     var sub = try tmp.dir.openDir(io, "EFI/limine", .{ .iterate = true });
     defer sub.close(io);
 
-    var discarded = try stageBytes(io, tmp.dir, "EFI/limine/BOOTX64.EFI", "unused");
+    var discarded = try stageInPlace(io, tmp.dir, "EFI/limine/BOOTX64.EFI", "unused");
     try testing.expectEqual(@as(usize, 2), try countEntries(sub));
     discarded.discard(io);
     try testing.expectEqual(@as(usize, 1), try countEntries(sub));
 
-    var staged = try stageBytes(io, tmp.dir, "EFI/limine/BOOTX64.EFI", "new");
+    var staged = try stageInPlace(io, tmp.dir, "EFI/limine/BOOTX64.EFI", "new");
     defer staged.discard(io);
     var buf: [8]u8 = undefined;
     try testing.expectEqualStrings("old", try sub.readFile(io, "BOOTX64.EFI", &buf));

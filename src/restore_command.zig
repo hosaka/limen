@@ -34,7 +34,7 @@ const RestoreJob = struct {
         const preface = restorePreface(ctx.arena, target, self.num, planned) catch return report.failOutOfMemory(ctx, outcome);
 
         if (ctx.dry_run) return report.finish(ctx, target, conf, planned.sync_input, .{ .vmlinuz = 0, .initramfs = 0 }, planned.plan, preface, outcome);
-        var prepared = report.prepareBinaries(ctx, target, planned.plan, outcome) orelse return .failure;
+        var prepared = report.prepareBinaries(ctx, target, conf, planned.plan, outcome) orelse return .failure;
         defer prepared.discard(ctx.io);
         // limine.conf may only name files that exist (invariant 12.1.3), so the copies land before it is written.
         var failure: execute.Failure = undefined;

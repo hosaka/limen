@@ -58,23 +58,29 @@ pub const Failure = struct {
     }
 };
 
-/// The binaries of both phases of a plan, staged beside the files they replace, signed where the plan says so.
+/// The binaries of both phases of a plan, staged beside the files they replace, signed where the plan says so, and
+/// with them the limine.conf texts of the phases.
 pub const Prepared = struct {
     interim: []store.Staged = &.{},
     final: []store.Staged = &.{},
+    interim_conf: ?store.Staged = null,
+    final_conf: ?store.Staged = null,
 
     /// Deletes the temporary files that were not published, and closes them all.
     pub fn discard(self: *Prepared, io: Io) void {
         for (self.interim) |*staged| staged.discard(io);
         for (self.final) |*staged| staged.discard(io);
+        if (self.interim_conf) |*staged| staged.discard(io);
+        if (self.final_conf) |*staged| staged.discard(io);
         self.* = .{};
     }
 };
 
 /// Stages every binary the plan writes, signed through `signer` where its copy on the ESP is signed, so that a run
-/// that cannot sign fails before its first change. A failure leaves no temporary file, and sets `failure.path`,
-/// `failure.err` and `failure.signing`.
-pub fn prepareBinaries(io: Io, arena: Allocator, target: state.Target, p: plan.Plan, signer: sign.Signer, path_env: ?[]const u8, failure: *Failure) error{Failed}!Prepared {
+/// that cannot sign fails before its first change. With them it stages each limine.conf text the plan writes and
+/// copies limine.conf to limine.conf.old, so that only renames and syncs sit between a binary's rename and
+/// limine.conf's. A failure leaves no temporary file, and sets `failure.path`, `failure.err` and `failure.signing`.
+pub fn prepareBinaries(io: Io, arena: Allocator, target: state.Target, conf: state.Conf, p: plan.Plan, signer: sign.Signer, path_env: ?[]const u8, failure: *Failure) error{Failed}!Prepared {
     failure.signing = null;
     const phases = [_][]const enroll.Write{ p.binaries.interim, p.binaries.final };
     if (target.root_display.len != 0) for (phases) |writes| for (writes) |write| {
@@ -87,7 +93,25 @@ pub fn prepareBinaries(io: Io, arena: Allocator, target: state.Target, p: plan.P
     errdefer prepared.discard(io);
     prepared.interim = try stagePhase(io, arena, target, p.binaries.interim, signing, failure);
     prepared.final = try stagePhase(io, arena, target, p.binaries.final, signing, failure);
+    if (prepared.interim.len + prepared.final.len == 0) return prepared;
+    const texts = confTexts(p);
+    if (texts.interim) |text| prepared.interim_conf = try stageConf(io, arena, conf, text, failure);
+    if (texts.final) |text| prepared.final_conf = try stageConf(io, arena, conf, text, failure);
+    // The backup comes last, so that a failure before it leaves limine.conf.old as it was.
+    if (texts.interim != null or texts.final != null) try backupConf(io, arena, conf, p.current_conf, failure);
     return prepared;
+}
+
+/// The texts a plan writes to limine.conf, null for a phase that leaves it as it is.
+const ConfTexts = struct { interim: ?[]const u8, final: ?[]const u8 };
+
+fn confTexts(p: plan.Plan) ConfTexts {
+    const interim = p.interim_conf orelse return .{ .interim = null, .final = p.new_conf };
+    const final = p.new_conf orelse p.current_conf;
+    return .{
+        .interim = if (std.mem.eql(u8, interim, p.current_conf)) null else interim,
+        .final = if (std.mem.eql(u8, final, interim)) null else final,
+    };
 }
 
 const SignWith = struct { signer: sign.Signer, path_env: ?[]const u8 };
@@ -106,7 +130,7 @@ fn stagePhase(io: Io, arena: Allocator, target: state.Target, writes: []const en
 
 fn stageBinary(io: Io, arena: Allocator, target: state.Target, write: enroll.Write, signing: SignWith, failure: *Failure) error{Failed}!store.Staged {
     const bytes = if (write.sign) try signBinary(io, arena, target, write, signing, failure) else write.bytes;
-    return store.stageBytes(io, target.esp, write.path, bytes) catch |err| failAt(failure, arena, target, write.path, err);
+    return store.stageInPlace(io, target.esp, write.path, bytes) catch |err| failAt(failure, arena, target, write.path, err);
 }
 
 fn signBinary(io: Io, arena: Allocator, target: state.Target, write: enroll.Write, signing: SignWith, failure: *Failure) error{Failed}![]const u8 {
@@ -148,8 +172,8 @@ pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf,
     failure.binaries_published = 0;
     failure.binaries_ahead = false;
     std.debug.assert(prepared.interim.len == p.binaries.interim.len and prepared.final.len == p.binaries.final.len);
-    if (p.interim_conf) |interim| {
-        try executeFreeingFirst(io, arena, target, conf, p, prepared, interim, failure);
+    if (p.interim_conf != null) {
+        try executeFreeingFirst(io, arena, target, conf, p, prepared, failure);
     } else {
         // limine.conf may only name files that exist (invariant 12.1.3): what it will name lands first, what it
         // no longer names goes last.
@@ -158,7 +182,7 @@ pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf,
         try writeStore(io, arena, target, p, failure);
         try writeEfi(io, arena, target, p, failure);
         try publishBinaries(io, arena, target, p.binaries.final, prepared.final, p.new_conf != null, failure);
-        if (p.new_conf) |new_conf| try replaceConf(io, arena, conf, p.current_conf, new_conf, true, failure);
+        if (p.new_conf) |new_conf| try writeConf(io, arena, conf, p.current_conf, new_conf, true, &prepared.final_conf, failure);
         try deleteUnreferenced(io, arena, target, p, failure);
         try deleteOldKernelCopies(io, arena, target, p, failure);
     }
@@ -173,12 +197,12 @@ pub fn execute(io: Io, arena: Allocator, target: state.Target, conf: state.Conf,
 // the freed bytes on the way (invariant 12.1.5), so the space is freed first: limine.conf stops naming the dropped
 // entries without naming the new ones yet, the files it no longer names are deleted, and only then are the new
 // files copied and named. limine.conf never names a missing file in between (invariant 12.1.3).
-fn executeFreeingFirst(io: Io, arena: Allocator, target: state.Target, conf: state.Conf, p: plan.Plan, prepared: *Prepared, interim: []const u8, failure: *Failure) error{Failed}!void {
+fn executeFreeingFirst(io: Io, arena: Allocator, target: state.Target, conf: state.Conf, p: plan.Plan, prepared: *Prepared, failure: *Failure) error{Failed}!void {
     try writeEfi(io, arena, target, p, failure);
-    const interim_written = !std.mem.eql(u8, interim, p.current_conf);
-    try publishBinaries(io, arena, target, p.binaries.interim, prepared.interim, interim_written, failure);
-    if (interim_written) {
-        try replaceConf(io, arena, conf, p.current_conf, interim, true, failure);
+    const texts = confTexts(p);
+    try publishBinaries(io, arena, target, p.binaries.interim, prepared.interim, texts.interim != null, failure);
+    if (texts.interim) |interim| {
+        try writeConf(io, arena, conf, p.current_conf, interim, true, &prepared.interim_conf, failure);
         failure.interim = true;
     }
     try deleteUnreferenced(io, arena, target, p, failure);
@@ -189,11 +213,9 @@ fn executeFreeingFirst(io: Io, arena: Allocator, target: state.Target, conf: sta
     failure.deleting = false;
 
     try writeStore(io, arena, target, p, failure);
-    const final = p.new_conf orelse p.current_conf;
-    const final_written = !std.mem.eql(u8, final, interim);
-    try publishBinaries(io, arena, target, p.binaries.final, prepared.final, final_written, failure);
+    try publishBinaries(io, arena, target, p.binaries.final, prepared.final, texts.final != null, failure);
     // limine.conf.old keeps the text from before the run, so only the first write copies it.
-    if (final_written) try replaceConf(io, arena, conf, interim, final, !interim_written, failure);
+    if (texts.final) |final| try writeConf(io, arena, conf, p.current_conf, final, texts.interim == null, &prepared.final_conf, failure);
     try deleteOldKernelCopies(io, arena, target, p, failure);
 }
 
@@ -221,9 +243,10 @@ fn writeEfi(io: Io, arena: Allocator, target: state.Target, p: plan.Plan, failur
     }
 }
 
-// A phase's binaries are enrolled for the text its limine.conf write puts in place, and land right before that write.
-// So they disagree with limine.conf only until it lands, and a failure on the way leaves limine.conf as it was, for
-// the next run to enroll them for. `conf_follows` says the phase writes limine.conf after them.
+// A phase's binaries are enrolled for the text its limine.conf write puts in place, and land right before that write,
+// which is staged already. So they disagree with limine.conf only for the renames and syncs in between, and a failure
+// there leaves limine.conf as it was, for the next run to enroll them for. `conf_follows` says the phase writes
+// limine.conf after them.
 fn publishBinaries(io: Io, arena: Allocator, target: state.Target, writes: []const enroll.Write, staged: []store.Staged, conf_follows: bool, failure: *Failure) error{Failed}!void {
     for (writes, staged) |write, *file| {
         var renamed = false;
@@ -249,26 +272,39 @@ fn writeBinary(io: Io, esp_dir: Io.Dir, binary: plan.EfiBinary, renamed: *bool) 
     try esp.writeAtomic(io, dir, std.fs.path.basename(binary.path), binary.package_bytes, renamed);
 }
 
-fn replaceConf(io: Io, arena: Allocator, conf: state.Conf, old_text: []const u8, new_text: []const u8, backup: bool, failure: *Failure) error{Failed}!void {
-    if (backup) {
-        const backup_name = std.mem.concat(arena, u8, &.{ conf.name, ".old" }) catch |err|
-            return fail(failure, arena, &.{conf.display}, err);
-        var backup_renamed = false;
-        esp.writeAtomic(io, conf.dir, backup_name, old_text, &backup_renamed) catch |err| {
-            failure.renamed = backup_renamed;
-            return fail(failure, arena, &.{ conf.display, ".old" }, err);
-        };
-    }
+/// Puts `new_text` in place of limine.conf, from `staged` when `prepareBinaries` staged it, which copied limine.conf to
+/// limine.conf.old then too. Otherwise it copies `old_text` to limine.conf.old first where `backup` says so.
+fn writeConf(io: Io, arena: Allocator, conf: state.Conf, old_text: []const u8, new_text: []const u8, backup: bool, staged: *?store.Staged, failure: *Failure) error{Failed}!void {
+    if (staged.*) |*file| return publishConf(io, arena, conf, file, failure);
+    if (backup) try backupConf(io, arena, conf, old_text, failure);
+    var file = try stageConf(io, arena, conf, new_text, failure);
+    defer file.discard(io);
+    try publishConf(io, arena, conf, &file, failure);
+}
+
+fn backupConf(io: Io, arena: Allocator, conf: state.Conf, text: []const u8, failure: *Failure) error{Failed}!void {
+    const backup_name = std.mem.concat(arena, u8, &.{ conf.name, ".old" }) catch |err|
+        return fail(failure, arena, &.{conf.display}, err);
     var renamed = false;
-    const written = esp.writeAndRename(io, conf.dir, conf.name, new_text, &renamed);
+    esp.writeAtomic(io, conf.dir, backup_name, text, &renamed) catch |err| {
+        failure.renamed = renamed;
+        return fail(failure, arena, &.{ conf.display, ".old" }, err);
+    };
+}
+
+fn stageConf(io: Io, arena: Allocator, conf: state.Conf, text: []const u8, failure: *Failure) error{Failed}!store.Staged {
+    return store.stageInPlace(io, conf.dir, conf.name, text) catch |err| fail(failure, arena, &.{conf.display}, err);
+}
+
+fn publishConf(io: Io, arena: Allocator, conf: state.Conf, staged: *store.Staged, failure: *Failure) error{Failed}!void {
+    var renamed = false;
+    const published = store.publishInPlace(io, staged, &renamed);
     if (renamed) {
         failure.conf_replaced = true;
         failure.interim = false;
         failure.binaries_ahead = false;
     }
-    written catch |err| return fail(failure, arena, &.{conf.display}, err);
-    esp.syncDir(io, conf.dir) catch |err|
-        return fail(failure, arena, &.{conf.display}, err);
+    published catch |err| return fail(failure, arena, &.{conf.display}, err);
 }
 
 // A deletion lost in a crash is planned again by the next run, so the directories are not synced after it. For the
@@ -1099,7 +1135,7 @@ test "a signed binary is staged before the run and lands before limine.conf" {
 
     var signer: TestSigner = .{ .answers = &.{.sign} };
     var failure: Failure = undefined;
-    var prepared = try prepareBinaries(io, arena, target, p, signer.signer(), null, &failure);
+    var prepared = try prepareBinaries(io, arena, target, target.conf.?, p, signer.signer(), null, &failure);
     defer prepared.discard(io);
     try testing.expectEqual(1, signer.calls);
     try testing.expectEqual(2, try countEntries(tmp.dir, "EFI/limine"));
@@ -1127,7 +1163,7 @@ test "a signing failure on the second binary leaves no temporary file" {
     };
     var signer: TestSigner = .{ .answers = &.{ .sign, .fail } };
     var failure: Failure = undefined;
-    try testing.expectError(error.Failed, prepareBinaries(io, arena, testTarget(&tmp), binaryPlan(&writes), signer.signer(), null, &failure));
+    try testing.expectError(error.Failed, prepareBinaries(io, arena, testTarget(&tmp), testTarget(&tmp).conf.?, binaryPlan(&writes), signer.signer(), null, &failure));
     try testing.expectEqualStrings("/boot/EFI/b/BOOTX64.EFI", failure.path);
     try testing.expectEqualStrings("key not found", failure.signing.?.failed);
     try testing.expectEqual(1, try countEntries(tmp.dir, "EFI/a"));
@@ -1146,7 +1182,7 @@ test "a signer's copy that is unsigned or changed beyond its signature is refuse
     for ([_]TestSigner.Answer{ .unsigned, .tampered }) |answer| {
         var signer: TestSigner = .{ .answers = &.{answer} };
         var failure: Failure = undefined;
-        try testing.expectError(error.Failed, prepareBinaries(io, arena, testTarget(&tmp), binaryPlan(&writes), signer.signer(), null, &failure));
+        try testing.expectError(error.Failed, prepareBinaries(io, arena, testTarget(&tmp), testTarget(&tmp).conf.?, binaryPlan(&writes), signer.signer(), null, &failure));
         try testing.expect(failure.signing.? == .not_signed);
         try testing.expectEqual(1, try countEntries(tmp.dir, "EFI/limine"));
     }
@@ -1166,14 +1202,14 @@ test "with --root a binary that needs signing fails before the signer runs" {
     var writes = [_]enroll.Write{try enrolledWrite(arena, "EFI/limine/BOOTX64.EFI", "new\n")};
     var signer: TestSigner = .{ .answers = &.{} };
     var failure: Failure = undefined;
-    try testing.expectError(error.Failed, prepareBinaries(io, arena, target, binaryPlan(&writes), signer.signer(), null, &failure));
+    try testing.expectError(error.Failed, prepareBinaries(io, arena, target, target.conf.?, binaryPlan(&writes), signer.signer(), null, &failure));
     try testing.expect(failure.signing.? == .root);
     try testing.expectEqualStrings("/mnt/boot/EFI/limine/BOOTX64.EFI", failure.path);
     try testing.expectEqual(0, signer.calls);
 
     // An unsigned binary is only enrolled, which needs no keys.
     writes[0].sign = false;
-    var prepared = try prepareBinaries(io, arena, target, binaryPlan(&writes), signer.signer(), null, &failure);
+    var prepared = try prepareBinaries(io, arena, target, target.conf.?, binaryPlan(&writes), signer.signer(), null, &failure);
     defer prepared.discard(io);
     try testing.expectEqual(1, prepared.final.len);
 }
@@ -1187,7 +1223,7 @@ test "a plan that writes no binary prepares nothing" {
     target.root_display = "/mnt";
     var signer: TestSigner = .{ .answers = &.{} };
     var failure: Failure = undefined;
-    const prepared = try prepareBinaries(testing.io, arena_state.allocator(), target, testPlan(&.{}, "new\n"), signer.signer(), null, &failure);
+    const prepared = try prepareBinaries(testing.io, arena_state.allocator(), target, target.conf.?, testPlan(&.{}, "new\n"), signer.signer(), null, &failure);
     try testing.expectEqual(0, prepared.interim.len + prepared.final.len);
     try testing.expectEqual(0, signer.calls);
 }
@@ -1209,7 +1245,7 @@ test "each phase's binaries land before its own limine.conf" {
     p.binaries = .{ .interim = &interim_writes, .final = &final_writes };
     var signer: TestSigner = .{ .answers = &.{ .sign, .sign } };
     var failure: Failure = undefined;
-    var prepared = try prepareBinaries(io, arena, target, p, signer.signer(), null, &failure);
+    var prepared = try prepareBinaries(io, arena, target, target.conf.?, p, signer.signer(), null, &failure);
     try testing.expectError(error.Failed, execute(io, arena, target, target.conf.?, p, &prepared, &failure));
     prepared.discard(io);
     try testing.expectEqualStrings("interim\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
@@ -1227,17 +1263,63 @@ test "a binary enrolled for a limine.conf that did not land is flagged" {
     defer tmp.cleanup();
     const io = testing.io;
     try tmp.dir.writeFile(io, .{ .sub_path = "limine.conf", .data = "old\n" });
-    try tmp.dir.createDir(io, "limine.conf.old", .default_dir);
     try test_support.writeFile(tmp.dir, "EFI/limine/BOOTX64.EFI", try enrolledImage(arena, "old\n", true));
     const target = testTarget(&tmp);
     const writes = [_]enroll.Write{try enrolledWrite(arena, "EFI/limine/BOOTX64.EFI", "new\n")};
     const p = binaryPlan(&writes);
     var signer: TestSigner = .{ .answers = &.{.sign} };
     var failure: Failure = undefined;
-    var prepared = try prepareBinaries(io, arena, target, p, signer.signer(), null, &failure);
+    var prepared = try prepareBinaries(io, arena, target, target.conf.?, p, signer.signer(), null, &failure);
     defer prepared.discard(io);
+    // Only the rename of limine.conf is left after the binary's, and a staged file gone from under it fails that rename.
+    try tmp.dir.deleteFile(io, &std.fmt.hex(prepared.final_conf.?.file.file_basename_hex));
     try testing.expectError(error.Failed, execute(io, arena, target, target.conf.?, p, &prepared, &failure));
     try testing.expect(!failure.conf_replaced);
     try testing.expectEqual(1, failure.binaries_published);
     try testing.expect(failure.binaries_ahead);
+    try testing.expectEqualStrings("old\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
+}
+
+test "limine.conf's texts and backup are written with the binaries, before any of them lands" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try populateLimen(tmp.dir);
+    const binary = try enrolledImage(arena, "old\n", true);
+    try test_support.writeFile(tmp.dir, "EFI/limine/BOOTX64.EFI", binary);
+    const target = testTarget(&tmp);
+    var p = try twoPhasePlan(arena, try store.hashFile(io, tmp.dir, "vmlinuz-6.18.67_1"));
+    const interim_writes = [_]enroll.Write{try enrolledWrite(arena, "EFI/limine/BOOTX64.EFI", "interim\n")};
+    const final_writes = [_]enroll.Write{try enrolledWrite(arena, "EFI/limine/BOOTX64.EFI", "new\n")};
+    p.binaries = .{ .interim = &interim_writes, .final = &final_writes };
+    const entries = try countEntries(tmp.dir, ".");
+
+    var signer: TestSigner = .{ .answers = &.{ .sign, .sign, .sign, .sign } };
+    var failure: Failure = undefined;
+    var prepared = try prepareBinaries(io, arena, target, target.conf.?, p, signer.signer(), null, &failure);
+    try testing.expectEqualStrings("old\n", try readOrMissing(arena, tmp.dir, "limine.conf.old"));
+    // The two texts of limine.conf beside it, and its backup.
+    try testing.expectEqual(entries + 3, try countEntries(tmp.dir, "."));
+    try execute(io, arena, target, target.conf.?, p, &prepared, &failure);
+    prepared.discard(io);
+    try testing.expectEqualStrings("new\n", try readOrMissing(arena, tmp.dir, "limine.conf"));
+    try testing.expectEqualStrings("old\n", try readOrMissing(arena, tmp.dir, "limine.conf.old"));
+    try testing.expectEqualStrings(try enrolledImage(arena, "new\n", true), try readOrMissing(arena, tmp.dir, "EFI/limine/BOOTX64.EFI"));
+    try testing.expectEqual(1, try countEntries(tmp.dir, "EFI/limine"));
+
+    // A backup that cannot be written fails before the binary or anything else changes, and leaves no temporary file.
+    try tmp.dir.deleteFile(io, "limine.conf.old");
+    try tmp.dir.createDir(io, "limine.conf.old", .default_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "limine.conf", .data = "old\n" });
+    try test_support.writeFile(tmp.dir, "EFI/limine/BOOTX64.EFI", binary);
+    const before = try countEntries(tmp.dir, ".");
+    try testing.expectError(error.Failed, prepareBinaries(io, arena, target, target.conf.?, p, signer.signer(), null, &failure));
+    try testing.expectEqualStrings(test_conf_display ++ ".old", failure.path);
+    try testing.expect(failure.signing == null);
+    try testing.expectEqual(before, try countEntries(tmp.dir, "."));
+    try testing.expectEqual(1, try countEntries(tmp.dir, "EFI/limine"));
+    try testing.expectEqualStrings(binary, try readOrMissing(arena, tmp.dir, "EFI/limine/BOOTX64.EFI"));
 }

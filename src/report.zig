@@ -172,9 +172,9 @@ pub fn failPrepare(ctx: *const Context, outcome: *Outcome, failure: execute_mod.
 
 /// Stages the plan's Limine binaries, signing those that need it, before the run's first change. Null after failing
 /// the run.
-pub fn prepareBinaries(ctx: *const Context, target: state.Target, plan: plan_mod.Plan, outcome: *Outcome) ?execute_mod.Prepared {
+pub fn prepareBinaries(ctx: *const Context, target: state.Target, conf: state.Conf, plan: plan_mod.Plan, outcome: *Outcome) ?execute_mod.Prepared {
     var failure: execute_mod.Failure = undefined;
-    return execute_mod.prepareBinaries(ctx.io, ctx.arena, target, plan, ctx.signer, ctx.path_env, &failure) catch {
+    return execute_mod.prepareBinaries(ctx.io, ctx.arena, target, conf, plan, ctx.signer, ctx.path_env, &failure) catch {
         _ = failPrepare(ctx, outcome, failure);
         return null;
     };
@@ -494,7 +494,7 @@ pub fn finish(
         printPlanned(ctx, target, conf, input, plan, preface);
         return .ok;
     }
-    var prepared = prepareBinaries(ctx, target, plan, outcome) orelse return .failure;
+    var prepared = prepareBinaries(ctx, target, conf, plan, outcome) orelse return .failure;
     defer prepared.discard(ctx.io);
     return finishPrepared(ctx, target, conf, input, plan, &prepared, preface, outcome);
 }

@@ -9,7 +9,7 @@ limen works without any of this. Kernel entries need no snapshots, and snapshot 
 - `@` is the root, mounted at `/` and named on the boot line by `rootflags=subvol=/@`.
 - `@snapshots` is a top-level sibling of `@`, mounted at `/.snapshots`.
 - `@home` and `@varlog` are top-level siblings too, so root snapshots and rollbacks never touch user data or logs.
-- Each container runtime in use gets a top-level sibling of their own: `/var/lib/docker`, `/var/lib/incus` and `/var/lib/containers` for rootful podman. Rootless podman already lives in `@home`.
+- Each container runtime in use gets a top-level sibling of its own: `/var/lib/docker`, `/var/lib/incus` and `/var/lib/containers` for rootful podman. Rootless podman already lives in `@home`.
 
 Three rules go with it:
 

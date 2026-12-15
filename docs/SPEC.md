@@ -2620,13 +2620,16 @@ boot OVMF's Secure Boot capable firmware, and both images have sbctl (section 13
 Then, once, on the target machine, which goes back to Secure Boot off afterwards:
 
 1. Have Windows' BitLocker recovery key at hand, as the firmware's keys change. BitLocker may ask for it again at the
-   undo in step 6, as turning Secure Boot off changes what it measures.
+   undo in step 7, as turning Secure Boot off changes what it measures.
 2. Put the firmware into setup mode.
-3. Follow the README's Secure Boot section, which makes and enrolls keys with sbctl, Microsoft's certificates
-   included, and reboot with Secure Boot on.
-4. Windows boots from its entry in Limine's menu.
-5. Run `limen sync`, take a snapshot and boot its entry, then reboot into the normal entry.
-6. Undo it with the steps of turning `secure_boot` off ([section 7](#7-kernel-entries)), for Secure Boot off for
+3. Follow the README's Secure Boot section up to its reboot, which makes and enrolls keys with sbctl, Microsoft's
+   certificates included. Its steps 1 to 3 take one boot, as some firmware turns Secure Boot on once a platform key is
+   enrolled, and would then refuse the Limine that is not signed yet.
+4. Run `limen verify` before that reboot. It warns about each path without a hash outside limen's blocks, such as one
+   in a hand-written entry, which Limine refuses under Secure Boot. Add the hashes, then reboot with Secure Boot on.
+5. Windows boots from its entry in Limine's menu.
+6. Run `limen sync`, take a snapshot and boot its entry, then reboot into the normal entry.
+7. Undo it with the steps of turning `secure_boot` off ([section 7](#7-kernel-entries)), for Secure Boot off for
    good. BitLocker may ask for its recovery key at the next boot:
    1. Turn Secure Boot off in the firmware.
    2. As root, put a plain copy of the packaged binary in place and take it out of sbctl's database:

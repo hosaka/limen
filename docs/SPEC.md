@@ -655,7 +655,8 @@ goes ahead, and so does one with an enrolled binary that reads another file, whi
 both, across limine.conf changes and package updates. For each Limine binary, of every CPU type, the run works out
 what it should become:
 
-- content: the packaged binary of its CPU type where the update above would replace it, otherwise its own bytes
+- content: the packaged binary of its CPU type where the update above would replace it, otherwise its own bytes,
+  either one without a signature
 - hash: where it is enrolled and its Limine reads limine.conf, the hash of the text the run leaves on the ESP, the new
   text or the current one when the run writes none. Otherwise its 128 bytes stay as they are.
 - signature: where it is signed, sbctl signs the result. Otherwise it gets none.

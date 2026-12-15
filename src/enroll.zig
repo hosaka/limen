@@ -102,8 +102,14 @@ fn matchesPackage(arena: Allocator, limine: []const plan_types.LimineBinary, upd
 }
 
 fn holdsPackage(arena: Allocator, binary: plan_types.LimineBinary, update: plan_types.EfiBinary) Allocator.Error!bool {
-    const wanted = try contentWithSlot(arena, binary, update.package_bytes, .keep_own, "");
+    const wanted = try contentWithSlot(arena, binary, try packageContent(arena, update), .keep_own, "");
     return efi_binary.sameIgnoringSignature(binary.bytes, wanted);
+}
+
+// A packaged binary someone signed in efi_dir must not carry its signature into the comparison or into the binary,
+// which sbctl signs again.
+fn packageContent(arena: Allocator, update: plan_types.EfiBinary) Allocator.Error![]const u8 {
+    return efi_binary.unsignedImage(arena, update.package_bytes);
 }
 
 /// The package update of `binary`, unless the binary holds the package's content already and differs from it only in
@@ -148,7 +154,7 @@ fn planOn(arena: Allocator, input: Input) Allocator.Error!Outcome {
     var foreign: std.ArrayList(Foreign) = .empty;
     for (input.limine) |binary| {
         const update = try packageUpdate(arena, binary, input.updates);
-        const content = if (update) |u| u.package_bytes else try efi_binary.unsignedImage(arena, binary.bytes);
+        const content = if (update) |u| try packageContent(arena, u) else try efi_binary.unsignedImage(arena, binary.bytes);
         const enrolled = isEnrolled(binary.slot);
         const reads_limen = readsLimenConf(binary, input.conf_path);
         const rule: SlotRule = if (!enrolled) .untouched else if (reads_limen) .limen else .keep_own;
@@ -360,6 +366,23 @@ test "switch on: a binary holding its package is enrolled without an update" {
     try expectSlotOf(planned.final[0].bytes, "final\n");
 }
 
+test "switch on: a signed package leaves a current binary alone and lands unsigned in an update" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const package = try image(arena, "v2", .plain, true);
+    const current = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v2", .{ .enrolled = "final\n" }, true), test_conf);
+    const current_updates = [_]plan_types.EfiBinary{testUpdate(current, package)};
+    try testing.expectEqualDeep(Planned{}, (try plan(arena, testInput(true, &.{current}, &current_updates))).ok);
+
+    const old = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "final\n" }, true), test_conf);
+    const old_updates = [_]plan_types.EfiBinary{testUpdate(old, package)};
+    const write = (try plan(arena, testInput(true, &.{old}, &old_updates))).ok.final[0];
+    try testing.expect(write.sign and !efi_binary.isSigned(write.bytes));
+    try testing.expectEqualStrings(old_updates[0].source, write.source.?);
+    try expectSlotOf(write.bytes, "final\n");
+}
+
 test "switch on: a plain fallback beside an enrolled main stays plain" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
@@ -561,9 +584,10 @@ fn fuzzPlan(_: void, smith: *testing.Smith) anyerror!void {
         const binary = try testBinary(arena, path, bytes, reads[smith.index(reads.len)]);
         try limine.append(arena, binary);
         if (smith.value(bool)) {
-            const package = switch (smith.index(3)) {
+            const package = switch (smith.index(4)) {
                 0 => try image(arena, "v2", .plain, false),
                 1 => try image(arena, "v2", .wider_plain, false),
+                2 => try image(arena, "v2", .plain, true),
                 else => try efi_binary.unsignedImage(arena, bytes),
             };
             try updates.append(arena, testUpdate(binary, package));
@@ -583,6 +607,7 @@ fn fuzzPlan(_: void, smith: *testing.Smith) anyerror!void {
         .ok => |planned| {
             if (secure_boot) {
                 try expectEnrolledForText(input_value, planned);
+                try expectNothingLeftToWrite(arena, input_value, planned);
                 try testing.expectEqual(@as(usize, 0), planned.efi_updates.len);
                 try testing.expectEqual(@as(usize, 0), planned.kept.len);
             } else {
@@ -625,6 +650,28 @@ fn expectPairingFollowsPlan(arena: Allocator, input_value: Input, planned: Plann
         try testing.expectEqual(pairs == .update, updated);
         try testing.expectEqual(if (pairs == .kept) pairs.kept else null, kept);
     }
+}
+
+/// Invariant 8: a run after this plan landed, with its binaries signed where they were, writes no binary.
+fn expectNothingLeftToWrite(arena: Allocator, input_value: Input, planned: Planned) !void {
+    var landed: std.ArrayList(plan_types.LimineBinary) = .empty;
+    for (input_value.limine) |binary| {
+        var bytes = binary.bytes;
+        for ([_][]const Write{ planned.interim, planned.final }) |writes| {
+            for (writes) |write| {
+                if (!std.mem.eql(u8, write.path, binary.path)) continue;
+                bytes = if (write.sign) try test_support.fakeSign(arena, write.bytes) else write.bytes;
+            }
+        }
+        try landed.append(arena, try testBinary(arena, binary.path, bytes, binary.reads));
+    }
+    var again = input_value;
+    again.limine = landed.items;
+    again.current_conf = input_value.final_conf orelse input_value.current_conf;
+    again.interim_conf = null;
+    again.final_conf = null;
+    const replanned = (try plan(arena, again)).ok;
+    try testing.expectEqual(@as(usize, 0), replanned.interim.len + replanned.final.len);
 }
 
 fn expectEnrolledForText(input_value: Input, planned: Planned) !void {

@@ -57,7 +57,7 @@ arch_remove() {
 }
 
 # arch_reinstall <pkg>: installs the installed version of the package again, from pacman's cache. The image keeps
-# the packages of its linux and limine there.
+# the packages of its linux, limine and mkinitcpio there.
 arch_reinstall() {
   vm_ok "pacman -U --noconfirm /var/cache/pacman/pkg/\$(pacman -Q $1 | tr ' ' -)-*.pkg.tar.zst"
 }

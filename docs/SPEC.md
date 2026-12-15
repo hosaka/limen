@@ -10,11 +10,11 @@ The name is Latin for "threshold", the root of *in limine*, "at the threshold", 
 loader lives. *e limine*, "out of the threshold", gives the subcommand that removes snapshot entries:
 `eliminate`.
 
-This document is the reference for limen's behavior, for contributors and for the edge cases and exceptions that the
-README leaves out. It changes with each new feature and each change in behavior. Everything marked **verified** was
-checked by hand on the reference machine ([appendix 17.9](#179-the-reference-machine)), or in the test VMs where it
-says so. [Section 14](#14-status) lists limen's features and how each is tested, and
-[section 15](#15-limitations) its known gaps.
+This document is the reference for limen's behavior, for contributors, and for the edge cases and exceptions that the
+README leaves to the docs pages and to this document. It changes with each new feature and each change in behavior.
+Everything marked **verified** was checked by hand on the reference machine
+([appendix 17.9](#179-the-reference-machine)), or in the test VMs where it says so. [Section 14](#14-status) lists
+limen's features and how each is tested, and [section 15](#15-limitations) its known gaps.
 
 License: `GPL-3.0-or-later` (the upstream tools it replaces are GPLv3 too). Follow the commit and comment
 conventions in [`AGENTS.md`](../AGENTS.md).
@@ -194,8 +194,8 @@ Each of these features needs more:
   snapshots block in limine.conf complete it.
 - **Rollback:** the snapshots in a subvolume of their own, outside the root subvolume, and `${CMDLINE}` naming the root
   subvolume by path with `rootflags=subvol=` ([section 8.11](#811-rolling-back)).
-- **Secure Boot:** sbctl, with its keys enrolled in the firmware, the Limine binaries enrolled and signed as the
-  README's setup does it, and `secure_boot = yes` ([section 6.4](#64-efi-binaries)).
+- **Secure Boot:** sbctl, with its keys enrolled in the firmware, the Limine binaries enrolled and signed as
+  [Secure Boot](secure-boot.md) does it, and `secure_boot = yes` ([section 6.4](#64-efi-binaries)).
 
 ### 3.2 Void Linux
 
@@ -222,7 +222,8 @@ Each of these features needs more:
   [appendix 17.6](#176-an-example-snapper-setup).
 - **From the user:** the files of `dist/void/`, the post-remove hook kept a symlink, and limine.conf set up with
   `limen init`. For snapshot entries, `dist/dracut/limen.conf` with the initramfs generated again, and the snapper
-  plugin. The README has the steps under "Files in dist/", "Setting up limine.conf" and "Snapshot entries".
+  plugin. The README's Void Linux setup has the steps, and [Configuration](configuration.md) and
+  [Snapshots](snapshots.md) the rest.
 - **Tested** in the Void VM image ([section 13](#13-testing)).
 
 ### 3.3 Arch Linux
@@ -241,11 +242,11 @@ Each of these features needs more:
   changes ([section 9.1](#91-kernel-hook)). With snap-pac, snapper takes a pre and a post snapshot around each pacman
   transaction, and the plugin gives them entries. mkinitcpio's own pacman hook also rebuilds the initramfs on changes
   where limen's hook does not fire ([section 9](#9-integration-kernel-hook-and-snapper-plugin)).
-- **From the user:** the README's "Setting up on Arch": the two pacman hooks, the ESP at `/boot`, where a kernel
-  installed before needs installing again, and limine.conf set up with `limen init`. For snapshot entries, limen's
-  mkinitcpio hook and drop-in with `mkinitcpio -P`, or dracut's snippet, and the snapper plugin. Before the first
-  rollback, plain directories in place of the subvolumes `/var/lib/machines` and `/var/lib/portables`, which
-  systemd makes at its first boot ([section 8.11](#811-rolling-back)).
+- **From the user:** the README's Arch Linux setup: the two pacman hooks, the ESP at `/boot`, where a kernel installed
+  before needs installing again, and limine.conf set up with `limen init`. For snapshot entries, limen's mkinitcpio hook
+  and drop-in with `mkinitcpio -P`, or dracut's snippet, and the snapper plugin. Before the first rollback, plain
+  directories in place of the subvolumes `/var/lib/machines` and `/var/lib/portables`, which systemd makes at its first
+  boot ([section 8.11](#811-rolling-back)).
 - **Tested** in the Arch VM image ([section 13](#13-testing)).
 
 ### 3.4 CachyOS
@@ -258,22 +259,22 @@ CachyOS is Arch with its own repositories, and limen works on it as on Arch, wit
 - **The limine-* tools:** the installer sets up Limine with limine-mkinitcpio-hook, which includes limine-entry-tool,
   and with limine-snapper-sync. They are not compatible with limen and must not be used together.
 - **snapper:** `/.snapshots` is nested in `@`, which `rollback` refuses ([section 8.11](#811-rolling-back)).
-- **From the user:** the README's "Setting up on CachyOS": limine-snapper-sync's service disabled, its mkinitcpio
-  drop-in and the two packages removed, the kernels installed again so that mkinitcpio's own hook writes them to the
-  ESP root, `/.snapshots` moved into a top-level `@snapshots`, then Arch's steps, and the installer's `default_entry`
-  and `remember_last_entry` deleted, which `limen init` warns about. A Secure Boot setup from limine-entry-tool has an
-  enrolled binary, so `secure_boot = yes` comes before limen's first write to limine.conf, and a `limen sync` after
-  the deletion enrolls the edited limine.conf ([section 6.4](#64-efi-binaries)).
+- **From the user:** the README's CachyOS setup: limine-snapper-sync's service disabled, its mkinitcpio drop-in and the
+  two packages removed, the kernels installed again so that mkinitcpio's own hook writes them to the ESP root,
+  `/.snapshots` moved into a top-level `@snapshots`, then Arch's steps, and the installer's `default_entry` and
+  `remember_last_entry` deleted, which `limen init` warns about. A Secure Boot setup from limine-entry-tool has an
+  enrolled binary, so `secure_boot = yes` comes before limen's first write to limine.conf, and a `limen sync` after the
+  deletion enrolls the edited limine.conf ([section 6.4](#64-efi-binaries)).
 - **Tested** in the Arch VM image, whose scenarios `limine-binaries` and `rollback-nested-snapshots` cover the Limine
-  binaries and the move of `/.snapshots`. CachyOS was checked once, on 2026-12-14, on a local image built from
-  CachyOS's installer defaults, where the scenarios `readme-setup` and `readme-rollback` passed without Secure Boot
-  ([section 13](#13-testing)). The README's CachyOS steps changed after that run: the snapshots move stops at the
-  first failing command, and the paragraph for a Secure Boot setup from limine-entry-tool came in.
+  binaries and the move of `/.snapshots`. CachyOS was checked once, on 2026-12-14, on a local image built from CachyOS's
+  installer defaults, where the scenarios `readme-setup` and `readme-rollback` passed without Secure Boot
+  ([section 13](#13-testing)). The README's CachyOS setup changed after that run: the snapshots move stops at the first
+  failing command, and the paragraph for a Secure Boot setup from limine-entry-tool came in.
 
 ### 3.5 Other distributions
 
 A distribution whose kernels fit one of the two layouts can run `limen kernel-hook` from its package manager, as the
-README describes under "Files in dist/". Only Void and Arch have hook files in `dist/` and a test image.
+README's Other distributions setup describes. Only Void and Arch have hook files in `dist/` and a test image.
 
 ## 4. Toolchain: Zig 0.17
 
@@ -1000,9 +1001,9 @@ root, with `EFI/limine/BOOTX64.EFI` as the example (**verified** in the test VM,
 
 A binary that stays signed is not updated with the switch off: a limine update leaves it as it is, with the warning of
 [section 6.4](#64-efi-binaries). Turning Secure Boot off later and putting a plain copy in its place, as above, ends
-that. Turning the switch on again takes the README's setup, which puts a fresh copy of the packaged binary in place
-before enrolling it, since enrolling the signed copy that step 1 leaves would break its signature, which sbctl does not
-sign over (**verified** in the same scenario).
+that. Turning the switch on again takes the setup of [Secure Boot](secure-boot.md), which puts a fresh copy of the
+packaged binary in place before enrolling it, since enrolling the signed copy that step 1 leaves would break its
+signature, which sbctl does not sign over (**verified** in the same scenario).
 
 **Warning check:** while `/` is btrfs, the macro value must name the root subvolume by path, a `rootflags=` with a non-empty `subvol=` and no `subvolid=`. A `subvolid=` goes stale after a rollback just as the host-only initramfs's baked-in `subvolid=256` does (see [appendix 17.5](#175-manual-rollback-replace-method)), and only a `rootflags=` on the command line overrides it. The warning shows in `sync`, `kernel-hook` and `init`, on stderr only. It does not reach the log, `list` or the snapper plugin, and it is not given under `--root`.
 
@@ -1310,12 +1311,11 @@ reboot ([section 8.11](#811-rolling-back)).
 With the nested layout, `/.snapshots` lies inside the `/` mount, which is the overlay in a snapshot boot. Then
 snapshot mode still holds through the overlay, but support reads as inactive and N may be unknown.
 
-"The ESP was not changed" covers limen's own writes only. A kernel package installed, updated or reconfigured
-in a snapshot boot still writes its files to the live ESP, and its initramfs generator rebuilds the initramfs
-there from the snapshot boot's overlay root (on Void, `xbps-reconfigure -f linux6.18` does this). The README
-therefore says not to install, update or reconfigure kernels while booted into a snapshot. If it happened, boot
-the normal entry and reinstall or reconfigure the kernel package, which rebuilds its files and runs the kernel
-hook again.
+"The ESP was not changed" covers limen's own writes only. A kernel package installed, updated or reconfigured in a
+snapshot boot still writes its files to the live ESP, and its initramfs generator rebuilds the initramfs there from the
+snapshot boot's overlay root (on Void, `xbps-reconfigure -f linux6.18` does this). [Snapshots](snapshots.md) therefore
+says not to install, update or reconfigure kernels while booted into a snapshot. If it happened, boot the normal entry
+and reinstall or reconfigure the kernel package, which rebuilds its files and runs the kernel hook again.
 
 ### 8.9 Restoring kernels
 
@@ -1622,9 +1622,9 @@ relative to the top level of the btrfs file system that holds `snapshots_dir`.
    also refuses a `--root` that does not resolve to `/`.
 2. Checks 1 to 5 and 7 of `restore-kernels N`. Check 6 does not fail: a kernel file that differs from N's is
    replaced, as with `--force`. Rolling back is the deliberate act, and the dry run shows which files get replaced.
-3. The snapshots subvolume lies outside P. With the nested layout, `/.snapshots` is inside the root subvolume, and
-   the swap would move every snapshot into `<P>.old` with the old root:
-   `rollback needs the snapshots in a subvolume of their own, outside /@, see limen's README`.
+3. The snapshots subvolume lies outside P. With the nested layout, `/.snapshots` is inside the root subvolume, and the
+   swap would move every snapshot into `<P>.old` with the old root:
+   `rollback needs the snapshots in a subvolume of their own, outside /@, see limen's docs/rollback.md`.
 4. In a normal boot, `/` is P: `the running root is /@root, but ${CMDLINE} boots /@`. The last `rootflags` of
    `/proc/cmdline` names P too, because only then does limen recognize the time until the reboot (the replaced-root
    state below). A boot from an entry edited in Limine's menu, or one that names the root by `subvolid=` only, fails:
@@ -1633,14 +1633,14 @@ relative to the top level of the btrfs file system that holds `snapshots_dir`.
 5. On the top level, P is a subvolume, N's snapshot subvolume exists, and `<P>.old` does not:
    `/@.old exists from an earlier rollback, run 'limen rollback --finish' to delete it, or 'limen rollback --undo' to swap it back`.
 
-Subvolumes nested in P, for example container storage, are not part of any snapshot. They stay in `<P>.old`. The
-new root has an empty directory in place of each one that existed when N was taken, and nothing in place of one made
-later ([appendix 17.8](#178-exchanging-the-root-subvolume-verified)). That is no reason to refuse. The run and the
-dry run name each one in a warning:
-`/@/var/lib/machines is a subvolume, which snapshot 4 does not contain, it stays in /@.old`.
-systemd makes `/var/lib/machines` and `/var/lib/portables` as such subvolumes at its first boot. They are empty
-unless they hold `systemd-nspawn` containers or portable services, and the README has them replaced by plain
-directories before the first rollback, which systemd leaves alone.
+Subvolumes nested in P, for example container storage, are not part of any snapshot. They stay in `<P>.old`. The new
+root has an empty directory in place of each one that existed when N was taken, and nothing in place of one made later
+([appendix 17.8](#178-exchanging-the-root-subvolume-verified)). That is no reason to refuse. The run and the dry run
+name each one in a warning: `/@/var/lib/machines is a subvolume, which snapshot 4 does not contain, it stays in /@.old`.
+systemd makes `/var/lib/machines` and `/var/lib/portables` as such subvolumes at its first boot. They are empty unless
+they hold `systemd-nspawn` containers or portable services, and
+[Rolling back](rollback.md#replacing-systemds-nested-subvolumes) has them replaced by plain directories before the first
+rollback, which systemd leaves alone.
 
 **The run**, after the checks:
 
@@ -1886,11 +1886,10 @@ place, as after a failure while copying, and one more run ends where the interru
 the two apart, so after one run from a snapshot boot, the check before `--finish` described above applies.
 `--dry-run` behaves as for `rollback`.
 
-The README's [Rolling back to a snapshot](../README.md#rolling-back-to-a-snapshot) describes `limen rollback` and
-`--finish`, with their requirements and caveats. Appendix 17.5 keeps the commands of the manual procedure as the
-verified reference. One caveat: limen lives in the root subvolume, so after the
-reboot the limen that runs, the kernel hook and the snapper plugin included, is the one snapshot N had. When N is
-older than `rollback`, update limen in the rolled-back system before running `--finish`.
+The [Rolling back](rollback.md) page describes `limen rollback` and `--finish`, with their requirements and caveats.
+Appendix 17.5 keeps the commands of the manual procedure as the verified reference. One caveat: limen lives in the root
+subvolume, so after the reboot the limen that runs, the kernel hook and the snapper plugin included, is the one snapshot
+N had. When N is older than `rollback`, update limen in the rolled-back system before running `--finish`.
 
 ## 9. Integration: kernel hook and snapper plugin
 
@@ -2460,7 +2459,7 @@ enough to accept.
   CachyOS's installer defaults. Its recipe is in git history (`git log --diff-filter=D -- test/vm/cachyos`).
 - **Secure Boot** in the test VMs. Both images boot OVMF's Secure Boot capable firmware, whose variables hold no keys,
   so Secure Boot stays off until a scenario makes keys with the image's sbctl and enrolls them. These scenarios set
-  Secure Boot up as the README says, with `secure_boot = yes`, and reboot with it enforced:
+  Secure Boot up as [Secure Boot](secure-boot.md) says, with `secure_boot = yes`, and reboot with it enforced:
   - `test/vm/void/scenarios/secure-boot.sh`: the kernel hook, an initramfs rebuilt by the `initramfs-regenerate`
     trigger, whose boot still loads the previous store copy, the `limen sync` that names the rebuilt one, a hand edit
     of limine.conf followed by `limen sync`, and a snapshot's entry. A second `limen sync` changes no file on the ESP,
@@ -2472,9 +2471,10 @@ enough to accept.
     sbctl was not found and changes no file on the ESP. With sbctl back, the sync signs and the VM boots.
   - `test/vm/void/scenarios/secure-boot-turn-off.sh`: the steps of turning `secure_boot` off
     ([section 7](#7-kernel-entries)). With Secure Boot staying on, the VM boots the kernel entries' plain paths from a
-    signed copy of the packaged Limine, which a limine update then leaves as it is, with the warning. The README's
-    setup then turns the switch on again from that signed copy, and the VM boots with the binary enrolled and signed.
-    With Secure Boot off, which `sbctl reset` stands in for, a plain copy boots, and limen updates it again.
+    signed copy of the packaged Limine, which a limine update then leaves as it is, with the warning. The setup of
+    [Secure Boot](secure-boot.md) then turns the switch on again from that signed copy, and the VM boots with the binary
+    enrolled and signed. With Secure Boot off, which `sbctl reset` stands in for, a plain copy boots, and limen updates
+    it again.
   - `test/vm/arch/scenarios/secure-boot-pacman.sh`: with sbctl's pacman hook and snap-pac, reinstalling `limine`
     updates the binary, enrolls limine.conf and signs it. Reinstalling `mkinitcpio` rebuilds the initramfs through
     mkinitcpio's hook alone, and snap-pac's post snapshot has the kernels block name the rebuilt one before the
@@ -2558,7 +2558,7 @@ Secure Boot off afterwards:
 1. Have Windows' BitLocker recovery key at hand, as the firmware's keys change. BitLocker may ask for it again at the
    undo in step 7, as turning Secure Boot off changes what it measures.
 2. Put the firmware into setup mode.
-3. Follow the README's Secure Boot section up to its reboot, which makes and enrolls keys with sbctl, Microsoft's
+3. Follow [Secure Boot](secure-boot.md) up to its reboot, which makes and enrolls keys with sbctl, Microsoft's
    certificates included. Its steps 1 to 3 take one boot, as some firmware turns Secure Boot on once a platform key is
    enrolled, and would then refuse the Limine that is not signed yet.
 4. Run `limen verify` before that reboot. It warns about each path without a hash outside limen's blocks, such as one
@@ -2629,7 +2629,7 @@ The gaps a user can meet today, each explained in the section it links to. What 
 - **A wider hash slot.** limen does not enroll into the wider slot of Limine's development branch
   ([section 6.4](#64-efi-binaries)).
 - **sbctl's keys.** A `--root` run cannot sign, and `/var/lib/sbctl` rolls back with the root, keys included
-  ([section 6.4](#64-efi-binaries), the README's Secure Boot section).
+  ([section 6.4](#64-efi-binaries), [Secure Boot](secure-boot.md)).
 - **BitLocker.** Setting Secure Boot up, or turning it off, may make Windows' BitLocker ask for its recovery key
   ([section 14](#14-status)).
 - **Firmware entries with one name.** Each pasted `efi_boot_entry` entry with that name boots the first of them in
@@ -2766,15 +2766,13 @@ N's copy.
 The new `@` has a new subvolume id. That is fine as long as every boot entry passes `rootflags=subvol=/@`
 (through `${CMDLINE}`), because the initramfs's baked `subvolid=256` is then overridden (appendix 17.3).
 
-After the reboot, the kernels installed after N still have their files in the ESP root. No package of the new `@`
-owns them, so nothing removes them: every `sync` and kernel hook warns
-`skipped /boot/vmlinuz-<ver>: no modules for <ver>`, and the space they hold can make the next sync drop old
-snapshot entries. Once the rollback works, delete `/boot/vmlinuz-<ver>` and `/boot/initramfs-<ver>.img` of each
-skipped kernel. Then `doas xbps-reconfigure -f linux6.18` regenerates the initramfs with the new id, and
-`/mnt/@.old` can be deleted with `btrfs subvolume delete` once everything works. This corresponds to
-upstream's `RESTORE_METHOD=replace`. The README's section
-[Rolling back to a snapshot](../README.md#rolling-back-to-a-snapshot) describes `limen rollback`, and names
-`restore-kernels` for a rollback done by hand.
+After the reboot, the kernels installed after N still have their files in the ESP root. No package of the new `@` owns
+them, so nothing removes them: every `sync` and kernel hook warns `skipped /boot/vmlinuz-<ver>: no modules for <ver>`,
+and the space they hold can make the next sync drop old snapshot entries. Once the rollback works, delete
+`/boot/vmlinuz-<ver>` and `/boot/initramfs-<ver>.img` of each skipped kernel. Then `doas xbps-reconfigure -f linux6.18`
+regenerates the initramfs with the new id, and `/mnt/@.old` can be deleted with `btrfs subvolume delete` once everything
+works. This corresponds to upstream's `RESTORE_METHOD=replace`. The page [Rolling back](rollback.md) describes
+`limen rollback`, and names `restore-kernels` for a rollback done by hand.
 
 ### 17.6 An example snapper setup
 

@@ -336,7 +336,7 @@ vm_secure_boot_setup() {
   vm_secure_boot_switch_on
 }
 
-# vm_secure_boot_switch_on: sets Limine and limen up for the keys sbctl enrolled, as limen's README says.
+# vm_secure_boot_switch_on: sets Limine and limen up for the keys sbctl enrolled, as docs/secure-boot.md says.
 vm_secure_boot_switch_on() {
   local conf=/boot/EFI/limine/limine.conf binary=/boot/EFI/limine/BOOTX64.EFI synced listed
   # Enrolling changes bytes that a signature covers, so it starts from the packaged binary, which has none, and the

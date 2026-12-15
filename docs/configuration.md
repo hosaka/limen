@@ -64,6 +64,8 @@ With two kernels installed, `limen sync` turns the block into:
 # END limen kernels
 ```
 
+`limen sync` reads the current state each time, so it never needs to be told what changed. It rewrites limine.conf only when its content changes, and refreshes the Limine EFI binaries on the ESP from `/usr/share/limine`, or from the directory `efi_dir` names.
+
 The entries are titled with `PRETTY_NAME` from `/etc/os-release`. Set `title` in `/etc/limen.conf` to change it.
 
 `limen list --all` lists the menu in Limine's order, showing where limen's blocks sit and which entry boots by default:

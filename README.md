@@ -172,7 +172,7 @@ sudo sed -i -e '/^default_entry:/d' -e '/^remember_last_entry:/d' /boot/limine.c
 
 ### Other distributions
 
-Have the package manager run `limen kernel-hook` after a kernel or its initramfs is installed or removed, and after limine is upgraded so the ESP gets the new EFI binaries. It does what `sync` does, but exits quietly on a system without an ESP or limine.conf. The kernels must be in one of the [kernel file layouts](docs/configuration.md#kernel-file-layouts), and the Void and Arch hooks in `/usr/local/share/limen/` show how to call it.
+Have the package manager run `limen kernel-hook` after a kernel or its initramfs is installed or removed, and after limine is upgraded so the ESP gets the new EFI binaries. It does what `sync` does, but exits quietly on a system without an ESP or limine.conf (unless `limine_conf` names one), and keeps the kernel entries current, with a warning, when it cannot read the snapshot data. The kernels must be in one of the [kernel file layouts](docs/configuration.md#kernel-file-layouts), and the Void and Arch hooks in `/usr/local/share/limen/` show how to call it.
 
 ## Usage
 

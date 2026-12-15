@@ -215,8 +215,8 @@ The Void scenarios are in `test/vm/void/scenarios/`:
   hash and deletes their store copies. The VM boots, `limen verify` finds no problems, and the next limine update
   reaches the binary. After a second setup, the binary is replaced with a signed copy of the packaged one instead, and
   the VM boots the same entries with Secure Boot enforced, while a limine update leaves the signed binary as it was,
-  with a warning. From that signed binary, the README's setup turns `secure_boot` on again, and the VM boots with the
-  binary enrolled and signed.
+  with a warning. From that signed binary, the setup of `docs/secure-boot.md` turns `secure_boot` on again, and the VM
+  boots with the binary enrolled and signed.
 
 The Arch scenarios are in `test/vm/arch/scenarios/`:
 
@@ -256,14 +256,14 @@ The Arch scenarios are in `test/vm/arch/scenarios/`:
   `rollback --undo` puts the upgraded files back and the next reboot boots them. A second rollback is refused until
   `--finish` deletes the copy the undo left in `/@.old`. After it and its reboot, `--finish` deletes the marker and
   the old root.
-- `rollback-other-kernels`: after the README's step that replaces systemd's two subvolumes with directories, and
-  with `linux-lts` installed after a snapshot, the rollback to it warns about no nested subvolume and drops the
-  `linux-lts` entry, the reboot boots the snapshot's files without making the subvolumes again, and `--finish`
-  deletes `linux-lts`'s files from the ESP with nothing moved.
-- `rollback-nested-snapshots`: with `/.snapshots` nested in `@`, `limen rollback` refuses and points at the README. The
-  README's commands that move it out, run up to the mount, leave `sync` unchanged and make `capture` refuse. After
-  the mount the entry names `@snapshots`, a rollback with no warnings boots, `/.snapshots` is `@snapshots`, and
-  `--finish` deletes the old root.
+- `rollback-other-kernels`: after the step of `docs/rollback.md` that replaces systemd's two subvolumes with
+  directories, and with `linux-lts` installed after a snapshot, the rollback to it warns about no nested subvolume and
+  drops the `linux-lts` entry, the reboot boots the snapshot's files without making the subvolumes again, and
+  `--finish` deletes `linux-lts`'s files from the ESP with nothing moved.
+- `rollback-nested-snapshots`: with `/.snapshots` nested in `@`, `limen rollback` refuses and points at
+  `docs/rollback.md`. Its commands that move it out, run up to the mount, leave `sync` unchanged and make `capture`
+  refuse. After the mount the entry names `@snapshots`, a rollback with no warnings boots, `/.snapshots` is
+  `@snapshots`, and `--finish` deletes the old root.
 - `restore-kernels`: after a `linux` upgrade, `limen restore-kernels` refuses in a normal boot. In a boot of the
   snapshot's entry it refuses because the ESP's files differ from the snapshot's, and with `--force` writes the
   snapshot's files and makes its kernel the default.

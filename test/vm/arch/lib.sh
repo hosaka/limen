@@ -255,8 +255,8 @@ arch_move_nested_subvolumes() {
   vm_ok "umount /mnt"
 }
 
-# arch_replace_nested_subvolumes: the README's step before a first rollback, plain directories in place of the
-# subvolumes systemd made.
+# arch_replace_nested_subvolumes: the step of docs/rollback.md before a first rollback, plain directories in place of
+# the subvolumes systemd made.
 arch_replace_nested_subvolumes() {
   vm_ok "btrfs subvolume delete /var/lib/machines /var/lib/portables && mkdir -m 0700 /var/lib/machines /var/lib/portables"
 }
@@ -283,8 +283,8 @@ arch_nest_snapshots() {
   vm_ok "rmdir /mnt/@/.snapshots && mv /mnt/@snapshots /mnt/@/.snapshots && umount /mnt"
 }
 
-# arch_move_snapshots_out [--stop-before-mount]: the README's commands that move a nested /.snapshots out of the
-# root, chained as there but without sudo, as the scenarios run as root. With the flag the chain ends before
+# arch_move_snapshots_out [--stop-before-mount]: the commands of docs/rollback.md that move a nested /.snapshots out
+# of the root, chained as there but without sudo, as the scenarios run as root. With the flag the chain ends before
 # mount /.snapshots, with /mnt still mounted.
 arch_move_snapshots_out() {
   local commands command chain

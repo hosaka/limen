@@ -423,7 +423,7 @@ To set it up, do steps 1 to 3 in one boot. Some firmware turns Secure Boot on as
    sudo sbctl sign -s /boot/EFI/limine/BOOTX64.EFI
    ```
 
-   With CachyOS's layout, the binary is `/boot/EFI/limine/limine_x64.efi` and limine.conf is `/boot/limine.conf`. The packaged binary is the same.
+   With CachyOS's layout, copy the same `/usr/share/limine/BOOTX64.EFI` to `/boot/EFI/limine/limine_x64.efi`, and enroll the hash of `/boot/limine.conf` in it.
 3. Set `secure_boot = yes` in `/etc/limen.conf` and run `sudo limen sync`. It moves the kernel entries to the store copies, enrolls the new limine.conf and signs the binaries again.
 4. Reboot with Secure Boot turned on in the firmware.
 

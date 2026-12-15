@@ -1332,8 +1332,9 @@ The kernels block is rendered from the ESP root as it will be after the copies, 
 record's kernel as its header version, and from N's versions and packages instead of the live root's, so the default
 entry boots a kernel that the rolled-back root has modules for: the newest kernel on the ESP that N has modules for,
 normally N's own. The others that N has modules for stay in the other kernels directory, the rest are skipped with a
-warning. The snapshots block, everything outside the blocks, the EFI binary, the records and the store stay as they
-are, and nothing is deleted, unless `secure_boot = yes`.
+warning. A candidate for a Limine binary that cannot be read gets the warning of [section 6.4](#64-efi-binaries), and
+the run goes on. The snapshots block, everything outside the blocks, the EFI binary, the records and the store stay as
+they are, and nothing is deleted, unless `secure_boot = yes`.
 
 **With `secure_boot = yes`.** The kernels block boots store copies, as sync's does ([section 7](#7-kernel-entries)). A
 restored file's copy is the record's store file, which is there already. Each other file the block renders is hashed
@@ -1676,7 +1677,8 @@ is written leaves at most a temporary file in the store. A power cut before step
 the store ([invariant 10](#121-safety-invariants)).
 
 **Asking first.** After the checks and before the run, `rollback` prints the lines of its dry run, the warnings
-included, without the new limine.conf, and asks `limen: roll back to snapshot 4? [y/N] ` on stderr. `--finish` asks
+included, such as those of [section 6.4](#64-efi-binaries) for a Limine candidate that cannot be read, without the
+new limine.conf, and asks `limen: roll back to snapshot 4? [y/N] ` on stderr. `--finish` asks
 the same way, `finish the rollback?`, when it deletes something. `y` or `yes`, in any case, goes on with the run.
 Anything else, or the end of input, fails with `not confirmed, nothing was changed`. The lines after a yes leave out
 what the plan already showed: the warnings, the files that already match and the default kernel. When stdin is not a terminal, limen does not read it and

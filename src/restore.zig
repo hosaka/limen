@@ -41,6 +41,8 @@ pub const Input = struct {
     marker: []const rollback_marker.Entry = &.{},
     secure_boot: bool,
     limine: []const plan_mod.LimineBinary,
+    /// The candidates for Limine binaries that could not be read, which the run warns about.
+    efi_unreadable: []const plan_mod.Unreadable = &.{},
     /// limine.conf's path relative to the ESP.
     conf_path: []const u8,
 };
@@ -133,6 +135,8 @@ pub const KernelsInput = struct {
     vmlinuz_versions: []const layout.VmlinuzVersion = &.{},
     secure_boot: bool,
     limine: []const plan_mod.LimineBinary,
+    /// The candidates for Limine binaries that could not be read, which the run warns about.
+    efi_unreadable: []const plan_mod.Unreadable = &.{},
     /// limine.conf's path relative to the ESP.
     conf_path: []const u8,
     /// Read for the ESP root as `esp_files` lists it, when `secure_boot` is on or the current kernels block names store
@@ -165,6 +169,7 @@ pub fn planKernels(arena: Allocator, input: KernelsInput) Allocator.Error!Planne
         .title = input.title,
         .discovery = try layout.discover(arena, input.discoveryInput()),
         .efi = &.{},
+        .efi_unreadable = input.efi_unreadable,
         // The restore runs in a snapshot boot too, and it leaves the snapshots block, the records and the snapshots'
         // store files as they are.
         .booted = .normal,
@@ -252,6 +257,7 @@ pub fn planCopies(arena: Allocator, input: Input) Allocator.Error!PlannedCopies 
             .vmlinuz_versions = after.vmlinuz_versions,
             .secure_boot = input.secure_boot,
             .limine = input.limine,
+            .efi_unreadable = input.efi_unreadable,
             .conf_path = input.conf_path,
         },
     } };

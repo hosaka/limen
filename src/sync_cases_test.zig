@@ -505,20 +505,15 @@ fn lastLine(text: []const u8) []const u8 {
     return trimmed[(std.mem.findScalarLast(u8, trimmed, '\n') orelse return trimmed) + 1 ..];
 }
 
-fn runCase(arena: Allocator, case: Case) !void {
-    var tmp = testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    const root = tmp.dir;
+/// Builds the case's tree in `root` and returns the setup of its runs, which sign through `fake_signer`.
+fn setUp(arena: Allocator, root: Dir, case: Case, fake_signer: *FakeSigner) !Setup {
     try buildTree(root, case.tree);
     try root.createDirPath(testing.io, "top");
     for (case.files) |file| try test_support.writeFile(root, file.path, file.content);
-    const input = case.limine_conf orelse return error.MissingLimineConf;
-    try test_support.writeFile(root, case.conf_path, input);
+    try test_support.writeFile(root, case.conf_path, case.limine_conf orelse return error.MissingLimineConf);
 
     if ((case.mountinfo == null) != (case.cmdline == null)) return error.MountinfoWithoutCmdline;
-    // Both runs share it, so a second run that signs again fails the case unless a line is left for it.
-    var fake_signer: FakeSigner = .{ .answers = case.signer };
-    var setup: Setup = .{
+    return .{
         .config = if (case.config) |text| switch (try config_file.parse(arena, text)) {
             .ok => |parsed| parsed,
             .invalid => return error.InvalidCaseConfig,
@@ -531,6 +526,16 @@ fn runCase(arena: Allocator, case: Case) !void {
         .stdin = case.stdin,
         .signer = fake_signer.signer(),
     };
+}
+
+fn runCase(arena: Allocator, case: Case) !void {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const root = tmp.dir;
+    // Both runs share it, so a second run that signs again fails the case unless a line is left for it.
+    var fake_signer: FakeSigner = .{ .answers = case.signer };
+    var setup = try setUp(arena, root, case, &fake_signer);
+    const input = case.limine_conf.?;
     const expected_exit: ?context.Exit = if (case.exit) |text| try parseExit(text) else null;
     const dry_run = setup.invocation.options.dry_run;
 
@@ -617,6 +622,45 @@ fn runCase(arena: Allocator, case: Case) !void {
         const silent = if (case.log) |expected_log| std.mem.trimEnd(u8, expected_log, "\n").len == 0 else false;
         const lines_per_run: usize = if (dry_run or silent) 0 else 1;
         try testing.expectEqual(2 * lines_per_run, std.mem.count(u8, log_text, "\n"));
+    }
+}
+
+// A case's tree cannot hold a file that cannot be read, so these cases run again with one added.
+test "restore-kernels and rollback warn about a candidate that cannot be read as sync does, and go on" {
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
+    const warning = "limen: warning: could not read /boot/EFI/Microsoft/x.efi (permission denied), it was not checked for Limine\n";
+    const names = [_][]const u8{
+        "restore-force.case",
+        "rollback.case",
+        "rollback-confirm-yes.case",
+        "rollback-dry-run.case",
+        "rollback-snapshot-boot.case",
+        "rollback-undo.case",
+        "rollback-finish.case",
+        "rollback-finish-dry-run.case",
+    };
+    var dir = try Dir.cwd().openDir(testing.io, cases_dir, .{});
+    defer dir.close(testing.io);
+    for (names) |name| {
+        errdefer std.debug.print("with an unreadable candidate, sync case {s} failed\n", .{name});
+        var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const case = try parseCase(arena, try dir.readFileAlloc(testing.io, name, arena, .limited(1024 * 1024)));
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        var fake_signer: FakeSigner = .{ .answers = case.signer };
+        const setup = try setUp(arena, tmp.dir, case, &fake_signer);
+        try test_support.writeFile(tmp.dir, "boot/EFI/Microsoft/x.efi", "windows");
+        try tmp.dir.setFilePermissions(testing.io, "boot/EFI/Microsoft/x.efi", @fromBackingInt(0), .{});
+
+        const result = try run(arena, tmp.dir, setup);
+        try testing.expectEqual(if (case.exit) |text| try parseExit(text) else .ok, result.exit);
+        if (case.stdout) |stdout| try testing.expectEqualStrings(stdout, result.out);
+        const at = std.mem.find(u8, result.err, warning) orelse return error.MissingWarning;
+        const rest = try std.mem.concat(arena, u8, &.{ result.err[0..at], result.err[at + warning.len ..] });
+        try testing.expectEqualStrings(case.stderr orelse "", rest);
+        if (std.mem.find(u8, result.err, "[y/N]")) |question| try testing.expect(at < question);
     }
 }
 

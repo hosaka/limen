@@ -823,6 +823,7 @@ pub fn readRestoreInput(
         .vmlinuz_versions = headers,
         .secure_boot = config.secure_boot,
         .limine = limine.binaries,
+        .efi_unreadable = limine.unreadable,
         .conf_path = conf.esp_path,
     };
 }
@@ -855,6 +856,7 @@ pub fn readKernelsInput(
         .vmlinuz_versions = if (pkgbases.len > 0) try readVmlinuzVersions(io, arena, target, files, failure) else &.{},
         .secure_boot = config.secure_boot,
         .limine = limine.binaries,
+        .efi_unreadable = limine.unreadable,
         .conf_path = conf.esp_path,
     };
 }

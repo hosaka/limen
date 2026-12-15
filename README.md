@@ -138,6 +138,8 @@ Snapshot entries are optional, and so are the steps for them. `limen init` adds 
    ```
 
    With dracut, copy `/usr/local/share/limen/dracut/limen.conf` to `/etc/dracut.conf.d/` instead of the two mkinitcpio files, and rebuild the initramfs.
+
+   Then check that `limen init` added the snapshots block, which it does only when `/.snapshots` existed. Otherwise add it by hand, as [Snapshots](docs/snapshots.md#what-an-entry-needs) shows.
 6. Before the first rollback, replace the two subvolumes systemd makes in `/var/lib` with plain directories, as [Replacing systemd's nested subvolumes](docs/rollback.md#replacing-systemds-nested-subvolumes) shows.
 
 Microcode comes from the initramfs (mkinitcpio's `microcode` hook, dracut's default), so limen adds no microcode lines.

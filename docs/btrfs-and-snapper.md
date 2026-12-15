@@ -9,7 +9,7 @@ limen works without any of this. Kernel entries need no snapshots, and snapshot 
 - `@` is the root, mounted at `/` and named on the boot line by `rootflags=subvol=/@`.
 - `@snapshots` is a top-level sibling of `@`, mounted at `/.snapshots`.
 - `@home` and `@varlog` are top-level siblings too, so root snapshots and rollbacks never touch user data or logs.
-- Caches and each container runtime in use get a top-level sibling of their own: `/var/lib/docker`, `/var/lib/incus` and `/var/lib/containers` for rootful podman. Rootless podman already lives in `@home`.
+- Each container runtime in use gets a top-level sibling of their own: `/var/lib/docker`, `/var/lib/incus` and `/var/lib/containers` for rootful podman. Rootless podman already lives in `@home`.
 
 Three rules go with it:
 
@@ -44,7 +44,7 @@ limen works with any snapper setup, but the setup decides which snapshots limen 
 
   On Arch and CachyOS, `snap-pac` does this for every pacman transaction.
 
-  The `pre` snapshot is the one to boot when an update breaks the system. Its entry keeps the kernel from before the update in limen's store, even after `vkpurge` removes it from `/boot`. A `post` snapshot is the system right after the update and adds little as a boot entry, so `/etc/limen.conf` sets:
+  The `pre` snapshot is the one to boot when an update breaks the system. Its entry keeps the kernel from before the update in limen's store, even after the update removes it from `/boot`. A `post` snapshot is the system right after the update and adds little as a boot entry, so `/etc/limen.conf` sets:
 
   ```ini
   skip_types = post
@@ -57,11 +57,11 @@ limen works with any snapper setup, but the setup decides which snapshots limen 
   sudo snapper -c root set-config TIMELINE_CREATE=yes TIMELINE_LIMIT_HOURLY=0 TIMELINE_LIMIT_DAILY=7 NUMBER_LIMIT=10
   ```
 
-  The cron job creates a snapshot every hour, and the cleanup deletes the previous hour's snapshot unless it is the first of its day. limen sees one capture and one eliminate per hour. That is two `limine.conf` writes per hour while the kernel store stays unchanged, which is cheap and quiet.
+  On Void, `/etc/cron.hourly/snapper` creates a snapshot every hour and runs the cleanups, so a cron daemon must be running. On Arch and CachyOS, enable `snapper-timeline.timer` and `snapper-cleanup.timer` for the same. The cleanup deletes the previous hour's snapshot unless it is the first of its day. limen sees one capture and one eliminate per hour. That is two `limine.conf` writes per hour while the kernel store stays unchanged, which is cheap and quiet.
 - **Manual snapshots** before risky changes. With no cleanup algorithm they stay until deleted by hand:
 
   ```sh
   sudo snapper -c root create -d 'before ...'
   ```
 
-With `max_entries = 10`, the menu then shows the 10 newest of about 8 timeline snapshots and up to 5 pre-update snapshots.
+With `max_entries = 10`, the menu then shows the 10 newest of about 8 timeline snapshots and up to 5 pre-update snapshots. Under snapper's defaults the first timeline snapshot of each month and year also stays, so the timeline count grows past 8 over time.

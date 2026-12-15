@@ -89,7 +89,7 @@ A kernel gets an entry only while `/usr/lib/modules/<version>/modules.builtin` e
 
 ## /etc/limen.conf
 
-The file is optional, and a missing file means the defaults. Every key is optional. An unknown key is an error, so typos don't go unnoticed. The packaged `dist/limen.conf` lists every setting below, commented out with its default.
+The file is optional, and a missing file means the defaults. Every key is optional. An unknown key is an error, so typos don't go unnoticed. The example `limen.conf` (`/usr/local/share/limen/limen.conf` from the release archive, `/etc/limen.conf` from the Void package) lists every setting below, commented out with its default.
 
 - `esp` (default `/boot`): the mount point of the EFI system partition.
 - `limine_conf` (default empty): the path of limine.conf relative to `esp`. Empty means limen searches for it in `EFI/limine/`, `EFI/BOOT/`, `limine/` and the root of the ESP, in that order. `limen kernel-hook` exits quietly on a system without an ESP or limine.conf, unless this names one.

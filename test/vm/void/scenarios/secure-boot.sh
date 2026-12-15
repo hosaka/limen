@@ -34,12 +34,14 @@ vm_reboot_secure_boot "after the kernel hook"
 
 void_vary_initramfs
 booted=$(vm_kernels_block | vm_path_digest module_path)
+[ -n "$booted" ] || fail "the kernels block names no initramfs digest before the initramfs-regenerate trigger"
 vm_ok "cd / && /usr/libexec/xbps-triggers/initramfs-regenerate run post-install limen-test 1_1 no"
 assert_eq "$booted" "$(vm_kernels_block | vm_path_digest module_path)" \
   "the initramfs digest in the kernels block after the initramfs-regenerate trigger"
 rebuilt=$(vm_ok "b2sum /boot/initramfs-$V.img | cut -d ' ' -f 1")
 [ "$rebuilt" != "$booted" ] || fail "the initramfs-regenerate trigger left /boot/initramfs-$V.img as it was"
-# Limine checks the digest under Secure Boot, so this boot loads the store copy of the previous initramfs.
+# The kernel's entry still names the store copy of the previous initramfs, so this boot loads that copy, whose hash
+# matches the entry's.
 vm_reboot_secure_boot "on the previous initramfs after the initramfs-regenerate trigger"
 vm_ok "limen sync"
 assert_eq "$rebuilt" "$(vm_kernels_block | vm_path_digest module_path)" \

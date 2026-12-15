@@ -50,7 +50,7 @@ vm_reboot_secure_boot "on the rebuilt initramfs"
 arch_vary_initramfs
 arch_reinstall linux
 arch_assert_hook_clean
-assert_contains "$VM_STDOUT" "limen: enrolled limine.conf in $binary and signed it" "the output of reinstalling linux"
-assert_contains "$VM_STDOUT" "Signing EFI binaries..." "the output of reinstalling linux"
+[[ $VM_STDOUT == *"limen: enrolled limine.conf in $binary and signed it"*"Signing EFI binaries..."* ]] ||
+  fail "reinstalling linux did not print limen's enrolling and then sbctl's signing:"$'\n'"$VM_STDOUT"
 assert_enrolled_and_signed "after reinstalling linux"
 vm_reboot_secure_boot "after reinstalling linux"

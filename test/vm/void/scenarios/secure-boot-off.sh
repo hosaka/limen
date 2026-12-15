@@ -12,6 +12,7 @@ before=$(vm_ok "b2sum $conf $binary")
 
 # The new kernel's entry would change limine.conf, which the enrolled hash would then not match.
 vm_run "xbps-install -y -i -R /opt/limen-test/repo linux6.12"
+assert_eq 0 "$VM_STATUS" "the status of xbps-install after the kernel hook refused: $VM_STDERR"
 assert_contains "$VM_STDOUT$VM_STDERR" \
   "limen: $binary has a hash of limine.conf enrolled, which this change would break, set secure_boot = yes in /etc/limen.conf, nothing was changed" \
   "the output of the kernel hook"

@@ -5,7 +5,7 @@ V=$(void_kernel_version linux6.18)
 conf=/boot/EFI/limine/limine.conf
 number_limit=2
 
-# update <command> <description>: a pre/post pair around the command, as the target system takes one around each
+# update <command> <description>: a pre/post pair around the command, as the example setup takes one around each
 # update; prints the pair's numbers as snapper does, <pre>..<post>.
 update() {
   local out
@@ -60,7 +60,7 @@ void_install_snapshot_support
 vmlinuz=$(vm_ok "b2sum /boot/vmlinuz-$V")
 initramfs=$(vm_ok "b2sum /boot/initramfs-$V.img")
 
-# The target system's setup (SPEC appendix 17.6), except that the number cleanup keeps only the last update's pair and
+# The example snapper setup (SPEC appendix 17.6), except that the number cleanup keeps only the last update's pair and
 # deletes the others at once instead of after an hour.
 vm_ok "echo 'skip_types = post' >/etc/limen.conf"
 vm_ok "snapper -c root set-config TIMELINE_CREATE=yes TIMELINE_LIMIT_HOURLY=0 TIMELINE_LIMIT_DAILY=7 \

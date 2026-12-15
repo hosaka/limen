@@ -164,9 +164,9 @@ The Void scenarios are in `test/vm/void/scenarios/`:
 - `store-corruption`: with one byte of a snapshot entry's store kernel changed on the ESP and that entry as
   `default_entry`, the VM reboots into Limine's hash mismatch panic and does not come back; the scenario reads the
   console for the message and stops QEMU itself.
-- `snapshot-day`: the snapper setup of the target system through a day: pre/post pairs around updates, one of them
-  installing a kernel, the hourly timeline job, and a number cleanup that deletes the older pairs. Then the menu has
-  an entry for every snapshot but the `post` ones, and the limen log has no errors.
+- `snapshot-day`: the example snapper setup of the spec's appendix 17.6 through a day: pre/post pairs around
+  updates, one of them installing a kernel, the hourly timeline job, and a number cleanup that deletes the older
+  pairs. Then the menu has an entry for every snapshot but the `post` ones, and the limen log has no errors.
 - `manual-rollback`: the rollback by hand of the spec's appendix 17.5. After a snapshot, the VM boots linux6.12 and
   removes linux6.18, the snapshot's kernel. In that normal boot `limen restore-kernels` refuses and changes nothing.
   In a boot of the snapshot's entry, the snapshot becomes the new `@` and `limen restore-kernels` puts its kernel

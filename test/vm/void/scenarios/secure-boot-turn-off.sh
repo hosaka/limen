@@ -33,8 +33,9 @@ void_setup
 vm_secure_boot_setup
 vm_reboot_secure_boot "after the Secure Boot setup"
 
-# The steps of SPEC section 7 for Secure Boot off for good, which undo milestone M10 on the target machine. sbctl
-# reset removes the platform key, which stands in for turning Secure Boot off in the firmware.
+# The steps of SPEC section 7 for Secure Boot off for good, which undo the pending Secure Boot check of SPEC section 14
+# on the reference machine. sbctl reset removes the platform key, which stands in for turning Secure Boot off in the
+# firmware.
 vm_ok "sbctl reset"
 vm_reboot || fail "no boot after sbctl reset, the console ends with:"$'\n'"$(console_tail)"
 secure_boot=$(vm_efi_variable SecureBoot)

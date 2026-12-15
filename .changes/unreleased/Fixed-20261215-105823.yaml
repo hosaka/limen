@@ -1,3 +1,0 @@
-kind: Fixed
-body: With `secure_boot` off, limen no longer replaces a signed or enrolled Limine binary with the plain packaged one, and refuses a limine.conf change that an enrolled binary would not match, naming the switch.
-time: 2026-12-15T10:58:23.13049128+09:00

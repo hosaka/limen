@@ -1,3 +1,0 @@
-kind: Fixed
-body: '`limen rollback --undo` syncs the file system a second time when the sync after its exchange fails, as `limen rollback` does, and goes on when that sync succeeds. When both fail and the exchange cannot be taken back, it no longer says to run it twice, but that the subvolumes may be exchanged or not after the reboot, and to run it from a snapshot boot.'
-time: 2026-12-15T14:26:04.75706458+09:00

@@ -2,7 +2,7 @@
 
 This page suggests a btrfs layout and a snapper setup that suit limen, for people who want snapshot entries and rollback. Setup of each distribution is in the [README](../README.md#setup).
 
-limen works without any of this. Kernel entries need no snapshots, and snapshot entries only need what [Snapshots](snapshots.md#what-an-entry-needs) lists. The layout below is what makes [rolling back](rollback.md) work without extra steps.
+limen works without any of this. Kernel entries need no snapshots, and snapshot entries only need what [Snapshots](snapshots.md#what-an-entry-needs) lists. The layout below avoids the extra steps that [rolling back](rollback.md) otherwise needs.
 
 ## A layout that suits limen
 
@@ -14,7 +14,7 @@ limen works without any of this. Kernel entries need no snapshots, and snapshot 
 Three rules go with it:
 
 - Never nest subvolumes in `@`. A rollback leaves every subvolume nested in the root behind in `@.old`.
-- Leave the default subvolume at 5, so do not run `btrfs subvolume set-default @`. The boot line names `@`, and the default plays no part.
+- Leave the default subvolume at 5, so do not run `btrfs subvolume set-default @`. `--finish` refuses to delete the old root while it is the default subvolume.
 - Keep the package database inside `@`, so it rolls back together with the files it describes.
 
 If a system already has snapper's nested `/.snapshots` or systemd's nested `/var/lib/machines` and `/var/lib/portables`, see [Moving a nested /.snapshots](rollback.md#moving-a-nested-snapshots) and [Replacing systemd's nested subvolumes](rollback.md#replacing-systemds-nested-subvolumes).
@@ -46,7 +46,7 @@ limen works with any snapper setup, but the setup decides which snapshots limen 
 
   The `pre` snapshot is the one to boot when an update breaks the system. Its entry keeps the kernel from before the update in limen's store, even after `vkpurge` removes it from `/boot`. A `post` snapshot is the system right after the update and adds little as a boot entry, so `/etc/limen.conf` sets:
 
-  ```
+  ```ini
   skip_types = post
   ```
 

@@ -49,7 +49,7 @@ pub const help_text =
     \\  capture <N>...       Store the kernel and initramfs for snapper snapshot N and
     \\                       add its entry. --force captures a snapshot again that
     \\                       already has an entry.
-    \\  eliminate <N>...     Remove the entry of snapshot N. the snapshot itself is
+    \\  eliminate <N>...     Remove the entry of snapshot N. The snapshot itself is
     \\                       kept.
     \\  restore-kernels <N>  Copy snapshot N's kernel and initramfs back to the ESP
     \\                       root and make the kernel entries match N's modules, for a

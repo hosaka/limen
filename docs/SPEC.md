@@ -218,8 +218,8 @@ Each of these features needs more:
   rebuilds every initramfs through dracut's kernel hook alone.
 - **snapper:** dbus starts snapperd on demand. The package does not create `/usr/lib/snapper/plugins/`
   ([appendix 17.7](#177-how-snapper-calls-plugins-verified)). Nothing takes snapshots around an xbps
-  transaction, so pre and post snapshots of an update are the user's own, as in
-  [appendix 17.6](#176-snapper-setup-for-the-reference-machine).
+  transaction, so pre and post snapshots of an update are the user's own, as in the example of
+  [appendix 17.6](#176-an-example-snapper-setup).
 - **From the user:** the files of `dist/void/`, the post-remove hook kept a symlink, and limine.conf set up with
   `limen init`. For snapshot entries, `dist/dracut/limen.conf` with the initramfs generated again, and the snapper
   plugin. The README has the steps under "Files in dist/", "Setting up limine.conf" and "Snapshot entries".
@@ -1338,7 +1338,7 @@ the boot header versions of the ESP's `vmlinuz-*` files. The ESP files of the re
 N's versions come from `<snapshots_dir>/N/snapshot/usr/lib/modules`, with `modules.builtin` as the marker, as
 capture reads them. When that directory cannot be read, the run fails and names it. That is the case with the nested
 layout in a snapshot boot, where `/.snapshots` lies inside the overlay, so the rollback needs the snapshots in their
-own subvolume ([appendix 17.6](#176-snapper-setup-for-the-reference-machine)).
+own subvolume ([section 8.2](#82-snapshot-subvolume-paths)).
 
 Then it checks, in this order, and the first check that fails ends the run with `…, nothing was changed`:
 
@@ -2323,8 +2323,8 @@ line, surrounding whitespace is trimmed, an unknown key is an error (exit 2), so
 # snapshot_cmdline_append =           # extra parameters for snapshot entries, after the overlay ones, no rootflags
 ```
 
-No default names a distribution. The reference machine names its macro `CMDLINE`, so its `/etc/limen.conf` only
-needs `skip_types = post` ([appendix 17.6](#176-snapper-setup-for-the-reference-machine)).
+No default names a distribution. With the macro named `CMDLINE`, the example snapper setup of
+[appendix 17.6](#176-an-example-snapper-setup) needs only `skip_types = post` in `/etc/limen.conf`.
 
 ## 12. Safety invariants, errors and locking
 
@@ -2763,12 +2763,12 @@ upstream's `RESTORE_METHOD=replace`. The README's section
 [Rolling back to a snapshot](../README.md#rolling-back-to-a-snapshot) describes `limen rollback`, and names
 `restore-kernels` for a rollback done by hand.
 
-### 17.6 Snapper setup for the reference machine
+### 17.6 An example snapper setup
 
-limen works with any snapper setup, but the setup decides which snapshots limen sees. This is the setup that limen's
-docs and tests assume for the reference machine ([appendix 17.9](#179-the-reference-machine)). The Void VM scenario
-`snapshot-day` runs it through a day, and the machine's `/etc/limen.conf` follows from it
-([section 11](#11-configuration-file)).
+limen works with any snapper setup, but the setup decides which snapshots limen sees. This example fits limen on a Void
+system laid out like the reference machine ([appendix 17.9](#179-the-reference-machine)). The Void VM scenario
+`snapshot-day` runs it through a day ([section 13](#13-testing)), and with it `/etc/limen.conf` needs only
+`skip_types = post` ([section 11](#11-configuration-file)).
 
 - **Only the `root` config.** `/home` and `/var/log` are separate subvolumes, so root snapshots and rollbacks
   never touch user data or logs.
@@ -2979,5 +2979,5 @@ subvolume names, paths), but several explain a design choice, and the tests use 
   `/etc/snapper/configs/root` is root-only, but `snapper -c root get-config` works as the user because
   `ALLOW_GROUPS=wheel`. The runit service `snapperd` is enabled, and `snooze-hourly` runs the package's
   `/etc/cron.hourly/snapper`, which creates a timeline snapshot when `TIMELINE_CREATE=yes` and runs the number,
-  timeline and empty-pre-post cleanups. The setup limen's docs assume is in
-  [appendix 17.6](#176-snapper-setup-for-the-reference-machine).
+  timeline and empty-pre-post cleanups. An example snapper setup that fits limen is in
+  [appendix 17.6](#176-an-example-snapper-setup).

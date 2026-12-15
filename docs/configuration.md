@@ -92,7 +92,7 @@ A kernel gets an entry only while `/usr/lib/modules/<version>/modules.builtin` e
 The file is optional, and a missing file means the defaults. Every key is optional. An unknown key is an error, so typos don't go unnoticed. The packaged `dist/limen.conf` lists every setting below, commented out with its default.
 
 - `esp` (default `/boot`): the mount point of the EFI system partition.
-- `limine_conf` (default empty): the path of limine.conf relative to `esp`. Empty means limen searches for it in `EFI/limine/`, `EFI/BOOT/`, `limine/` and the root of the ESP, in that order.
+- `limine_conf` (default empty): the path of limine.conf relative to `esp`. Empty means limen searches for it in `EFI/limine/`, `EFI/BOOT/`, `limine/` and the root of the ESP, in that order. `limen kernel-hook` exits quietly on a system without an ESP or limine.conf, unless this names one.
 - `title` (default empty): the title of the menu entries. Empty means `PRETTY_NAME` from `/etc/os-release`.
 - `cmdline_macro` (default `CMDLINE`): the name of the macro that holds the kernel command line in limine.conf.
 - `update_efi` (default `yes`): whether `sync` updates the Limine EFI binaries on the ESP from `efi_dir`. Set `no` to leave them alone.

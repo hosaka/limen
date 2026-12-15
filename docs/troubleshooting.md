@@ -24,6 +24,10 @@ limen's message that the ESP was not changed covers only limen's own writes. The
 
 When the power fails between the swap and the new limine.conf, the normal entry may boot a kernel the new root has no modules for. Boot snapshot N's entry and run `sudo limen restore-kernels --force N`, which finishes the rollback.
 
+## The kernel hook cannot read the snapshots
+
+When `limen kernel-hook` cannot read the snapshot data, it still keeps the kernel entries current, with a warning, and leaves the snapshot entries as they are.
+
 ## A removed kernel on Void keeps its entry
 
 On Void, kernel packages are preserved, so `xbps-remove` leaves a kernel's files in place and limen keeps its entry, without the deleted initramfs, until `vkpurge rm <version>` removes them.

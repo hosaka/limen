@@ -253,14 +253,15 @@ CachyOS is Arch with its own repositories, and limen works on it as on Arch, wit
 - **The limine-* tools:** the installer sets up Limine with limine-mkinitcpio-hook, which includes limine-entry-tool,
   and with limine-snapper-sync. They are not compatible with limen and must not be used together.
 - **snapper:** `/.snapshots` is nested in `@`, which `rollback` refuses ([section 8.11](#811-rolling-back)).
-- **From the user:** the README's "Setting up on CachyOS": the limine-* tools disabled and removed, the kernels
-  installed again so that mkinitcpio's own hook writes them to the ESP root, `/.snapshots` moved into a top-level
-  `@snapshots`, then Arch's steps, and the installer's `default_entry` and `remember_last_entry` deleted, which
-  `limen init` warns about. A Secure Boot setup from limine-entry-tool has an enrolled binary, so `secure_boot = yes`
-  comes before limen's first write to limine.conf ([section 6.4](#64-efi-binaries)).
+- **From the user:** the README's "Setting up on CachyOS": limine-snapper-sync's service disabled, its mkinitcpio
+  drop-in and the two packages removed, the kernels installed again so that mkinitcpio's own hook writes them to the
+  ESP root, `/.snapshots` moved into a top-level `@snapshots`, then Arch's steps, and the installer's `default_entry`
+  and `remember_last_entry` deleted, which `limen init` warns about. A Secure Boot setup from limine-entry-tool has an
+  enrolled binary, so `secure_boot = yes` comes before limen's first write to limine.conf
+  ([section 6.4](#64-efi-binaries)).
 - **Tested** in the Arch VM image, whose scenarios `limine-binaries` and `rollback-nested-snapshots` cover the Limine
-  binaries and the move of `/.snapshots`. The README's CachyOS steps passed once on a local CachyOS image, whose
-  recipe was then removed ([section 13](#13-testing)).
+  binaries and the move of `/.snapshots`. The README's CachyOS steps passed once on a local image built from
+  CachyOS's installer defaults ([section 13](#13-testing)).
 
 ### 3.5 Other distributions
 

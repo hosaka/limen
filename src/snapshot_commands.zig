@@ -432,7 +432,7 @@ const CaptureJob = struct {
         const path = try state.espDisplayPath(ctx.arena, target, name);
         return switch (check) {
             .ok => null,
-            .missing => try std.fmt.allocPrint(ctx.arena, "{s} has no overlay for snapshot entries (systemd-volatile-root and the overlay module), see limen's README", .{path}),
+            .missing => try std.fmt.allocPrint(ctx.arena, "{s} has no overlay for snapshot entries (systemd-volatile-root and the overlay module), see limen's docs/snapshots.md", .{path}),
             .unsupported => |compression| try std.fmt.allocPrint(ctx.arena, "{s} uses {s}, which limen cannot read", .{ path, compression }),
             .malformed => try std.fmt.allocPrint(ctx.arena, "{s} is not an initramfs limen can read", .{path}),
         };

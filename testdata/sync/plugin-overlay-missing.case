@@ -54,9 +54,9 @@ ${CMDLINE}=root=UUID=abc rootflags=subvol=/@ rw quiet
 /Windows
     protocol: efi
 --- error
-limen: /boot/initramfs-6.18.67_1.img has no overlay for snapshot entries (systemd-volatile-root and the overlay module), see limen's README, nothing was changed
+limen: /boot/initramfs-6.18.67_1.img has no overlay for snapshot entries (systemd-volatile-root and the overlay module), see limen's docs/snapshots.md, nothing was changed
 --- log
-snapper-plugin: error: /boot/initramfs-6.18.67_1.img has no overlay for snapshot entries (systemd-volatile-root and the overlay module), see limen's README, nothing was changed
+snapper-plugin: error: /boot/initramfs-6.18.67_1.img has no overlay for snapshot entries (systemd-volatile-root and the overlay module), see limen's docs/snapshots.md, nothing was changed
 --- remaining
 boot/limen/records/2
 boot/limen/store/7b240eedc600957ebeb0e2b9b1c8b57a

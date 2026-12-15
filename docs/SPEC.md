@@ -1149,7 +1149,7 @@ the snapshot's `modules.builtin` lists. The check runs for each capture whose in
 without systemd's volatile root. A capture is refused, with nothing changed, when the initramfs:
 
 - lacks either: `<initramfs> has no overlay for snapshot entries (systemd-volatile-root and the overlay module),
-  see limen's README`
+  see limen's docs/snapshots.md`
 - is compressed with xz, lz4, lzma, bzip2 or lzop, or with zstd and a window over 64 MiB, which limen cannot read:
   `<initramfs> uses <compression>, which limen cannot read`, with `<compression>` one of `xz`, `lz4`, `lzma`,
   `bzip2`, `lzop` and `zstd with a window over 64 MiB`

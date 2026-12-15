@@ -2,7 +2,7 @@
 set -euo pipefail
 
 conf=/boot/EFI/limine/limine.conf
-refusal="/boot/initramfs-linux.img has no overlay for snapshot entries (systemd-volatile-root and the overlay module), see limen's README, nothing was changed"
+refusal="/boot/initramfs-linux.img has no overlay for snapshot entries (systemd-volatile-root and the overlay module), see limen's docs/snapshots.md, nothing was changed"
 
 arch_install_snapper_plugin
 arch_setup

@@ -13,8 +13,8 @@
     <a href="https://code.hosaka.cc/hosaka/limen/actions?workflow=ci.yml"><img alt="CI" src="https://code.hosaka.cc/hosaka/limen/actions/workflows/ci.yml/badge.svg?branch=main"></a>
     <a href="#setup"><img alt="OS: Void | Arch | CachyOS" src="https://img.shields.io/badge/OS-Void%20%7C%20Arch%20%7C%20CachyOS-84cc16?style=flat"></a>
     <a href="#requirements"><img alt="arch: x86_64" src="https://img.shields.io/badge/arch-x86__64-84cc16?style=flat"></a>
-    <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-84cc16?style=flat"></a>
-    <a href="https://ziglang.org"><img alt="Zig 0.17" src="https://img.shields.io/badge/Zig-0.17-F7A41D?style=flat&logo=zig&logoColor=white"></a>
+    <a href="LICENSE"><img alt="license: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-84cc16?style=flat"></a>
+    <a href="https://ziglang.org"><img alt="zig 0.17" src="https://img.shields.io/badge/Zig-0.17-F7A41D?style=flat&logo=zig&logoColor=white"></a>
     <a href="https://0rwx.com"><img alt="AI:W WRITE" src="https://img.shields.io/badge/AI-WRITE-grey?style=flat&logoSize=auto&labelColor=13171f"></a>
   </p>
   <table>
@@ -192,6 +192,29 @@ Once set up, limen runs by itself: the kernel hook updates the menu whenever a k
 | `rollback [<N>]`      | Make snapshot N the system again.                                             |
 | `scan`                | Print Limine entries for the other systems in the firmware's boot menu.       |
 
+`limen list --all` shows the whole picture: the ESP and limen's store, the installed kernels, the snapshots and the kernel each entry boots, as well as every entry of Limine's menu, numbered the way Limine counts them:
+
+```
+$ limen list --all
+booted   normal (kernel 6.18.68_1)
+esp      /boot: 862 MiB free of 1022 MiB, reserve 79 MiB, store 78 MiB in 4 files
+config   /boot/EFI/limine/limine.conf
+
+kernels
+  6.18.68_1    default
+  6.12.121_1
+
+snapshots
+  41  2026-12-14 21:02  pre     xbps-install -Su       kernel 6.18.68_1
+  38  2026-12-08 11:37  single  before nvidia update   kernel 6.12.121_1
+
+menu
+  1  Void Linux                   linux            limen kernels     default
+  2  Void Linux (other kernels)   1 sub-entry      limen kernels
+  3  Void Linux snapshots         2 sub-entries    limen snapshots
+  4  Windows                      efi_boot_entry
+```
+
 `-n` or `--dry-run` shows any change without making it, and `limen --help` lists the other options.
 
 ### Snapshots
@@ -232,18 +255,18 @@ With Secure Boot, Limine checks limine.conf against a hash enrolled in its signe
 
 ## Prior Art
 
-limen builds on [Zesko](https://gitlab.com/Zesko)'s [limine-entry-tool](https://gitlab.com/Zesko/limine-entry-tool) and [limine-snapper-sync](https://gitlab.com/Zesko/limine-snapper-sync), which brought kernel entries and bootable snapper snapshots to Limine. CachyOS ships them as its Limine integration. limen is its own code, but much of what it does was learned from them. Thank you, Zesko!
+limen builds on [limine-entry-tool](https://gitlab.com/Zesko/limine-entry-tool) and [limine-snapper-sync](https://gitlab.com/Zesko/limine-snapper-sync) tools by [Zesko](https://gitlab.com/Zesko), which brought kernel entries and bootable snapper snapshots to Limine. CachyOS ships them as its Limine integration. While limen stands on it's own, much of what it does was learned from them. Thank you!
 
 - From limine-entry-tool: the kernel entries, BLAKE2 hashes on paths, the backup of limine.conf before a write, copying the EFI binary from the limine package, the scan of the firmware's boot entries, and enrolling limine.conf with signing by sbctl.
 - From limine-snapper-sync: the snapshot entries, the deduplicated store of kernels and initramfs images on the ESP, the space limit, the actions of the snapper plugin, booting snapshots with an overlay, restoring kernels, and rolling back by replacing the root subvolume.
 
-# AI Use
+## AI Use
 
 > | How | Why |
 > | :--- | :--- |
 > | ![AI:W](https://github.com/jdonszelmann/0rwx.com/blob/main/static/50x50/AI-W-50x50.png?raw=true) | [AI:W](http://0rwx.com) **Limen is written with LLM assistance using [superpowers](https://github.com/obra/superpowers). I read/modify the code when necessary and steer the agent.** |
 
-# Mirrors
+## Mirrors
 This repository is hosted on <img src="https://codeberg.org/delightful-commons/delightful-humane-design/raw/branch/main/logo/forgejo.svg" width="16"/>[Forgejo](https://code.hosaka.cc/hosaka/limen) which mirrors to the following git forges:
 - [<img src="https://codeberg.org/delightful-commons/delightful-humane-design/raw/branch/main/logo/github.svg" width="16"/>](https://github.com/hosaka/limen) - https://github.com/hosaka/limen
 

@@ -67,6 +67,8 @@ sudo pacman -S linux-cachyos linux-cachyos-lts
 
 Then move snapper's `/.snapshots`, which CachyOS nests in `@`, into a top-level `@snapshots` with the commands under [Rolling back to a snapshot](#rolling-back-to-a-snapshot).
 
+A Secure Boot setup from limine-entry-tool needs `secure_boot = yes` in `/etc/limen.conf` before Arch's step 4, see [Secure Boot](#secure-boot), and a `sudo limen sync` after the `sed` below, which enrolls the edited limine.conf.
+
 The ESP is already at `/boot`, as Arch's step 3 needs. After Arch's step 4, delete the installer's `default_entry: 2` and `remember_last_entry: yes`, which `limen init` warns about, so that Limine boots limen's entry, the first in the menu:
 
 ```sh
@@ -404,6 +406,32 @@ Things to know:
 - When the power fails between the swap and the new limine.conf, the normal entry may boot a kernel the new root has no modules for. Boot snapshot N's entry and run `sudo limen restore-kernels --force N`, which finishes the rollback.
 
 A rollback done by hand is finished in snapshot N's entry with `limen restore-kernels <N>`, which does the kernel side of `rollback`.
+
+## Secure Boot
+
+With Secure Boot on, the firmware starts Limine only when its binary is signed with a key the firmware trusts. A hash of limine.conf enrolled in that binary then makes Limine check limine.conf, and every file it loads against the hash in its path. limen keeps such a setup booting when you set `secure_boot = yes` in `/etc/limen.conf`. At every change to limine.conf it enrolls the new hash in the binaries you enrolled and signs them again with [sbctl](https://github.com/Foxboron/sbctl), also when it updates them from the limine package. The kernel entries boot copies of the kernels and initramfs images in limen's store, with their hashes, as snapshot entries do. A binary you left plain stays plain. The switch is off by default, and limen then never runs sbctl.
+
+To set it up:
+
+1. Make your own Secure Boot keys and enroll them in the firmware with sbctl, as [sbctl's README](https://github.com/Foxboron/sbctl) describes. Keep Microsoft's certificates (`sbctl enroll-keys -m`), which firmware such as a graphics card's option ROM may need. Windows with BitLocker may ask for its recovery key once the firmware's keys change, so have it at hand.
+2. Enroll the hash of limine.conf in each Limine binary that should boot with Secure Boot, then sign it. Enrolling changes the binary, so it comes first. For Limine at `EFI/limine/BOOTX64.EFI` with limine.conf next to it:
+
+   ```sh
+   sudo limine enroll-config /boot/EFI/limine/BOOTX64.EFI "$(sudo b2sum /boot/EFI/limine/limine.conf | cut -d ' ' -f 1)"
+   sudo sbctl sign -s /boot/EFI/limine/BOOTX64.EFI
+   ```
+
+   With CachyOS's layout, the binary is `/boot/EFI/limine/limine_x64.efi` and limine.conf is `/boot/limine.conf`.
+3. Set `secure_boot = yes` in `/etc/limen.conf` and run `sudo limen sync`. It moves the kernel entries to the store copies, enrolls the new limine.conf and signs the binaries again.
+4. Reboot with Secure Boot turned on in the firmware.
+
+From then on, every limen command, kernel hook and snapshot that changes limine.conf enrolls and signs the binaries again. Things to know:
+
+- An initramfs rebuilt by a package without a kernel update, such as a graphics driver's, is booted from the next `limen sync` on, which a snapshot or a kernel update also runs. Until then the kernel's entry boots the initramfs from before the rebuild. With snap-pac and [snapshot entries](#snapshot-entries), the snapshot after each pacman transaction picks the rebuild up.
+- After editing limine.conf by hand, run `sudo limen sync`, which enrolls the edited file. Without it, Limine stops at the next boot on the checksum of limine.conf.
+- Under Secure Boot, Limine refuses to load a file whose path in limine.conf has no hash, except what entries with the `efi` protocol load, which the firmware checks. The entries `limen scan` prints need none, and `limen verify` warns about the paths outside limen's blocks that lack one.
+- The kernel copies take as much room on the ESP as the kernels themselves, and they come before snapshot entries when limen keeps the [reserve](#snapshot-entries).
+- sbctl keeps its keys in `/var/lib/sbctl`, which rolls back with the root. After a rollback to a snapshot from before the setup, limen refuses every change that needs signing, so keep a copy of the keys outside the root.
 
 ## Development
 

@@ -94,7 +94,7 @@ intentionally different.
 
 | Upstream | Size | What limen takes from it |
 |---|---|---|
-| [limine-entry-tool](https://gitlab.com/Zesko/limine-entry-tool) (commit `5e6be0c`, 2026-11-15) | ~3,600 lines Java, ~2,100 lines shell | Kernel entries, BLAKE2 verification hashes on paths, limine.conf backup before writes, copying the EFI binary from the limine package, the firmware entry scan (`limine-scan`). |
+| [limine-entry-tool](https://gitlab.com/Zesko/limine-entry-tool) (commit `5e6be0c`, 2026-11-15) | ~3,600 lines Java, ~2,100 lines shell | Kernel entries, BLAKE2 verification hashes on paths, limine.conf backup before writes, copying the EFI binary from the limine package, the firmware entry scan (`limine-scan`), config enrollment with signing by sbctl. |
 | [limine-snapper-sync](https://gitlab.com/Zesko/limine-snapper-sync) (commit `f9fc658`, 2026-11-28) | ~6,060 lines Java, ~1,000 lines shell | Snapshot entries, kernel/initramfs store on the ESP with deduplication by hash, space limit, the snapper plugin actions, booting snapshots with an overlay, restoring kernels. |
 
 Files worth reading, relative to each repository root:
@@ -128,20 +128,30 @@ Files worth reading, relative to each repository root:
 **limine-entry-tool**
 
 - `install/arch-linux/limine-entry-tool/etc/limine-entry-tool.conf`: `ENABLE_VERIFICATION` (BLAKE2 hashes on
-  paths), `CONFIG_BACKUP_THRESHOLD` (limine.conf.old), `ENABLE_ENROLL_LIMINE_CONFIG` (config enrollment, see
-  [Later](#15-later)), `KERNEL_CMDLINE[...]`.
+  paths), `CONFIG_BACKUP_THRESHOLD` (limine.conf.old), `ENABLE_ENROLL_LIMINE_CONFIG` (config enrollment, limen's
+  `secure_boot`, see below), `KERNEL_CMDLINE[...]`.
 - `install/arch-linux/limine-dracut-support/usr/lib/dracut/modules.d/91btrfs-snapshot-overlay/`: upstream's
   own dracut module that puts an overlay on a read-only snapshot root. limen does not need it: dracut 112's
   built-in `overlayfs` module does the same when the kernel command line has `rd.overlay=1` (**verified**, see
   [appendix 17.4](#174-step-0-booting-a-snapshot-by-hand-verified)).
 - `install/arch-linux/limine-entry-tool/usr/bin/limine-enroll-config` and `limine-reset-enroll`: the
-  enrollment flow, for later.
+  enrollment flow.
 - `src/main/java/org/limine/entry/tool/processes/LimineWriter.java` and `MacroReplacer.java`: the full-tree
   rewrite approach that limen avoids with marker blocks.
 - `src/main/java/org/limine/entry/tool/processes/EfiScanner.java` and `Main.java` (`scanEfiEntries`): `limine-scan`.
   It matches `efibootmgr`'s text output with a regular expression, lets the user pick an entry and rename it, mounts
   the entry's partition to check that it is FAT, and writes the entry into limine.conf. limen reads the EFI variables
   itself, asks nothing and prints the entries instead ([section 6.5](#65-entries-for-other-systems)).
+
+**Config enrollment.** With `ENABLE_ENROLL_LIMINE_CONFIG=yes`, limine-entry-tool 1.41.1 enrolls the hash of the ESP's
+limine.conf into `EFI/limine/limine_<arch>.efi` after each write, and then signs it in place with sbctl when sbctl is
+set up. A pre hook first restores a pristine binary from a backup. The fallback `EFI/BOOT/BOOTX64.EFI` is never
+enrolled or signed, and nothing handles a crash between the two hooks. limen's `secure_boot = yes` keeps the same
+setup booting ([section 6.4](#64-efi-binaries)), in its own way. It reads from the ESP whether each Limine binary is
+enrolled and signed, and keeps it that way, so a binary the user left plain stays plain, wherever it sits. It prepares
+every binary before its first change and renames them right before limine.conf, so a failure, sbctl's included,
+changes nothing ([section 6.3](#63-writing)). And the installed kernels' entries boot hashed copies in limen's store
+([section 7](#7-kernel-entries)), so an initramfs rebuilt outside limen's hooks cannot stop the boot.
 
 The kernel hook whose logic limen takes over lives in the user's chezmoi repo at
 `~/.local/share/chezmoi/system/etc/kernel.d/post-install/executable_60-limine` (installed as
@@ -511,7 +521,7 @@ It is described in [section 10](#10-command-line-interface).
 ### 6.3 Writing
 
 1. Build the complete new text. If it equals the current text byte for byte, write nothing. This matters for
-   wear on the ESP and, later, for config enrollment.
+   wear on the ESP and, with `secure_boot = yes`, for the enrolled binaries, which are rewritten with it.
 2. Copy the current file to `limine.conf.old` (overwrite; one generation is enough).
 3. Write the new text to a temporary file in the same directory (`createFileAtomic`), sync it and rename it over
    limine.conf.
@@ -531,14 +541,33 @@ limine.conf, as its Limine would stop at the next boot ([section 6.4](#64-efi-bi
 
 With `secure_boot = yes`, the Limine binaries are written in step with limine.conf. Before its first change, a run
 prepares every binary it rewrites: a synced temporary file in the binary's own directory, signed by sbctl where the
-binary on the ESP is signed. A failure there, sbctl's included, removes the temporary files and changes nothing.
-Then each limine.conf write is preceded by the renames of the binaries enrolled for its text, each synced file first
-as above. A two-phase run ([section 12.1](#121-safety-invariants)) prepares both sets up front, and renames the first
-set before the first text and the second before the second. Outside the moments between these renames, every
-enrolled binary matches limine.conf on the ESP. A failure after a binary was renamed and before its limine.conf was
-leaves a binary Limine stops at, and the message ends with `run limen sync again`, which enrolls it for the text on
-the ESP. A power cut in that moment needs the same run from another boot: boot another system or a live USB, enter
-the system with chroot and run `limen sync`, which signs with the system's own keys.
+binary on the ESP is signed. A failure there, sbctl's included, removes the temporary files and changes nothing. Then
+each limine.conf write is preceded by the renames of the binaries enrolled for its text, each synced file first as
+above. A two-phase run ([section 12.1](#121-safety-invariants)) prepares both sets up front, and renames the first set
+before the first text and the second before the second. Outside the moments between these renames, every enrolled binary
+matches limine.conf on the ESP. A power cut before a binary's rename leaves its temporary file, named with 16 hex
+digits, next to the binary. Unlike the leftovers in `<esp>/limen/` ([invariant 10](#121-safety-invariants)), nothing
+deletes it. Its name does not end in `.efi`, so no run takes it for a Limine binary ([section 6.4](#64-efi-binaries)),
+and it only holds the space of one binary until it is deleted by hand.
+
+A failure after a binary was renamed and before its limine.conf was leaves a binary Limine stops at. The message then
+ends with the command that enrolls the binary for the text on the ESP. That is `run limen sync again` for `sync`,
+`capture`, `eliminate`, the kernel hook and the snapper plugin. `init`, `restore-kernels` and `verify --repair` name
+themselves instead, as in `run limen restore-kernels 4 again`, and the rollback commands name theirs
+([section 8.11](#811-rolling-back)).
+
+**After a power cut between the renames.** A power cut in that moment leaves the binaries enrolled for the new text
+and limine.conf at the old one. Limine stops at the next boot with `!!! CHECKSUM MISMATCH FOR CONFIG FILE !!!`, so the
+same run has to come from another boot. limen has no tool of its own for it:
+
+1. Boot another system, from the firmware's boot menu or a live USB. With Secure Boot on, it has to be one the
+   firmware's keys let boot, or Secure Boot is turned off in the firmware until the repair is done.
+2. Mount the root subvolume, and the ESP at its `/boot`, and enter it with a chroot that also mounts `/proc`, `/sys`
+   and `/dev`, such as `arch-chroot` or `xchroot`.
+3. Run `limen sync` in the chroot. It enrolls the binaries for the text on the ESP and signs them with the system's
+   own keys, which a `--root` run cannot do ([section 6.4](#64-efi-binaries)). Unless the snapshots subvolume is
+   mounted too, snapshot support is inactive there, and the snapshots block is copied through as it is
+   ([section 8.1](#81-when-snapshot-support-is-active)).
 
 ### 6.4 EFI binaries
 
@@ -642,10 +671,11 @@ limen: warning: Limine started from /boot/EFI/other/BOOTX64.EFI finds no limine.
 ```
 
 limen signs with `sbctl sign -o <signed> <unsigned>`, never with `-s`, on copies in `/run/limen-sign`, a directory it
-creates with mode 0700 and removes after each signing. The temporary paths never enter sbctl's database. sbctl is
-looked up in `PATH`, or, when `PATH` is unset or empty, as it can be in hooks, in `/usr/local/sbin`, `/usr/local/bin`,
-`/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`. Its copy must be signed and equal the prepared binary once the signature
-is left out. sbctl's keys belong to the running system, so a `--root` run that needs signing fails. Every one of these
+creates with mode 0700 and removes after each signing. The temporary paths never enter sbctl's database. sbctl is looked
+up in the absolute entries of `PATH`, skipping relative ones, which depend on a working directory that a hook does not
+choose. When `PATH` is unset or empty, as it can be in hooks, it is looked up in `/usr/local/sbin`, `/usr/local/bin`,
+`/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`. Its copy must be signed and equal the prepared binary once the signature is
+left out. sbctl's keys belong to the running system, so a `--root` run that needs signing fails. Every one of these
 failures changes nothing:
 
 ```
@@ -885,8 +915,31 @@ limen's next run copies the new file and renders its digest. The copies come fir
 the last limine.conf write, unless the new limine.conf, a record that stays or the rollback marker names it.
 
 **Turning `secure_boot` off.** The next sync renders the entries with the ESP root files again and deletes the copies
-nothing else names. An enrolled binary would then refuse that write ([section 6.4](#64-efi-binaries)), so the
-enrollment is reset first.
+nothing else names. An enrolled binary would refuse that write ([section 6.4](#64-efi-binaries)), so the binaries come
+first. `limine enroll-config --reset` does not suit a signed binary: it changes bytes that the signature covers, as
+enrolling does, and sbctl 0.18 then refuses to sign the binary in place (`incorrect digest`), which leaves a binary the
+firmware refuses. Instead, each enrolled binary is replaced with the Limine binary of its CPU type in `efi_dir`, which
+has no hash enrolled, through a new file next to it and a rename, so that a power cut never leaves half a binary. As
+root, with `EFI/limine/BOOTX64.EFI` as the example (**verified** in the test VM, `secure-boot-turn-off.sh`):
+
+1. With Secure Boot staying on, put a copy there that sbctl signs:
+
+   ```sh
+   sbctl sign -o /boot/EFI/limine/BOOTX64.EFI.new /usr/share/limine/BOOTX64.EFI
+   mv /boot/EFI/limine/BOOTX64.EFI.new /boot/EFI/limine/BOOTX64.EFI
+   sync
+   ```
+
+   With Secure Boot off for good, turn it off in the firmware first, as the firmware refuses an unsigned binary, and
+   put a plain copy there, with `cp` in place of `sbctl sign -o`. Do the same with each binary that is signed but not
+   enrolled, and take each out of sbctl's database with `sbctl remove-file /boot/EFI/limine/BOOTX64.EFI`, so that
+   sbctl's own hooks, such as its pacman hook, do not sign it again.
+2. Set `secure_boot = no` in `/etc/limen.conf`, and run `limen sync`. With no hash enrolled, Limine treats Secure Boot
+   as inactive (Limine's USAGE.md, "Secure Boot"), so the paths without a hash boot with Secure Boot on as well.
+
+A binary that stays signed is not updated with the switch off: a limine update leaves it as it is, with the warning of
+[section 6.4](#64-efi-binaries). Turning Secure Boot off later and putting a plain copy in its place, as above, ends
+that.
 
 **Warning check:** while `/` is btrfs, the macro value must name the root subvolume by path, a `rootflags=` with a non-empty `subvol=` and no `subvolid=`. A `subvolid=` goes stale after a rollback just as the host-only initramfs's baked-in `subvolid=256` does (see [appendix 17.5](#175-manual-rollback-replace-method)), and only a `rootflags=` on the command line overrides it. The warning shows in `sync`, `kernel-hook` and `init`, on stderr only. It does not reach the log, `list` or the snapper plugin, and it is not given under `--root`.
 
@@ -1406,22 +1459,29 @@ version, with its `initramfs-<package>.img`. A record whose version no file on t
 its entry is dropped. A store copy that the kernels block names can be restored from the vmlinuz or initramfs of any
 kernel in the ESP root that has its digest.
 
-With `secure_boot = yes`, the plan copies a damaged store copy of an installed kernel again, as `sync` copies a
-missing one, and the store copy's rename puts it over the damaged file. It is not deleted first as below, because
-the kernels block, which boots the default entry, would name a missing file until the copy lands. Records that share
-the copy keep their entries, as their file is then intact again. A copy that no ESP file can restore is no longer
-what the kernel's files hold, so the run renders the kernels block with the files' current digests and copies those.
-A record that shares the damaged copy drops as above, and the copy is deleted once nothing names it.
+With `secure_boot = yes`, the plan copies a damaged store copy of an installed kernel again, as `sync` copies a missing
+one, and the store copy's rename puts it over the damaged file. It is not deleted first as below, because the kernels
+block, which boots the default entry, would name a missing file until the copy lands. Records that share the copy keep
+their entries, as their file is then intact again. The reserve check ([section 8.5](#85-space-guard-and-pruning)) counts
+the copy as new store bytes and frees nothing for the damaged file, so free space stays above the reserve while both
+exist. The copy lands on an existing file, as one of `restore-kernels --force` does
+([section 8.9](#89-restoring-kernels)). A power cut before its rename leaves the damaged file under its name and the
+copy as a temporary file in the store ([invariant 10](#121-safety-invariants)). One between the store directory sync and
+the file sync can leave the name on the clusters the damaged file freed, which fsck.fat empties. Either way the kernel's
+entry is no worse off than before the repair, which found its file damaged already, and the next `verify --repair`
+copies it again. A copy that no ESP file can restore is no longer what the kernel's files hold, so the run renders the
+kernels block with the files' current digests and copies those. A record that shares the damaged copy drops as above,
+and the copy is deleted once nothing names it.
 
-A restore runs in the two phases of [section 12.1](#121-safety-invariants). The first phase writes limine.conf
-without the entries whose files are restored, along with the other drops, and deletes the damaged files, while their
-records stay. The second copies the files and writes limine.conf with those entries again. The copy then never
-lands on an existing file, so the store copy's sync order holds (section 8.4), the deletion is on the device before
-the copy can reuse its clusters (section 12.1), and free space never dips below the
-reserve while a damaged file and its replacement both exist. The restored file counts as new store bytes in the
-reserve check of step 5, and the damaged file as freed. If the second phase fails, the records stay without their
-store files and the message says to run `verify --repair` again, which restores them from the same ESP files. A
-`sync` in between would drop them as "store file missing".
+A restore of a record's store file runs in the two phases of [section 12.1](#121-safety-invariants). The first phase
+writes limine.conf without the entries whose files are restored, along with the other drops, and deletes the damaged
+files, while their records stay. The second copies the files and writes limine.conf with those entries again. The copy
+then never lands on an existing file, so the store copy's sync order holds (section 8.4), the deletion is on the device
+before the copy can reuse its clusters (section 12.1), and free space never dips below the reserve while a damaged file
+and its replacement both exist. The restored file counts as new store bytes in the reserve check of step 5, and the
+damaged file as freed. If the second phase fails, the records stay without their store files and the message says to run
+`verify --repair` again, which restores them from the same ESP files. A `sync` in between would drop them as "store file
+missing".
 
 The planner already orders copies, limine.conf and deletions so that limine.conf never names a missing file and the
 reserve holds. A separate repair pass that fixed the store and then ran `sync` would be simpler, but its writes would
@@ -1753,6 +1813,14 @@ With `secure_boot = yes`, the kernel hooks and the snapper plugin run sbctl thro
 signed Limine binary ([section 6.4](#64-efi-binaries)). Without `PATH`, as under snapperd, sbctl is found in the usual
 directories. A signing failure is a real failure, exit 1 for the plugin, and changes nothing.
 
+With `secure_boot = yes`, an initramfs rebuilt outside these hooks reaches the kernels block at limen's next run, a
+kernel hook, a snapshot or a `limen sync`. Until then the kernel's entry boots the store copy from before the rebuild
+([section 7](#7-kernel-entries)). On Void, a package with the `initramfs-regenerate` trigger, such as `nvidia-dkms`,
+rebuilds every initramfs through dracut's kernel hook alone, and xbps has no hook that runs after a transaction. On
+Arch, mkinitcpio's own pacman hook rebuilds on firmware, systemd, cryptsetup, dkms and `modprobe.d` changes, where
+limen's does not fire. With snap-pac, the snapshot after the transaction comes after mkinitcpio's hook, so the snapper
+plugin names the rebuilt initramfs before the transaction ends. limen adds no hooks for these rebuilds.
+
 ### 9.1 Kernel hook
 
 `dist/void/kernel.d/post-install/60-limen` (post-remove: a symlink with the same name pointing at it). The hook
@@ -1773,6 +1841,13 @@ The `60-` prefix orders it after `20-initramfs` (dracut) and `50-bootsize`. `ker
 lenient exit codes of an integration entry point: exit 0 when there is no limine.conf (another boot loader, or
 an image build chroot), in snapshot mode and in the replaced-root state ([section 8.11](#811-rolling-back)). `ROOTDIR` is `.` and the working directory is the target root, so
 `--root .` resolves to `/` on a normal update and snapshot support stays active.
+
+xbps does not act on the hook's exit code: `xbps-install` exits 0 when `60-limen` exits 1, and the package stays
+installed (**verified** in the test VM, with the refusal of an enrolled binary). A failure such as sbctl missing with
+`secure_boot = yes`, or the refusal of an enrolled binary with it off ([section 6.4](#64-efi-binaries)), then shows
+only in xbps's output and limen's log ([section 9.3](#93-logging)). The run changed nothing, so limine.conf keeps the
+text the binaries are enrolled for and the previous entries still boot. The new kernel gets its entry from the first
+`limen sync` after the cause is fixed.
 
 When the hook cannot read the snapshot data (a malformed record, an unreadable store), it copies the snapshots
 block through unchanged and still updates the kernel entries, so a kernel change reaches the menu. The snapshot data
@@ -1888,17 +1963,23 @@ old one's kernel, so a refused capture (no room above the reserve, for the snaps
 installed kernels, no modules for a kernel on the ESP) still removes it in the same run and then exits 1, for example
 with `not enough space on /boot for snapshot 5: 2 MiB short of the reserve of 262 MiB, removed the old entry of
 snapshot 5`. Where the store copies find no room, the removal leaves the kernels block as it is. At
-`delete-snapshot-post` the snapshot is already gone, so N's record goes even if an empty `/.snapshots/N` is left; a
+`delete-snapshot-post` the snapshot is already gone, so N's record goes even if an empty `/.snapshots/N` is left. A
 missing record is no error.
 
 Exit codes:
 
-- **0 with no output** when the call does not apply: another action, subvolume or fstype; not exactly one
-  snapshot number; not running as root; no ESP, or no limine.conf unless `limine_conf` names one; a limine.conf
-  without the snapshots pair (checked before anything else in limine.conf, so installing the plugin before
-  `limen init` never fails snapper); snapshot support off or inactive; snapshot mode or the replaced-root state
-  ([section 8.11](#811-rolling-back)); a type in `skip_types`; a limine.conf write an enrolled Limine binary would
-  not match ([section 6.4](#64-efi-binaries)).
+- **0 with no output** when the call does not apply:
+  - another action, subvolume or fstype
+  - not exactly one snapshot number
+  - not running as root
+  - no ESP, or no limine.conf unless `limine_conf` names one
+  - a limine.conf without the snapshots pair, checked before anything else in limine.conf, so that installing the
+    plugin before `limen init` never fails snapper
+  - snapshot support off or inactive
+  - snapshot mode or the replaced-root state ([section 8.11](#811-rolling-back))
+  - a type in `skip_types`
+  - a limine.conf write an enrolled Limine binary would not match ([section 6.4](#64-efi-binaries))
+
   Where the call got as far as the lock, the reason is in limen's log ([section 9.3](#93-logging)).
 - **1** on a real failure: a capture refused by the reserve or `max_entries`, store copies of the installed kernels
   that find no room above the reserve ([section 8.5](#85-space-guard-and-pruning)), no kernel on the ESP with modules
@@ -2293,6 +2374,29 @@ enough to accept for now.
   needs only QEMU. CI runs on a self-hosted Forgejo runner with nested virtualization. The harness is described in
   docs/superpowers/specs/2026-12-08-vm-test-harness-design.md. CachyOS was checked once on a local image built from
   CachyOS's installer defaults. Its recipe is in git history (`git log --diff-filter=D -- test/vm/cachyos`).
+- **Secure Boot** in the test VMs. Both images boot OVMF's Secure Boot capable firmware, whose variables hold no keys,
+  so Secure Boot stays off until a scenario makes keys with the image's sbctl and enrolls them. These scenarios set
+  Secure Boot up as the README says, with `secure_boot = yes`, and reboot with it enforced:
+  - `test/vm/void/scenarios/secure-boot.sh`: the kernel hook, an initramfs rebuilt by the `initramfs-regenerate`
+    trigger, whose boot still loads the previous store copy, the `limen sync` that names the rebuilt one, a hand edit
+    of limine.conf followed by `limen sync`, and a snapshot's entry. A second `limen sync` changes no file on the ESP,
+    and a hand edit without a sync stops Limine on the checksum of limine.conf. The boots show that the hash limen
+    enrolls is the one Limine computes.
+  - `test/vm/void/scenarios/secure-boot-rollback.sh`: `limen rollback` in a boot of a snapshot's entry restores the
+    snapshot's initramfs, which the VM boots, and boots again after `--finish`.
+  - `test/vm/void/scenarios/secure-boot-no-sbctl.sh`: with sbctl moved away, a sync that has to sign fails, says that
+    sbctl was not found and changes no file on the ESP. With sbctl back, the sync signs and the VM boots.
+  - `test/vm/void/scenarios/secure-boot-turn-off.sh`: the steps of turning `secure_boot` off
+    ([section 7](#7-kernel-entries)). With Secure Boot staying on, the VM boots the kernel entries' plain paths from a
+    signed copy of the packaged Limine, which a limine update then leaves as it is, with the warning. With Secure Boot
+    off, which `sbctl reset` stands in for, a plain copy boots, and limen updates it again.
+  - `test/vm/arch/scenarios/secure-boot-pacman.sh`: with sbctl's pacman hook and snap-pac, reinstalling `limine`
+    updates the binary, enrolls limine.conf and signs it. Reinstalling `mkinitcpio` rebuilds the initramfs through
+    mkinitcpio's hook alone, and snap-pac's post snapshot has the kernels block name the rebuilt one before the
+    transaction ends. Reinstalling `linux` runs sbctl's hook after limen's.
+
+  `test/vm/void/scenarios/secure-boot-off.sh` sets no keys up: with an enrolled binary and `secure_boot` off, the
+  kernel hook refuses the entry of a new kernel, which would break the enrolled hash, and the VM still boots.
 
 ## 14. Milestones
 
@@ -2476,14 +2580,36 @@ when it refuses them. Acceptance:
 - once, on the local CachyOS image, `readme-setup` and `readme-rollback` passed;
 - `zig build test` and `just lint` are clean.
 
+**M10: Secure Boot.** The switch `secure_boot` ([section 11](#11-configuration-file)), off by default. The state of each
+Limine binary read from the ESP, and with the switch off the two refusals that keep limen from breaking an enrolled
+or signed binary ([section 6.4](#64-efi-binaries)). With it on, each binary enrolled and signed again in step with
+limine.conf ([section 6.3](#63-writing)), the kernel entries on hashed store copies ([section 7](#7-kernel-entries))
+with their place in the space guard ([section 8.5](#85-space-guard-and-pruning)), `restore-kernels` and the rollback
+commands keeping the hashes current ([section 8.9](#89-restoring-kernels), [section 8.11](#811-rolling-back)), the
+new checks of `verify` ([section 8.10](#810-verifying-the-store)), and the README's Secure Boot section. The test VMs
+boot OVMF's Secure Boot capable firmware, and both images have sbctl (section 13). Acceptance:
+
+- in the Void VM, `secure-boot`, `secure-boot-rollback`, `secure-boot-no-sbctl`, `secure-boot-off` and
+  `secure-boot-turn-off` pass, in the Arch VM `secure-boot-pacman` passes, and every other scenario still passes.
+- `zig build test` and `just lint` are clean.
+
+Then, once, on the target machine, which goes back to Secure Boot off afterwards:
+
+1. Have Windows' BitLocker recovery key at hand, as the firmware's keys change.
+2. Put the firmware into setup mode.
+3. Follow the README's Secure Boot section, which makes and enrolls keys with sbctl, Microsoft's certificates
+   included, and reboot with Secure Boot on.
+4. Windows boots from its entry in Limine's menu.
+5. Run `limen sync`, take a snapshot and boot its entry, then reboot into the normal entry.
+6. Undo it with the steps of turning `secure_boot` off ([section 7](#7-kernel-entries)), for Secure Boot off for
+   good: Secure Boot off in the firmware, a plain copy of `/usr/share/limine/BOOTX64.EFI` in place of
+   `EFI/limine/BOOTX64.EFI`, taken out of sbctl's database, then `secure_boot = no` and `limen sync`. The machine
+   boots, a second `limen sync` leaves limine.conf unchanged, and `limen verify` finds no problems.
+
 ## 15. Later
 
 Ideas that fit the design; none is part of the MVP.
 
-- **Config enrollment** (`limine enroll-config`, upstream `ENABLE_ENROLL_LIMINE_CONFIG`): embed limine.conf's
-  BLAKE2b hash into `BOOTX64.EFI` after every write. limen already computes the hash; the order matters
-  (update the EFI binary first, then enroll), and with Secure Boot every path needs a hash, which live kernel
-  entries don't have.
 - Test VM images for other distributions and configuration variants (section 13 starts with Void and Arch).
 - The AUR package, built from source and never as a `-bin` package.
 - The fallback image (`initramfs-<pkgbase>-fallback.img`) on Arch.
@@ -2491,7 +2617,10 @@ Ideas that fit the design; none is part of the MVP.
 - Excluding snapshots by description (types are covered by `skip_types`), for timeline snapshots, which are
   `single` like hand-made ones.
 - Caching digests by path, size and mtime, so that an hourly capture with an unchanged kernel doesn't re-hash
-  ~130 MiB from the ESP every time. Measure first. It is probably well under a second.
+  ~130 MiB from the ESP every time. Measure first. It is probably well under a second. With `secure_boot = yes`
+  every run hashes the installed kernels ([section 7](#7-kernel-entries)). In the Void test VM, with 39 MiB of
+  kernels and initramfs images, a `limen sync` with nothing to change took 85 to 87 ms after a reboot and 42 to 45 ms
+  right after another one.
 - Creating or capturing a snapshot on every kernel install. There is no use case yet. Snapshots stay snapper's
   job, and limen only reacts to them.
 

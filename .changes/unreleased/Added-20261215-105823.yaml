@@ -1,0 +1,3 @@
+kind: Added
+body: With `secure_boot = yes` in `/etc/limen.conf`, limen keeps enrolled and signed Limine binaries enrolled and signed, signing them with sbctl, and the installed kernels' entries boot hashed copies in limen's store. `verify` reports an enrolled hash that does not match limine.conf.
+time: 2026-12-15T10:58:23.125998463+09:00

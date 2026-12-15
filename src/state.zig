@@ -374,7 +374,7 @@ pub fn readLimineBinaries(io: Io, arena: Allocator, target: Target, conf: Conf, 
         const slot = efi_binary.readSlot(installed);
         // Only an enrolled binary can refuse a changed limine.conf, so only it is probed, and a failed probe must not
         // pass as "reads nothing".
-        const reads = if (isEnrolled(slot))
+        const reads = if (efi_binary.isEnrolled(slot))
             esp_files.limineReads(io, arena, target.esp, path) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return noteFailure(failure, arena, &.{try espDisplayPath(arena, target, path)}, err),
@@ -392,14 +392,6 @@ pub fn readLimineBinaries(io: Io, arena: Allocator, target: Target, conf: Conf, 
     }
     std.mem.sort(plan.Unreadable, found.unreadable.items, {}, byPath);
     return .{ .binaries = binaries.items, .unreadable = found.unreadable.items };
-}
-
-fn isEnrolled(slot: efi_binary.Slot) bool {
-    return switch (slot) {
-        .none, .plain => false,
-        .enrolled => true,
-        .wider => |wider| wider.enrolled,
-    };
 }
 
 /// Pairs every Limine binary of `limine` with the packaged binary of its CPU type. One without such a packaged
@@ -426,7 +418,7 @@ pub fn readEfiBinaries(io: Io, arena: Allocator, target: Target, efi_dir: ?[]con
             .package_bytes = pair.bytes,
             .differs = !std.mem.eql(u8, pair.bytes, installed.bytes),
             .signed = installed.signed,
-            .enrolled = isEnrolled(installed.slot),
+            .enrolled = efi_binary.isEnrolled(installed.slot),
         });
     }
     return .{ .binaries = binaries.items, .dir_problem = null, .unreadable = limine.unreadable };

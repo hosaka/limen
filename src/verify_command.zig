@@ -218,7 +218,7 @@ fn checkEnrolled(ctx: *const Context, conf: state.Conf, binaries: []const plan_m
 /// carries no hash.
 fn checksHashes(binaries: []const plan_mod.LimineBinary, conf_path: []const u8) bool {
     for (binaries) |binary| {
-        if (binary.signed and enroll.isEnrolled(binary.slot) and enroll.readsLimenConf(binary, conf_path)) return true;
+        if (binary.signed and efi_binary.isEnrolled(binary.slot) and enroll.readsLimenConf(binary, conf_path)) return true;
     }
     return false;
 }

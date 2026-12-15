@@ -50,14 +50,6 @@ pub fn plan(arena: Allocator, input: Input) Allocator.Error!Outcome {
     return if (input.secure_boot) planOn(arena, input) else planOff(arena, input);
 }
 
-pub fn isEnrolled(slot: efi_binary.Slot) bool {
-    return switch (slot) {
-        .enrolled => true,
-        .wider => |wider| wider.enrolled,
-        .none, .plain => false,
-    };
-}
-
 pub fn readsLimenConf(binary: plan_types.LimineBinary, conf_path: []const u8) bool {
     const reads = binary.reads orelse return false;
     return esp.sameEspPath(reads, conf_path);
@@ -66,7 +58,7 @@ pub fn readsLimenConf(binary: plan_types.LimineBinary, conf_path: []const u8) bo
 fn planOff(arena: Allocator, input: Input) Allocator.Error!Outcome {
     if (input.interim_conf != null or input.final_conf != null) {
         for (input.limine) |binary| {
-            if (isEnrolled(binary.slot) and readsLimenConf(binary, input.conf_path)) return .{ .refused = .{ .enrolled = binary.path } };
+            if (efi_binary.isEnrolled(binary.slot) and readsLimenConf(binary, input.conf_path)) return .{ .refused = .{ .enrolled = binary.path } };
         }
     }
     var efi_updates: std.ArrayList(plan_types.EfiBinary) = .empty;
@@ -155,7 +147,7 @@ fn planOn(arena: Allocator, input: Input) Allocator.Error!Outcome {
     for (input.limine) |binary| {
         const update = try packageUpdate(arena, binary, input.updates);
         const content = if (update) |u| try packageContent(arena, u) else try efi_binary.unsignedImage(arena, binary.bytes);
-        const enrolled = isEnrolled(binary.slot);
+        const enrolled = efi_binary.isEnrolled(binary.slot);
         const reads_limen = readsLimenConf(binary, input.conf_path);
         const rule: SlotRule = if (!enrolled) .untouched else if (reads_limen) .limen else .keep_own;
         if (rule == .keep_own) try foreign.append(arena, .{ .path = binary.path, .reads = binary.reads });
@@ -204,11 +196,7 @@ fn testUpdate(binary: plan_types.LimineBinary, package: []const u8) plan_types.E
         .package_bytes = package,
         .differs = true,
         .signed = binary.signed,
-        .enrolled = switch (binary.slot) {
-            .enrolled => true,
-            .wider => |wider| wider.enrolled,
-            else => false,
-        },
+        .enrolled = efi_binary.isEnrolled(binary.slot),
     };
 }
 
@@ -677,7 +665,7 @@ fn expectNothingLeftToWrite(arena: Allocator, input_value: Input, planned: Plann
 fn expectEnrolledForText(input_value: Input, planned: Planned) !void {
     const text = input_value.final_conf orelse input_value.current_conf;
     for (input_value.limine) |binary| {
-        if (!isEnrolled(binary.slot) or !readsLimenConf(binary, input_value.conf_path)) continue;
+        if (!efi_binary.isEnrolled(binary.slot) or !readsLimenConf(binary, input_value.conf_path)) continue;
         var bytes = binary.bytes;
         for ([_][]const Write{ planned.interim, planned.final }) |writes| {
             for (writes) |write| {

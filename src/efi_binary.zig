@@ -41,6 +41,14 @@ pub fn readSlot(bytes: []const u8) Slot {
     return if (enrolled) .{ .enrolled = at } else .{ .plain = at };
 }
 
+pub fn isEnrolled(slot: Slot) bool {
+    return switch (slot) {
+        .enrolled => true,
+        .wider => |wider| wider.enrolled,
+        .none, .plain => false,
+    };
+}
+
 pub fn slotOffset(slot: Slot) ?usize {
     return switch (slot) {
         .none => null,
@@ -102,7 +110,7 @@ pub fn unsignedImage(arena: Allocator, bytes: []const u8) Allocator.Error![]u8 {
     return unsigned;
 }
 
-// Signing pads the file to 8 bytes before the table, rewrites the checksum and fills entry 4, and nothing else.
+/// Signing pads the file to 8 bytes before the table, rewrites the checksum and fills entry 4, and nothing else.
 pub fn sameIgnoringSignature(installed: []const u8, wanted: []const u8) bool {
     const table = certificateTable(wanted) orelse return std.mem.eql(u8, installed, wanted);
     const body = if (certificateTable(installed)) |own| installed[0..if (own.size != 0) own.offset else installed.len] else installed;

@@ -914,7 +914,7 @@ fn carryOutUndo(ctx: *const Context, target: state.Target, conf: state.Conf, top
     top_level.exchange(ctx.io, names) catch |err| {
         const cause = std.fmt.allocPrint(ctx.arena, "could not exchange {s} and {s}: {s}", .{ names.root, names.old, reason(err) }) catch "out of memory";
         if (checked.put_back.len == 0) return outcome.fail(ctx, "{s}, nothing was changed", .{cause});
-        return outcome.fail(ctx, "{s}", .{afterUndoFailure(ctx.arena, cause, already, conf.display, names, .{}) catch "out of memory"});
+        return outcome.fail(ctx, "{s}", .{afterUndoFailure(ctx.arena, cause, already, conf.display, names, .{ .exchange = .synced }) catch "out of memory"});
     };
     syncConfirmed(top_level) catch |err|
         return failUndo(ctx, conf, top_level, names, already, .unsynced, false, outcome, "could not sync the btrfs file system: {s}", .{reason(err)});
@@ -969,7 +969,7 @@ fn failPutBack(
     const cause = std.fmt.allocPrint(ctx.arena, "could not {f} from the store: {s}", .{ what, reason(failure.err) }) catch "out of memory";
     if (failure.restored == 0) return outcome.fail(ctx, "{s}, nothing was changed", .{cause});
     const already = putBackAlready(ctx.arena, target, put_back[0..failure.restoredBefore()]) catch "";
-    return outcome.fail(ctx, "{s}", .{afterUndoFailure(ctx.arena, cause, already, conf.display, names, .{}) catch "out of memory"});
+    return outcome.fail(ctx, "{s}", .{afterUndoFailure(ctx.arena, cause, already, conf.display, names, .{ .exchange = .synced }) catch "out of memory"});
 }
 
 /// The line after an undo that says what to do next.
@@ -1009,8 +1009,8 @@ fn failUndo(
 }
 
 /// How a failed undo left the roots and the Limine binaries. `back` is why the names could not be exchanged back, null
-/// when they were or were never exchanged.
-const AfterUndo = struct { exchange: Exchange = .synced, back: ?anyerror = null, binaries_ahead: bool = false };
+/// when they were or were never exchanged. A run that never exchanged them gives `.synced`, as no exchange is in doubt.
+const AfterUndo = struct { exchange: Exchange, back: ?anyerror = null, binaries_ahead: bool = false };
 
 fn afterUndoFailure(
     arena: Allocator,
@@ -1878,13 +1878,13 @@ test "a failed undo says whether the roots are back" {
     try testing.expectEqualStrings(
         "could not write /boot/EFI/limine/limine.conf.old: is a directory, /boot/EFI/limine/limine.conf is unchanged and " ++
             "/@ and /@.old are as they were",
-        try afterUndoFailure(arena, cause, "", conf, names, .{}),
+        try afterUndoFailure(arena, cause, "", conf, names, .{ .exchange = .synced }),
     );
     try testing.expectEqualStrings(
         "could not write /boot/EFI/limine/limine.conf.old: is a directory, and could not exchange them back: " ++
             "read-only file system, /@ and /@.old stay exchanged while /boot/EFI/limine/limine.conf is not updated, " ++
             "run 'limen rollback --undo' twice",
-        try afterUndoFailure(arena, cause, "", conf, names, .{ .back = error.ReadOnlyFileSystem }),
+        try afterUndoFailure(arena, cause, "", conf, names, .{ .exchange = .synced, .back = error.ReadOnlyFileSystem }),
     );
 }
 
@@ -1900,12 +1900,12 @@ test "a failed undo after a binary enrolled for the new limine.conf landed says 
     try testing.expectEqualStrings(
         cause ++ ", /boot/EFI/limine/limine.conf is unchanged and /@ and /@.old are as they were" ++ ahead ++
             ", run 'limen rollback --undo' again before rebooting",
-        try afterUndoFailure(arena, cause, "", conf, names, .{ .binaries_ahead = true }),
+        try afterUndoFailure(arena, cause, "", conf, names, .{ .exchange = .synced, .binaries_ahead = true }),
     );
     try testing.expectEqualStrings(
         cause ++ ", and could not exchange them back: read-only file system, /@ and /@.old stay exchanged while " ++
             "/boot/EFI/limine/limine.conf is not updated" ++ ahead ++ ", run 'limen rollback --undo' twice before rebooting",
-        try afterUndoFailure(arena, cause, "", conf, names, .{ .back = error.ReadOnlyFileSystem, .binaries_ahead = true }),
+        try afterUndoFailure(arena, cause, "", conf, names, .{ .exchange = .synced, .back = error.ReadOnlyFileSystem, .binaries_ahead = true }),
     );
 }
 

@@ -13,7 +13,8 @@ loader lives. *e limine*, "out of the threshold", gives the subcommand that remo
 This document is the reference for limen's behavior, for contributors and for the edge cases and exceptions that the
 README leaves out. It changes with each new feature and each change in behavior. Everything marked **verified** was
 checked by hand on the reference machine ([appendix 17.9](#179-the-reference-machine)), or in the test VMs where it
-says so.
+says so. [Section 14](#14-status) lists limen's features and how each is tested, and
+[section 15](#15-limitations) its known gaps.
 
 License: `GPL-3.0-or-later` (the upstream tools it replaces are GPLv3 too). Follow the commit and comment
 conventions in [`AGENTS.md`](../AGENTS.md).
@@ -34,8 +35,8 @@ conventions in [`AGENTS.md`](../AGENTS.md).
 12. [Safety invariants, errors and locking](#12-safety-invariants-errors-and-locking)
 13. [Testing](#13-testing)
 14. [Status](#14-status)
-15. [Later](#15-later)
-16. [Open questions](#16-open-questions)
+15. [Limitations](#15-limitations)
+16. [Later](#16-later)
 17. [Appendix](#17-appendix)
 
 ## 1. Goals and non-goals
@@ -69,7 +70,8 @@ conventions in [`AGENTS.md`](../AGENTS.md).
 
 ### Non-goals
 
-These upstream features are deliberately left out. Some are listed in [Later](#15-later).
+These upstream features are deliberately left out. The gaps a user can meet are in
+[Limitations](#15-limitations), and ideas that fit the design in [Later](#16-later).
 
 - Parsing and rewriting arbitrary limine.conf content: the upstream config tree parser, machine-id based
   entry targeting, entry sorting, multiple distributions sharing one limine.conf.
@@ -78,17 +80,14 @@ These upstream features are deliberately left out. Some are listed in [Later](#1
   on the ESP, the fallback loader included ([section 6.4](#64-efi-binaries)).
 - Adding other systems to the menu itself. `scan` reads the firmware's boot entries and prints Limine entries for the
   user to paste ([section 6.5](#65-entries-for-other-systems)).
-- Unified kernel images (UKIs).
 - Restore methods other than `replace` (upstream's `rsync` and `opensuse`/`snapper rollback`). `rollback` implements
   `replace` ([section 8.11](#811-rolling-back)).
 - systemd units, the inotify watcher, debouncing, asynchronous runs, desktop notifications, the polkit/sudo
   auth helper, the restore TUI, translations, `/etc/boot/hooks` pre/post hook directories.
-- Hashing every file twice to detect RAM faults; limen hashes once while copying and verifies the copy.
+- Hashing every file twice to detect RAM faults. limen hashes once while copying and verifies the copy.
 - Writable snapshots (upstream `SNAPSHOT_WRITABLE`).
 - Systems without limine, without UEFI, or without a FAT ESP (default mount point `/boot`) that holds the
   kernels.
-- Kernel layouts other than `vmlinuz-<ver>`/`initramfs-<ver>.img` and `vmlinuz-<pkgbase>`/`initramfs-<pkgbase>.img`,
-  and initramfs generators other than dracut, for now. The seams in [section 5.5](#55-distribution-specific-parts) leave room for them.
 
 ## 2. What limen replaces
 
@@ -2108,9 +2107,7 @@ the `overlay` module, `systemd-volatile-root.service` and its binary, and fails 
 snapper's package on Void does not create `/usr/lib/snapper/plugins/`, so installing the plugin may need a
 `mkdir -p` first ([appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)).
 
-limen's build does not install into `/etc` or `/usr/lib`. On the target machine the user's chezmoi `system/`
-tree deploys these files; it already holds an equivalent `etc/dracut.conf.d/overlayfs.conf`. An xbps-src
-template is [Later](#15-later).
+limen's build does not install into `/etc` or `/usr/lib`.
 
 limen does not migrate from other tools: it expects a limine.conf the user maintains by hand and adds its
 marker lines and macro to.
@@ -2554,7 +2551,83 @@ machine, which goes back to Secure Boot off afterwards:
 
    The machine boots, a second `limen sync` leaves limine.conf unchanged, and `limen verify` finds no problems.
 
-## 15. Later
+## 15. Limitations
+
+The gaps a user can meet today, each explained in the section it links to. What limen leaves out on purpose is in the
+[non-goals](#non-goals).
+
+- **Kernel layouts.** Kernels are found only as `vmlinuz-<ver>` with `initramfs-<ver>.img`, or `vmlinuz-<pkgbase>` with
+  `initramfs-<pkgbase>.img`, in the ESP root. Unified kernel images, `kernel-install`'s layout and Arch's fallback
+  image get no entry ([section 5.5](#55-distribution-specific-parts), [section 7](#7-kernel-entries)).
+- **One Limine per ESP.** Every Limine binary on the ESP gets this system's packaged Limine, so several Linux systems
+  that share an ESP, each with its own Limine, all end up with this system's ([section 6.4](#64-efi-binaries)).
+- **No transaction hooks on Void.** xbps runs no hook before or after a transaction, so a snapshot taken while dracut
+  writes a new initramfs can capture a half-written file ([section 12.3](#123-locking)).
+- **No kernel guard on Void.** The guard is a pacman hook. On Void, a kernel package installed, updated or reconfigured
+  in a snapshot boot still writes its files to the live ESP ([section 8.8](#88-booted-into-a-snapshot),
+  [section 9.1](#91-kernel-hook)).
+- **xbps ignores the hook's exit code.** A failed kernel hook shows only in xbps's output and limen's log, and the new
+  kernel gets its entry from the first `limen sync` after the cause is fixed ([section 9.1](#91-kernel-hook)).
+- **The dracut overlay is not checked.** On a root without systemd's volatile root, `capture` does not look for
+  dracut's `overlayfs` module, and an entry whose initramfs lacks it boots a read-only root where most services fail
+  ([section 8.4](#84-capture-and-eliminate), [section 8.6](#86-snapshot-command-line)).
+- **Initramfs compression.** On a root with systemd's volatile root, an initramfs compressed with xz, lz4, lzma, bzip2
+  or lzop, or with zstd and a window over 64 MiB, gets no snapshot entry, as limen cannot read it
+  ([section 8.4](#84-capture-and-eliminate)).
+- **Snapshot subvolume paths.** A snapshots subvolume whose path has whitespace, a comma, a double quote or a control
+  character leaves snapshot support inactive, as a boot entry cannot carry it
+  ([section 8.1](#81-when-snapshot-support-is-active)).
+- **Store damage shows late.** A capture may read its copy back from the page cache, and `sync` never reads a store
+  file again, so only `verify`, or the entry's boot, finds a store file that went bad on the ESP
+  ([section 8.10](#810-verifying-the-store)).
+- **Plugin failures before the lock.** A broken `/etc/limen.conf`, an ESP that cannot be opened or the lock timeout
+  write no log line, and snapper shows no plugin output, so their message is only in `/var/log/snapper.log`
+  ([section 9.2](#92-snapper-plugin)).
+- **Nested snapshots.** `rollback` needs the snapshots in a subvolume of their own, outside the root subvolume. A
+  `/.snapshots` nested in the root, as snapper and CachyOS set it up, has to be moved first, with the README's
+  commands. With it nested, a snapshot boot may not know its number, and `restore-kernels` cannot read the snapshot
+  there ([section 8.8](#88-booted-into-a-snapshot), [section 8.9](#89-restoring-kernels),
+  [section 8.11](#811-rolling-back)).
+- **Nested subvolumes.** Subvolumes nested in the root subvolume, such as systemd's `/var/lib/machines` and
+  `/var/lib/portables`, are in no snapshot. A rollback leaves them in `<root>.old`, and `--finish` refuses until they
+  are moved or deleted, and while `<root>.old` is the btrfs default subvolume ([section 8.11](#811-rolling-back)).
+- **The root named by path.** `rollback` and `restore-kernels` refuse unless `${CMDLINE}` names the root subvolume with
+  `rootflags=subvol=` and no `subvolid=` ([section 8.9](#89-restoring-kernels)). Named through a symlink, every normal
+  boot reads as one between a rollback and its reboot, in which `sync` refuses ([section 8.11](#811-rolling-back)).
+- **The rolled-back limen.** limen lives in the root subvolume, so after a rollback's reboot the limen that runs is
+  snapshot N's. When it is older than `rollback`, it needs an update before `--finish`
+  ([section 8.11](#811-rolling-back)).
+- **What `--undo` puts back.** `rollback --undo` puts back only the kernel files the rollback marker lists, so after a
+  rollback by hand a replaced file stays snapshot N's copy. A power cut while a replaced file moves into the store can
+  leave it in neither directory, and `--undo` then refuses ([section 8.11](#811-rolling-back)).
+- **`--undo`'s sync.** `rollback --undo` syncs once after its exchange, where `rollback` syncs again after a failure.
+  When that sync and the exchange back both fail, its message takes the exchange as kept, which btrfs may not have
+  done ([section 8.11](#811-rolling-back)).
+- **Rebuilds outside the hooks.** With `secure_boot = yes`, an initramfs rebuilt outside limen's hooks, such as by a
+  driver package on Void, or by mkinitcpio's own pacman hook on Arch without snap-pac, boots from limen's next run on.
+  Until then the kernel's entry boots the store copy from before the rebuild
+  ([section 9](#9-integration-kernel-hook-and-snapper-plugin)).
+- **A power cut between the renames.** With `secure_boot = yes`, a power cut between the rename of an enrolled binary
+  and limine.conf's stops Limine at the next boot, and the repair needs another system ([section 6.3](#63-writing)). A
+  power cut before such a rename leaves a temporary file that nothing deletes.
+- **A wider hash slot.** An enrolled binary whose hash slot is wider, as in Limine's development branch, is not
+  enrolled into, and a run that would rewrite it fails ([section 6.4](#64-efi-binaries)).
+- **sbctl's keys.** Signing uses the running system's keys, so a `--root` run that needs signing fails
+  ([section 6.4](#64-efi-binaries)). sbctl keeps them in `/var/lib/sbctl`, which rolls back with the root, so after a
+  rollback to a snapshot from before the setup every change that needs signing fails (the README's Secure Boot
+  section).
+- **BitLocker.** Setting Secure Boot up changes the firmware's keys, and turning it off changes what the firmware
+  measures, so Windows' BitLocker may ask for its recovery key after either (the README's Secure Boot section,
+  [section 14](#14-status)).
+- **Firmware entries with one name.** `scan` prints them all, without a warning. Limine finds an `efi_boot_entry` entry
+  by its description, so every pasted entry with that description boots the first of them in `BootOrder`
+  ([section 6.5](#65-entries-for-other-systems)).
+- **The limine-* tools.** limine-entry-tool and limine-snapper-sync are not compatible with limen and must not be used
+  together ([section 2](#2-what-limen-replaces), [section 3.4](#34-cachyos)).
+- **No migration.** limen does not migrate from other tools. It expects a limine.conf maintained by hand, to which it
+  adds its marker lines and macro ([section 9.4](#94-installation)).
+
+## 16. Later
 
 Ideas that fit the design; none is part of the MVP.
 
@@ -2571,10 +2644,6 @@ Ideas that fit the design; none is part of the MVP.
   hashing ~130 MiB takes well under a second, so the cache waits for a machine where a sync takes noticeably longer.
 - Creating or capturing a snapshot on every kernel install. There is no use case yet. Snapshots stay snapper's
   job, and limen only reacts to them.
-
-## 16. Open questions
-
-None at the moment.
 
 ## 17. Appendix
 

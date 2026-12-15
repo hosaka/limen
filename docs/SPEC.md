@@ -604,8 +604,8 @@ Its CPU type is the COFF `Machine` field, the u16 right after `PE\0\0`.
 
 **Packaged binaries.** The `.efi` files directly in `efi_dir` (default `/usr/share/limine`) that are Limine binaries,
 keyed by CPU type. When two have the same CPU type, the first by name wins, as Limine ships one per type. A packaged
-file that cannot be read fails the run, naming it. Without any packaged Limine binary there is nothing to pair, and
-the ESP is not looked at.
+file that cannot be read fails the run, naming it. Without any packaged Limine binary there is nothing to pair, and no
+binary is updated.
 
 **Update.** Each installed Limine binary whose CPU type has a packaged binary is replaced when their bytes differ. The
 replace is atomic: a temporary file in the binary's own directory, then a rename, synced as in
@@ -701,7 +701,7 @@ not support yet, nothing was changed`. An unenrolled binary with such a slot is 
 
 **Files that cannot be read.** The candidates include Windows' and other vendors' files, and a damaged one must not
 block every kernel hook. A candidate that cannot be read, or a directory that cannot be listed, gets a warning in
-every command, and the run goes on:
+every command, also with `update_efi = no` or without a packaged binary, and the run goes on:
 
 ```
 limen: warning: could not read /boot/EFI/Microsoft/Boot/bootmgfw.efi (input/output error), it was not checked for Limine
@@ -709,7 +709,8 @@ limen: warning: could not list /boot/EFI/Vendor (permission denied), its files w
 ```
 
 **Settings.** This runs on every `sync`, kernel hook and snapper plugin run, with `update_efi = yes`, the default.
-`update_efi = no` turns it all off, except the refusal of a write an enrolled binary would not match. A configured
+`update_efi = no` turns it all off, except the refusal of a write an enrolled binary would not match and the warnings
+about candidates that cannot be read, as the refusal reads the same candidates. A configured
 `efi_dir` that does not exist gets the warning `limen: warning: efi_dir <path> does not exist, the EFI binaries were
 not updated`, and the rest of the sync goes on. A missing default `efi_dir` is quiet, as on a system whose Limine was
 not installed from a package. An `efi_dir` that exists but holds no Limine binary, configured or the default, gets
@@ -1409,7 +1410,8 @@ damage earlier, and `verify --repair` fixes what it can.
   replaces it`. A difference is more often a limine package update that no `sync` has followed yet than damage, so
   the message says that the next `sync` replaces the file. The summary counts every Limine binary that has a packaged
   binary of its type. A candidate that cannot be read, or a directory that cannot be listed, gets the warning of
-  section 6.4 and counts no problem, because limen cannot tell whether it is Limine and `--repair` could not fix it.
+  section 6.4, in every boot and also with `update_efi = no`, and counts no problem, because limen cannot tell whether
+  it is Limine and `--repair` could not fix it.
   A configured `efi_dir` that does not exist, or an `efi_dir` that holds no Limine binary, gets the warning of `sync`,
   ending in `were not checked`, and the EFI binaries are not checked. In a snapshot boot this check is left out,
   because `efi_dir` is then the snapshot's. The comparison is `sync`'s. With `secure_boot = no`, a signed or enrolled

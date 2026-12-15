@@ -250,7 +250,7 @@ fn readInstalled(io: Io, arena: Allocator, dir: Dir, name: []const u8, from_devi
     };
 }
 
-pub const EfiRead = struct { binaries: []const plan.EfiBinary, dir_problem: ?plan.EfiDirProblem, unreadable: []const plan.Unreadable };
+pub const EfiRead = struct { binaries: []const plan.EfiBinary, dir_problem: ?plan.EfiDirProblem };
 
 /// The display path of the directory the EFI binaries come from, `efi_dir` or the default.
 fn efiDirDisplay(arena: Allocator, root_display: []const u8, efi_dir: ?[]const u8) Allocator.Error![]const u8 {
@@ -404,10 +404,10 @@ pub fn readEfiBinaries(io: Io, arena: Allocator, target: Target, efi_dir: ?[]con
     const maybe_source_dir = openDirIfPresent(io, target.root, relative(efi_dir orelse config_file.default_efi_dir)) catch |err|
         return noteFailure(failure, arena, &.{source_display}, err);
     const source_dir = maybe_source_dir orelse
-        return .{ .binaries = &.{}, .dir_problem = if (efi_dir != null) .{ .dir = source_display, .kind = .missing } else null, .unreadable = &.{} };
+        return .{ .binaries = &.{}, .dir_problem = if (efi_dir != null) .{ .dir = source_display, .kind = .missing } else null };
     defer source_dir.close(io);
     const packaged = try readPackaged(io, arena, source_dir, source_display, failure);
-    if (packaged.len == 0) return .{ .binaries = &.{}, .dir_problem = .{ .dir = source_display, .kind = .no_limine }, .unreadable = &.{} };
+    if (packaged.len == 0) return .{ .binaries = &.{}, .dir_problem = .{ .dir = source_display, .kind = .no_limine } };
 
     var binaries: std.ArrayList(plan.EfiBinary) = .empty;
     for (limine.binaries) |installed| {
@@ -421,7 +421,7 @@ pub fn readEfiBinaries(io: Io, arena: Allocator, target: Target, efi_dir: ?[]con
             .enrolled = efi_binary.isEnrolled(installed.slot),
         });
     }
-    return .{ .binaries = binaries.items, .dir_problem = null, .unreadable = limine.unreadable };
+    return .{ .binaries = binaries.items, .dir_problem = null };
 }
 
 pub fn readConfText(io: Io, arena: Allocator, conf: Conf, failure: *ReadFailure) ![]const u8 {
@@ -435,13 +435,13 @@ pub fn readSyncInput(io: Io, arena: Allocator, target: Target, conf: Conf, confi
 
 /// Reads the rest of what a sync plans from, for limine.conf's text `conf_text`.
 pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, conf_text: []const u8, config: Config, failure: *ReadFailure) !plan.SyncInput {
-    // An enrolled binary refuses a limine.conf write also with update_efi = no, so the binaries are read on every run.
-    // update_efi = no still keeps the run quiet about the EFI files that could not be read.
+    // An enrolled binary refuses a limine.conf write also with update_efi = no, so the binaries are read, and a file
+    // that cannot be read is warned about, on every run.
     const limine = try readLimineBinaries(io, arena, target, conf, false, failure);
     const efi: EfiRead = if (config.update_efi)
         try readEfiBinaries(io, arena, target, config.efi_dir, limine, failure)
     else
-        .{ .binaries = &.{}, .dir_problem = null, .unreadable = &.{} };
+        .{ .binaries = &.{}, .dir_problem = null };
     return .{
         .conf_text = conf_text,
         .macro_name = config.cmdline_macro,
@@ -449,7 +449,7 @@ pub fn readSyncInputFor(io: Io, arena: Allocator, target: Target, conf: Conf, co
         .discovery = try layout.discover(arena, try readLayoutInput(io, arena, target, failure)),
         .efi = efi.binaries,
         .efi_dir_problem = efi.dir_problem,
-        .efi_unreadable = efi.unreadable,
+        .efi_unreadable = limine.unreadable,
         .secure_boot = config.secure_boot,
         .limine = limine.binaries,
         .conf_path = conf.esp_path,
@@ -877,17 +877,20 @@ fn efiFixture(arena: Allocator, root: Dir, conf_path: []const u8) !void {
     try test_support.writeFile(root, "usr/share/limine/BOOTX64.EFI", try test_support.peImage(arena, x64, true, "new"));
 }
 
-fn readEfiFixture(arena: Allocator, root: Dir, root_display: []const u8) !EfiRead {
+const EfiFixtureRead = struct { binaries: []const plan.EfiBinary, dir_problem: ?plan.EfiDirProblem, unreadable: []const plan.Unreadable };
+
+fn readEfiFixture(arena: Allocator, root: Dir, root_display: []const u8) !EfiFixtureRead {
     return readEfiFixtureFrom(arena, root, root_display, false);
 }
 
-fn readEfiFixtureFrom(arena: Allocator, root: Dir, root_display: []const u8, from_device: bool) !EfiRead {
+fn readEfiFixtureFrom(arena: Allocator, root: Dir, root_display: []const u8, from_device: bool) !EfiFixtureRead {
     var failure: ReadFailure = undefined;
     const target = (try openTarget(testing.io, arena, root, root_display, .{}, &failure)).?;
     defer target.esp.close(testing.io);
     defer target.conf.?.dir.close(testing.io);
     const limine = try readLimineBinaries(testing.io, arena, target, target.conf.?, from_device, &failure);
-    return readEfiBinaries(testing.io, arena, target, null, limine, &failure);
+    const efi = try readEfiBinaries(testing.io, arena, target, null, limine, &failure);
+    return .{ .binaries = efi.binaries, .dir_problem = efi.dir_problem, .unreadable = limine.unreadable };
 }
 
 /// An x64 Limine binary padded with zeros to `size` bytes.
@@ -1157,6 +1160,30 @@ test "update_efi = no plans no EFI update, but reads the Limine binaries for wha
     try testing.expectEqual(@as(usize, 1), input.limine.len);
     try testing.expectEqualStrings("EFI/limine/limine.conf", input.conf_path);
     try testing.expect(!input.secure_boot);
+}
+
+test "a sync warns about a candidate that cannot be read also when it updates no EFI binary" {
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try populate(arena, tmp.dir);
+    try test_support.writeFile(tmp.dir, "boot/EFI/Microsoft/x.efi", "windows");
+    try tmp.dir.setFilePermissions(testing.io, "boot/EFI/Microsoft/x.efi", @fromBackingInt(0), .{});
+    for ([_]Config{ .{ .update_efi = false }, .{ .efi_dir = "/missing" } }) |config| {
+        const target = try openFixture(arena, tmp.dir, config);
+        defer target.esp.close(testing.io);
+        defer target.conf.?.dir.close(testing.io);
+        var failure: ReadFailure = undefined;
+        const input = try readSyncInput(testing.io, arena, target, target.conf.?, config, &failure);
+        try testing.expectEqual(@as(usize, 0), input.efi.len);
+        try testing.expectEqual(@as(usize, 1), input.limine.len);
+        try testing.expectEqual(1, input.efi_unreadable.len);
+        try testing.expectEqualStrings("/boot/EFI/Microsoft/x.efi", input.efi_unreadable[0].path);
+        try testing.expectEqual(error.AccessDenied, input.efi_unreadable[0].err);
+    }
 }
 
 test "title falls back to usr/lib/os-release, then Linux, and config wins" {

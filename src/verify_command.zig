@@ -160,7 +160,6 @@ const EfiFindings = struct {
     checks: []const verify_mod.EfiCheck = &.{},
     kept: []const enroll.Kept = &.{},
     dir_problem: ?plan_mod.EfiDirProblem = null,
-    unreadable: []const plan_mod.Unreadable = &.{},
 };
 
 /// Compares each binary with its package as a run does, so that a pair the run keeps or leaves as it is is no problem.
@@ -173,7 +172,7 @@ fn checkEfi(ctx: *const Context, target: state.Target, limine: state.LimineRead,
         check.* = .{ .path = binary.path, .source = binary.source, .differs = pairing == .update };
         if (pairing == .kept) try kept.append(ctx.arena, .{ .path = binary.path, .source = binary.source, .reason = pairing.kept });
     }
-    return .{ .checks = checks, .kept = kept.items, .dir_problem = read.dir_problem, .unreadable = read.unreadable };
+    return .{ .checks = checks, .kept = kept.items, .dir_problem = read.dir_problem };
 }
 
 /// What limine.conf and the Limine binaries that read it give: the binaries, the checks of their enrolled hashes and,
@@ -251,7 +250,7 @@ pub fn readFindings(ctx: *const Context, target: state.Target, conf: ?state.Conf
         .kernels = kernel_files.kernels,
         .efi = efi.checks,
         .efi_dir_problem = efi.dir_problem,
-        .efi_unreadable = efi.unreadable,
+        .efi_unreadable = if (conf_found.limine) |limine| limine.unreadable else &.{},
         .efi_kept = efi.kept,
         .enrolled = conf_found.enrolled,
         .unhashed = conf_found.unhashed,
@@ -465,6 +464,39 @@ test "an intact store reads no layout input" {
     defer target.esp.close(testing.io);
     const findings = try readFindings(&ctx, target, target.conf, try commands.snapshotEnvironment(&ctx), &failure);
     try testing.expectEqual(verify_mod.StoreState.intact, findings.store[0].state);
+}
+
+test "verify warns about a candidate that cannot be read also when it checks no EFI binary" {
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try test_support.populate(tmp.dir, true, true);
+    try test_support.writeFile(tmp.dir, "boot/EFI/Microsoft/x.efi", "windows");
+    try tmp.dir.setFilePermissions(testing.io, "boot/EFI/Microsoft/x.efi", @fromBackingInt(0), .{});
+
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    const ctx: Context = .{
+        .io = testing.io,
+        .arena = arena,
+        .root = tmp.dir,
+        .root_display = "",
+        .config = .{ .update_efi = false },
+        .dry_run = false,
+        .verbose = false,
+        .out = &out.writer,
+        .err = &err.writer,
+    };
+    var failure: state.ReadFailure = undefined;
+    const target = (try state.openTarget(testing.io, arena, tmp.dir, "", ctx.config, &failure)).?;
+    defer target.esp.close(testing.io);
+    defer target.conf.?.dir.close(testing.io);
+    const findings = try readFindings(&ctx, target, target.conf, try commands.snapshotEnvironment(&ctx), &failure);
+    try testing.expectEqual(1, findings.efi_unreadable.len);
+    try testing.expectEqualStrings("/boot/EFI/Microsoft/x.efi", findings.efi_unreadable[0].path);
 }
 
 test "the report prints store paths like the repair does when the ESP is the root" {

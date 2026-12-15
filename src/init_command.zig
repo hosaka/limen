@@ -87,6 +87,7 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
         }
     }
     report.warnForeign(ctx.arena, ctx.err, target, binaries.foreign);
+    report.warnEfiUnreadable(ctx.err, limine.unreadable);
     if (ctx.dry_run) {
         report.printBinaryWrites(ctx, target, .planned, binaries.final);
         ctx.out.print("limen: {s} would change to:\n{s}", .{ conf.display, change.new_text }) catch {};
@@ -400,6 +401,26 @@ test "init warns about default_entry" {
     try testing.expectEqual(Exit.ok, result.exit);
     try testing.expectEqualStrings(
         "limen: warning: /boot/EFI/limine/limine.conf sets default_entry, the new first entry can change which entry it selects\n",
+        result.err,
+    );
+}
+
+test "init warns about a candidate that cannot be read and goes on" {
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try test_support.populate(tmp.dir, true, true);
+    try test_support.writeFile(tmp.dir, test_support.conf_path, "timeout: 3\n\n/Windows\n");
+    try test_support.writeFile(tmp.dir, "boot/EFI/Microsoft/x.efi", "windows");
+    try tmp.dir.setFilePermissions(testing.io, "boot/EFI/Microsoft/x.efi", @fromBackingInt(0), .{});
+
+    const result = try runInit(arena, tmp.dir, false, null, "root=UUID=x rw");
+    try testing.expectEqual(Exit.ok, result.exit);
+    try testing.expectEqualStrings(
+        "limen: warning: could not read /boot/EFI/Microsoft/x.efi (permission denied), it was not checked for Limine\n",
         result.err,
     );
 }

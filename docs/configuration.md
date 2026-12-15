@@ -91,18 +91,20 @@ A kernel gets an entry only while `/usr/lib/modules/<version>/modules.builtin` e
 
 The file is optional, and a missing file means the defaults. Every key is optional. An unknown key is an error, so typos don't go unnoticed. The example `limen.conf` (`/usr/local/share/limen/limen.conf` from the release archive, `/etc/limen.conf` from the Void package) lists every setting below, commented out with its default.
 
-- `esp` (default `/boot`): the mount point of the EFI system partition.
-- `limine_conf` (default empty): the path of limine.conf relative to `esp`. Empty means limen searches for it in `EFI/limine/`, `EFI/BOOT/`, `limine/` and the root of the ESP, in that order. `limen kernel-hook` exits quietly on a system without an ESP or limine.conf, unless this names one.
-- `title` (default empty): the title of the menu entries. Empty means `PRETTY_NAME` from `/etc/os-release`.
-- `cmdline_macro` (default `CMDLINE`): the name of the macro that holds the kernel command line in limine.conf.
-- `update_efi` (default `yes`): whether `sync` updates the Limine EFI binaries on the ESP from `efi_dir`. Set `no` to leave them alone.
-- `efi_dir` (default `/usr/share/limine`): the directory the Limine EFI binaries come from, for example a custom Limine build's `bin` directory.
-- `secure_boot` (default `no`): keeps enrolled and signed Limine binaries enrolled and signed with sbctl, and boots the installed kernels from hashed copies in limen's store. See [Secure Boot](secure-boot.md).
-- `log` (default `file`): where limen writes its log line, `file` for `/var/log/limen.log` or `syslog` for `/dev/log`.
-- `snapshots` (default `auto`): `auto` or `off`. `off` leaves the snapshots block empty. See [Snapshots](snapshots.md).
-- `snapshots_dir` (default `/.snapshots`): the directory that holds the snapper snapshots.
-- `snapper_subvolume` (default `/`): the snapper plugin acts only on this config's subvolume.
-- `skip_types` (default empty): the snapper types that are not captured, any of `single`, `pre`, `post`. See [Snapshots](snapshots.md).
-- `max_entries` (default `10`): the maximum number of snapshot entries. `0` means no limit. See [Snapshots](snapshots.md).
-- `reserve` (default `auto`): the free space on the ESP that limen leaves alone, `auto` or a number of MiB. `auto` is 2 x (largest `vmlinuz-*` + largest `initramfs-*.img`) in the ESP root. See [Snapshots](snapshots.md).
-- `snapshot_cmdline_append` (default empty): extra kernel parameters for snapshot entries, after the overlay ones. They may not set `rootflags`, which limen sets itself. See [Snapshots](snapshots.md).
+| Config | Default | Description | Docs |
+| --- | --- | --- | --- |
+| `esp` | `/boot` | The mount point of the EFI system partition. | [Kernel file layouts](#kernel-file-layouts) |
+| `limine_conf` | empty | The path of limine.conf relative to `esp`. Empty means limen searches `EFI/limine/`, `EFI/BOOT/`, `limine/` and the root of the ESP, in that order. `limen kernel-hook` exits quietly on a system without an ESP or limine.conf, unless this names one. | [limine.conf](#limineconf) |
+| `title` | empty | The title of the menu entries. Empty means `PRETTY_NAME` from `/etc/os-release`. | |
+| `cmdline_macro` | `CMDLINE` | The name of the macro that holds the kernel command line in limine.conf. | [By hand](#by-hand) |
+| `update_efi` | `yes` | Whether `sync` updates the Limine EFI binaries on the ESP from `efi_dir`. `no` leaves them alone. | |
+| `efi_dir` | `/usr/share/limine` | The directory the Limine EFI binaries come from, for example a custom Limine build's `bin` directory. | |
+| `secure_boot` | `no` | Keeps enrolled and signed Limine binaries enrolled and signed with sbctl, and boots the installed kernels from hashed copies in limen's store. | [Secure Boot](secure-boot.md) |
+| `log` | `file` | Where limen writes its log line, `file` for `/var/log/limen.log` or `syslog` for `/dev/log`. | [Troubleshooting](troubleshooting.md) |
+| `snapshots` | `auto` | `auto` or `off`. `off` leaves the snapshots block empty. | [Snapshots](snapshots.md#turning-entries-off) |
+| `snapshots_dir` | `/.snapshots` | The directory that holds the snapper snapshots. | [Snapshots](snapshots.md#what-an-entry-needs) |
+| `snapper_subvolume` | `/` | The snapper plugin acts only on this config's subvolume. | [Snapshots](snapshots.md#what-an-entry-needs) |
+| `skip_types` | empty | The snapper types that are not captured, any of `single`, `pre`, `post`. | [Snapshots](snapshots.md#which-snapshots-keep-an-entry) |
+| `max_entries` | `10` | The maximum number of snapshot entries. `0` means no limit. | [Snapshots](snapshots.md#which-snapshots-keep-an-entry) |
+| `reserve` | `auto` | The free space on the ESP that limen leaves alone, `auto` or a number of MiB. `auto` is 2 x (largest `vmlinuz-*` + largest `initramfs-*.img`) in the ESP root. | [Snapshots](snapshots.md#which-snapshots-keep-an-entry) |
+| `snapshot_cmdline_append` | empty | Extra kernel parameters for snapshot entries, after the overlay ones. They may not set `rootflags`, which limen sets itself. | [Snapshots](snapshots.md#how-entries-are-made) |

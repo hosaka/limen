@@ -941,10 +941,18 @@ root, with `EFI/limine/BOOTX64.EFI` as the example (**verified** in the test VM,
    sync
    ```
 
-   With Secure Boot off for good, turn it off in the firmware first, as the firmware refuses an unsigned binary, and
-   put a plain copy there, with `cp` in place of `sbctl sign -o`. Do the same with each binary that is signed but not
-   enrolled, and take each out of sbctl's database with `sbctl remove-file /boot/EFI/limine/BOOTX64.EFI`, so that
-   sbctl's own hooks, such as its pacman hook, do not sign it again.
+   With Secure Boot off for good, turn it off in the firmware first, as the firmware refuses an unsigned binary. Then
+   put a plain copy there, and take the binary out of sbctl's database, so that sbctl's own hooks, such as its pacman
+   hook, do not sign it again:
+
+   ```sh
+   cp /usr/share/limine/BOOTX64.EFI /boot/EFI/limine/BOOTX64.EFI.new
+   mv /boot/EFI/limine/BOOTX64.EFI.new /boot/EFI/limine/BOOTX64.EFI
+   sync
+   sbctl remove-file /boot/EFI/limine/BOOTX64.EFI
+   ```
+
+   Do the same with each binary that is signed but not enrolled.
 2. Set `secure_boot = no` in `/etc/limen.conf`, and run `limen sync`. With no hash enrolled, Limine treats Secure Boot
    as inactive (Limine's USAGE.md, "Secure Boot"), so the paths without a hash boot with Secure Boot on as well.
 
@@ -2611,16 +2619,28 @@ boot OVMF's Secure Boot capable firmware, and both images have sbctl (section 13
 
 Then, once, on the target machine, which goes back to Secure Boot off afterwards:
 
-1. Have Windows' BitLocker recovery key at hand, as the firmware's keys change.
+1. Have Windows' BitLocker recovery key at hand, as the firmware's keys change. BitLocker may ask for it again at the
+   undo in step 6, as turning Secure Boot off changes what it measures.
 2. Put the firmware into setup mode.
 3. Follow the README's Secure Boot section, which makes and enrolls keys with sbctl, Microsoft's certificates
    included, and reboot with Secure Boot on.
 4. Windows boots from its entry in Limine's menu.
 5. Run `limen sync`, take a snapshot and boot its entry, then reboot into the normal entry.
 6. Undo it with the steps of turning `secure_boot` off ([section 7](#7-kernel-entries)), for Secure Boot off for
-   good: Secure Boot off in the firmware, a plain copy of `/usr/share/limine/BOOTX64.EFI` in place of
-   `EFI/limine/BOOTX64.EFI`, taken out of sbctl's database, then `secure_boot = no` and `limen sync`. The machine
-   boots, a second `limen sync` leaves limine.conf unchanged, and `limen verify` finds no problems.
+   good. BitLocker may ask for its recovery key at the next boot:
+   1. Turn Secure Boot off in the firmware.
+   2. As root, put a plain copy of the packaged binary in place and take it out of sbctl's database:
+
+      ```sh
+      cp /usr/share/limine/BOOTX64.EFI /boot/EFI/limine/BOOTX64.EFI.new
+      mv /boot/EFI/limine/BOOTX64.EFI.new /boot/EFI/limine/BOOTX64.EFI
+      sync
+      sbctl remove-file /boot/EFI/limine/BOOTX64.EFI
+      ```
+
+   3. Set `secure_boot = no` in `/etc/limen.conf` and run `limen sync`.
+
+   The machine boots, a second `limen sync` leaves limine.conf unchanged, and `limen verify` finds no problems.
 
 ## 15. Later
 

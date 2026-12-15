@@ -40,6 +40,8 @@ mkdir -p "$stage/share/limen" "$stage/share/doc/limen"
 # -a keeps the post-remove hook a symlink
 cp -a dist/. "$stage/share/limen/"
 cp README.md LICENSE "$stage/share/doc/limen/"
+mkdir -p "$stage/share/doc/limen/docs"
+cp docs/*.md "$stage/share/doc/limen/docs/"
 
 tar --create --gzip --owner=0 --group=0 --numeric-owner \
   --file "$out/$name.tar.gz" --directory "$work" "$name"

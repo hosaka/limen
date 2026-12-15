@@ -3,7 +3,7 @@ set -euo pipefail
 
 conf=/boot/EFI/limine/limine.conf
 store=/boot/limen/store
-nested_refusal="limen: rollback needs the snapshots in a subvolume of their own, outside /@, see limen's README, nothing was changed"
+nested_refusal="limen: rollback needs the snapshots in a subvolume of their own, outside /@, see limen's docs/rollback.md, nothing was changed"
 inactive_refusal="limen: snapshot support is not active (/.snapshots is not a btrfs subvolume), nothing was changed"
 
 # snapshots_block: limine.conf's snapshots block.

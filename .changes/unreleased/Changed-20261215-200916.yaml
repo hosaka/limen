@@ -1,0 +1,3 @@
+kind: Changed
+body: A `rollback` that refuses because `/.snapshots` is nested in the root subvolume says `see limen's docs/rollback.md`, which shows how to move it. The comment on `secure_boot` in `/etc/limen.conf` names `docs/secure-boot.md`.
+time: 2026-12-15T20:09:16.505428779+09:00

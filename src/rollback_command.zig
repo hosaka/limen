@@ -1130,7 +1130,7 @@ fn describe(ctx: *const Context, problem: rollback_mod.Problem) []const u8 {
 
 fn writeProblem(w: *Io.Writer, macro_name: []const u8, problem: rollback_mod.Problem) Io.Writer.Error!void {
     switch (problem) {
-        .snapshots_inside => |root| try w.print("rollback needs the snapshots in a subvolume of their own, outside {s}, see limen's README", .{root}),
+        .snapshots_inside => |root| try w.print("rollback needs the snapshots in a subvolume of their own, outside {s}, see limen's docs/rollback.md", .{root}),
         .running_root => |running| try w.print("the running root is {s}, but ${{{s}}} boots {s}", .{ running.running, macro_name, running.root }),
         .boot_not_root => |root| try w.print(
             "this boot was not started with rootflags=subvol={s}, roll back from an unedited entry or a snapshot entry",

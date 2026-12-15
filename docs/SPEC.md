@@ -1561,7 +1561,7 @@ report a file as missing that the sync just deleted together with its record. Ru
 prints one line per problem and a summary on stdout, and exits 1 when it found a problem and 0 otherwise:
 
 ```
-$ doas limen verify
+$ sudo limen verify
 limen: /boot/limen/store/3f2a91c04b7e8d10a2f3e4b5c6d7e8f9 is damaged (initramfs of snapshot 4, kernel 6.18.67_1), /boot/initramfs-6.18.67_1.img can restore it
 limen: /boot/limen/store/9c0144e2a7b3c8d9e0f1a2b3c4d5e6f7 is damaged (vmlinuz of snapshots 2 and 3, kernel 6.12.68_1), no file on the ESP can restore it
 limen: /boot/initramfs-6.18.66_1.img is empty, regenerate it
@@ -1757,7 +1757,7 @@ refuses. limen could only see the symlink by mounting the top level of the file 
 **Output:**
 
 ```
-$ doas limen rollback 4
+$ sudo limen rollback 4
 limen: would replace /@ with a writable copy of /@snapshots/4/snapshot and keep the old root as /@.old
 limen: would restore /boot/vmlinuz-6.18.60_1 and /boot/initramfs-6.18.60_1.img from snapshot 4
 limen: kernel 6.18.60_1 is the default, no other kernels
@@ -1863,7 +1863,7 @@ after a rollback by an older limen or by hand, there is nothing to put back. A f
 the initramfs of a kernel version that both roots have modules for, then stays snapshot N's copy, which boots.
 
 ```
-$ doas limen rollback --undo
+$ sudo limen rollback --undo
 limen: /@ is the root that was /@.old, and /@.old is the root it replaced
 limen: kernel 6.18.67_1 is the default, other: 6.18.60_1
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
@@ -2117,7 +2117,8 @@ dist/limen.conf                                → /etc/limen.conf (all keys com
 ```
 
 All of them ship in the repository and in the release archive (under `share/limen/`). The snapper plugin and
-the dracut snippet and the two mkinitcpio files are only needed for snapshot entries.
+the dracut snippet and the two mkinitcpio files are only needed for snapshot entries. The archive also holds the
+README, the license and the pages of `docs/` under `share/doc/limen/`.
 
 `dist/dracut/limen.conf` is `add_dracutmodules+=" overlayfs "`. dracut's `overlayfs` module returns
 255 from `check()`, so it is only included when requested, and it does nothing unless `rd.overlay` is on the
@@ -2287,7 +2288,7 @@ shows.
 Example `sync` output:
 
 ```
-$ doas limen sync
+$ sudo limen sync
 limen: kernel 6.18.67_1 is the default, no other kernels
 limen: dropped the entry of snapshot 3: snapshot deleted
 limen: 1 snapshot entry, dropped 1 (snapshot deleted), removed 2 unreferenced store files (131 MiB)
@@ -2297,12 +2298,12 @@ limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
 Example `capture` and `eliminate` output:
 
 ```
-$ doas limen capture 5
+$ sudo limen capture 5
 limen: captured snapshot 5 (kernel 6.18.67_1, 0 new bytes)
 limen: kernel 6.18.67_1 is the default, no other kernels
 limen: 2 snapshot entries
 limen: /boot/EFI/limine/limine.conf updated, previous version in limine.conf.old
-$ doas limen eliminate 2
+$ sudo limen eliminate 2
 limen: removed the entry of snapshot 2 (the snapshot itself is kept)
 limen: kernel 6.18.67_1 is the default, no other kernels
 limen: 1 snapshot entry, removed 2 unreferenced store files (131 MiB)
@@ -2749,13 +2750,13 @@ were the live subvolumes from fstab. That entry used no hash suffix and no store
 To make snapshot N the live root again, from a snapshot boot of N (the live `@` is not mounted then):
 
 ```sh
-doas limen --dry-run restore-kernels N  # check first, nothing is moved yet
-doas mount -o subvolid=5 /dev/nvme1n1p3 /mnt
-doas mv /mnt/@ /mnt/@.old               # keep the old root until the rollback is confirmed
-doas btrfs subvolume snapshot /mnt/@snapshots/N/snapshot /mnt/@
-doas limen restore-kernels N
-doas umount /mnt
-doas reboot
+sudo limen --dry-run restore-kernels N  # check first, nothing is moved yet
+sudo mount -o subvolid=5 /dev/nvme1n1p3 /mnt
+sudo mv /mnt/@ /mnt/@.old               # keep the old root until the rollback is confirmed
+sudo btrfs subvolume snapshot /mnt/@snapshots/N/snapshot /mnt/@
+sudo limen restore-kernels N
+sudo umount /mnt
+sudo reboot
 ```
 
 The dry run comes first, so that a refusal of `restore-kernels` ([section 8.9](#89-restoring-kernels)) shows
@@ -2769,44 +2770,21 @@ The new `@` has a new subvolume id. That is fine as long as every boot entry pas
 After the reboot, the kernels installed after N still have their files in the ESP root. No package of the new `@` owns
 them, so nothing removes them: every `sync` and kernel hook warns `skipped /boot/vmlinuz-<ver>: no modules for <ver>`,
 and the space they hold can make the next sync drop old snapshot entries. Once the rollback works, delete
-`/boot/vmlinuz-<ver>` and `/boot/initramfs-<ver>.img` of each skipped kernel. Then `doas xbps-reconfigure -f linux6.18`
-regenerates the initramfs with the new id, and `/mnt/@.old` can be deleted with `btrfs subvolume delete` once everything
-works. This corresponds to upstream's `RESTORE_METHOD=replace`. The page [Rolling back](rollback.md) describes
-`limen rollback`, and names `restore-kernels` for a rollback done by hand.
+`/boot/vmlinuz-<ver>` and `/boot/initramfs-<ver>.img` of each skipped kernel. Then
+`sudo xbps-reconfigure -f linux6.18` regenerates the initramfs with the new id, and `/mnt/@.old` can be deleted with
+`btrfs subvolume delete` once everything works. This corresponds to upstream's `RESTORE_METHOD=replace`. The page
+[Rolling back](rollback.md) describes `limen rollback`, and names `restore-kernels` for a rollback done by hand.
 
 ### 17.6 An example snapper setup
 
-limen works with any snapper setup, but the setup decides which snapshots limen sees. This example fits limen on a Void
-system laid out like the reference machine ([appendix 17.9](#179-the-reference-machine)). The Void VM scenario
-`snapshot-day` runs it through a day ([section 13](#13-testing)), and with it `/etc/limen.conf` needs only
-`skip_types = post` ([section 11](#11-configuration-file)).
-
-- **Only the `root` config.** `/home` and `/var/log` are separate subvolumes, so root snapshots and rollbacks
-  never touch user data or logs.
-- **Pre/post pairs around updates**, from a fish function, as xbps has no transaction hooks:
-
-  ```fish
-  function xu --description 'Update the system between snapper pre and post snapshots'
-      snapper -c root create --command 'doas xbps-install -Su' --cleanup-algorithm number \
-          --description 'xbps-install -Su'
-  end
-  ```
-
-  The `pre` snapshot is the one to boot when an update breaks the system. Its entry keeps the kernel from
-  before the update in limen's store, even after `vkpurge` removes it from `/boot`. A `post` snapshot is the
-  system right after the update and adds little as a boot entry, so `/etc/limen.conf` sets `skip_types = post`.
-  `EMPTY_PRE_POST_CLEANUP=yes` removes pairs from updates that changed nothing.
-- **A daily timeline:**
-  `doas snapper -c root set-config TIMELINE_CREATE=yes TIMELINE_LIMIT_HOURLY=0 TIMELINE_LIMIT_DAILY=7 NUMBER_LIMIT=10`.
-  The cron job creates a snapshot every hour, and the cleanup deletes the previous hour's one unless it is the first
-  of its day. So limen sees one capture and one eliminate per hour, two limine.conf writes per hour while the store
-  stays unchanged, which is why a capture with an unchanged kernel stays cheap and quiet
-  ([section 8.4](#84-capture-and-eliminate)).
-- **Manual snapshots** before risky changes: `snapper -c root create -d 'before …'` (no cleanup algorithm, kept
-  until deleted by hand).
-
-With `max_entries = 10`, the menu shows the 10 newest of about 8 timeline snapshots and up to 5 pre-update
-snapshots.
+limen works with any snapper setup, but the setup decides which snapshots limen sees.
+[btrfs and snapper](btrfs-and-snapper.md#an-example-snapper-setup) describes one that fits limen: only the `root`
+config, pre and post snapshots around updates with `skip_types = post`, a daily timeline and manual snapshots. The
+Void VM scenario `snapshot-day` runs it through a day ([section 13](#13-testing)). With the timeline, snapper's hourly
+job (`/etc/cron.hourly/snapper` on Void, `snapper-timeline.timer` and `snapper-cleanup.timer` on Arch) creates a
+snapshot and the cleanup deletes the previous hour's one unless it is the first of its day. So limen sees one capture
+and one eliminate per hour with an unchanged kernel, which [section 8.4](#84-capture-and-eliminate) keeps cheap and
+quiet.
 
 ### 17.7 How snapper calls plugins (verified)
 

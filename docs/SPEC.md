@@ -136,7 +136,7 @@ Files worth reading, relative to each repository root:
 - `install/arch-linux/limine-dracut-support/usr/lib/dracut/modules.d/91btrfs-snapshot-overlay/`: upstream's
   own dracut module that puts an overlay on a read-only snapshot root. limen does not need it: dracut 112's
   built-in `overlayfs` module does the same when the kernel command line has `rd.overlay=1` (**verified**, see
-  [appendix 17.4](#174-step-0-booting-a-snapshot-by-hand-verified)).
+  [appendix 17.4](#174-booting-a-snapshot-by-hand-verified)).
 - `install/arch-linux/limine-entry-tool/usr/bin/limine-enroll-config` and `limine-reset-enroll`: the
   enrollment flow.
 - `src/main/java/org/limine/entry/tool/processes/LimineWriter.java` and `MacroReplacer.java`: the full-tree
@@ -212,9 +212,9 @@ Each of these features needs more:
   [section 12.3](#123-locking)), so Void has no kernel guard, and a package with the `initramfs-regenerate` trigger
   rebuilds every initramfs through dracut's kernel hook alone.
 - **snapper:** dbus starts snapperd on demand. The package does not create `/usr/lib/snapper/plugins/`
-  ([appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)). Nothing takes snapshots around an xbps
+  ([appendix 17.7](#177-how-snapper-calls-plugins-verified)). Nothing takes snapshots around an xbps
   transaction, so pre and post snapshots of an update are the user's own, as in
-  [appendix 17.6](#176-snapper-setup-on-the-target-system).
+  [appendix 17.6](#176-snapper-setup-for-the-reference-machine).
 - **From the user:** the files of `dist/void/`, the post-remove hook kept a symlink, and limine.conf set up with
   `limen init`. For snapshot entries, `dist/dracut/limen.conf` with the initramfs generated again, and the snapper
   plugin. The README has the steps under "Files in dist/", "Setting up limine.conf" and "Snapshot entries".
@@ -1329,7 +1329,7 @@ the boot header versions of the ESP's `vmlinuz-*` files. The ESP files of the re
 N's versions come from `<snapshots_dir>/N/snapshot/usr/lib/modules`, with `modules.builtin` as the marker, as
 capture reads them. When that directory cannot be read, the run fails and names it. That is the case with the nested
 layout in a snapshot boot, where `/.snapshots` lies inside the overlay, so the rollback needs the snapshots in their
-own subvolume ([appendix 17.6](#176-snapper-setup-on-the-target-system)).
+own subvolume ([appendix 17.6](#176-snapper-setup-for-the-reference-machine)).
 
 Then it checks, in this order, and the first check that fails ends the run with `…, nothing was changed`:
 
@@ -1626,7 +1626,7 @@ relative to the top level of the btrfs file system that holds `snapshots_dir`.
 
 Subvolumes nested in P, for example container storage, are not part of any snapshot. They stay in `<P>.old`. The
 new root has an empty directory in place of each one that existed when N was taken, and nothing in place of one made
-later ([appendix 17.8](#178-step-0-exchanging-the-root-subvolume-verified)). That is no reason to refuse. The run and the dry run name each one
+later ([appendix 17.8](#178-exchanging-the-root-subvolume-verified)). That is no reason to refuse. The run and the dry run name each one
 in a warning: `/@/var/lib/machines is a subvolume, which snapshot 4 does not contain, it stays in /@.old`.
 systemd makes `/var/lib/machines` and `/var/lib/portables` as such subvolumes at its first boot. They are empty
 unless they hold `systemd-nspawn` containers or portable services, and the README has them replaced by plain
@@ -1997,7 +1997,7 @@ exit 0
 ```
 
 How snapper calls it is **verified** in the test VM
-([appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)). snapper runs plugins as root: through D-Bus,
+([appendix 17.7](#177-how-snapper-calls-plugins-verified)). snapper runs plugins as root: through D-Bus,
 snapperd runs them, also when an unprivileged user asked; with `--no-dbus`, the snapper client does. Every
 create, modify and delete calls each plugin three times per snapshot, `<op>-snapshot-pre`, `<op>-snapshot` and
 `<op>-snapshot-post`, with exactly `<action> <subvolume> <fstype> <number>`: one number per call, also for a
@@ -2105,7 +2105,7 @@ the `overlay` module, `systemd-volatile-root.service` and its binary, and fails 
 `systemd`, since the unit only runs in a systemd initramfs. Run `mkinitcpio -P` afterwards.
 
 snapper's package on Void does not create `/usr/lib/snapper/plugins/`, so installing the plugin may need a
-`mkdir -p` first ([appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)).
+`mkdir -p` first ([appendix 17.7](#177-how-snapper-calls-plugins-verified)).
 
 limen's build does not install into `/etc` or `/usr/lib`.
 
@@ -2382,7 +2382,7 @@ boundary. No stack traces in release builds for expected failures.
 All mutating commands hold an exclusive lock on `/run/limen.lock` for their whole run (read state, plan,
 execute). The kernel hook and the snapper plugin can fire at the same time (an hourly snapshot during a kernel
 update), and while snapperd runs one plugin call at a time, a `snapper --no-dbus` client runs its plugins
-alongside snapperd and other clients ([appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)). Wait up
+alongside snapperd and other clients ([appendix 17.7](#177-how-snapper-calls-plugins-verified)). Wait up
 to 60 seconds with `tryLock` polling, then fail. Read-only commands (`list`, `verify` without `--repair`, `scan`,
 `--dry-run`) take no lock.
 
@@ -2517,7 +2517,7 @@ These ran on the reference machine ([appendix 17.9](#179-the-reference-machine))
 - The facts of appendix 17.9, read on 2026-12-07 and 2026-12-08, the firmware's boot entries on 2026-12-11.
 - dracut 112 takes the last `rootflags=`, and a snapshot booted by hand with dracut's `overlayfs` module runs on an
   overlay root, on 2026-12-08 ([appendix 17.3](#173-dracut-details-verified),
-  [appendix 17.4](#174-step-0-booting-a-snapshot-by-hand-verified)).
+  [appendix 17.4](#174-booting-a-snapshot-by-hand-verified)).
 - limen keeps the machine's kernel and snapshot entries.
 - `limen rollback` to a snapshot with the same kernel, then `limen rollback --finish` and `limen verify`, on
   2026-12-12.
@@ -2629,9 +2629,9 @@ The gaps a user can meet today, each explained in the section it links to. What 
 
 ## 16. Later
 
-Ideas that fit the design; none is part of the MVP.
+Ideas that fit the design. None is planned.
 
-- Test VM images for other distributions and configuration variants (section 13 starts with Void and Arch).
+- Test VM images for other distributions and configuration variants (section 13 has Void and Arch).
 - The AUR package, built from source and never as a `-bin` package.
 - The fallback image (`initramfs-<pkgbase>-fallback.img`) on Arch.
 - Unified kernel images and `kernel-install`.
@@ -2647,7 +2647,11 @@ Ideas that fit the design; none is part of the MVP.
 
 ## 17. Appendix
 
-### 17.1 Target limine.conf after M2
+### 17.1 Example limine.conf
+
+A limine.conf that limen maintains, after `limen init`, a `limen sync` and the capture of one snapshot, with a Windows
+entry that `limen scan` printed. With `secure_boot = no`, the default, the kernel paths carry no hash
+([section 7](#7-kernel-entries)).
 
 ```
 timeout: 3
@@ -2674,9 +2678,10 @@ ${CMDLINE}=root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rootflags=subvol=/@ rw
     cmdline: root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rootflags=subvol=/@snapshots/4/snapshot rw loglevel=4 rd.overlay=1
 # END limen snapshots
 
-/Windows
-    protocol: efi
-    path: uuid(d0727da1-f3df-460e-9088-1b7c5703aa49):/EFI/Microsoft/Boot/bootmgfw.efi
+/Windows Boot Manager
+    comment: firmware entry Boot0000
+    protocol: efi_boot_entry
+    entry: Windows Boot Manager
 ```
 
 ### 17.2 Limine syntax reminders
@@ -2704,9 +2709,9 @@ From `/usr/share/doc/limine/CONFIG.md` (limine 12.11.3):
   (persistent), `rd.overlay.readonly`, `rd.overlay.reset`; the overlay is mounted at pre-pivot over
   `/run/rootfsbase`.
 
-### 17.4 Step 0: booting a snapshot by hand (verified)
+### 17.4 Booting a snapshot by hand (verified)
 
-Done on 2026-12-08 to prove the boot path before writing code. With `add_dracutmodules+=" overlayfs "`
+Done on the reference machine on 2026-12-08, to prove the boot path. With `add_dracutmodules+=" overlayfs "`
 applied and the initramfs regenerated, snapshot 3 was created and this entry added below the managed block:
 
 ```
@@ -2721,13 +2726,13 @@ Result: `/` was `LiveOS_rootfs` (overlay, `lowerdir=/run/rootfsbase,upperdir=/ru
 `/run/rootfsbase` was `/dev/nvme1n1p3[/@snapshots/3/snapshot]`. runit's stage 1 remounted the overlay
 `rw,noatime` from fstab without errors, every service came up (one unrelated stale `/var/service/popcorn`
 link failed), and the desktop with the nvidia driver worked. `/home`, `/var/log`, `/.snapshots` and `/boot`
-were the live subvolumes from fstab. That entry did not use a hash suffix or a store path, which M2 still
-has to verify.
+were the live subvolumes from fstab. That entry used no hash suffix and no store path. The Void VM scenario
+`snapshot-boot` boots limen's store paths with their hashes ([section 8.7](#87-rendering-the-snapshots-block)).
 
 ### 17.5 Manual rollback (replace method)
 
-`limen rollback` does this ([section 8.11](#811-rolling-back)). The manual procedure stays here as the verified
-reference that `rollback` automates.
+`limen rollback` does this ([section 8.11](#811-rolling-back)). The manual procedure is the verified reference that
+`rollback` automates, and the Void VM scenario `manual-rollback` runs it.
 
 To make snapshot N the live root again, from a snapshot boot of N (the live `@` is not mounted then):
 
@@ -2756,18 +2761,19 @@ snapshot entries. Once the rollback works, delete `/boot/vmlinuz-<ver>` and `/bo
 skipped kernel. Then `doas xbps-reconfigure -f linux6.18` regenerates the initramfs with the new id, and
 `/mnt/@.old` can be deleted with `btrfs subvolume delete` once everything works. This corresponds to
 upstream's `RESTORE_METHOD=replace`. The README's section
-[Rolling back to a snapshot](../README.md#rolling-back-to-a-snapshot) gives users this procedure, with
-placeholders for the device and N.
+[Rolling back to a snapshot](../README.md#rolling-back-to-a-snapshot) describes `limen rollback`, and names
+`restore-kernels` for a rollback done by hand.
 
-### 17.6 Snapper setup on the target system
+### 17.6 Snapper setup for the reference machine
 
-Snapper is installed and its cron job runs, but it hasn't really been configured (see
-[appendix 17.9](#179-the-reference-machine)). This is the planned setup. limen does not depend on it, but it determines
-which snapshots limen will see, so test M2 against it.
+limen works with any snapper setup, but the setup decides which snapshots limen sees. This is the setup that limen's
+docs and tests assume for the reference machine ([appendix 17.9](#179-the-reference-machine)). The Void VM scenario
+`snapshot-day` runs it through a day, and the machine's `/etc/limen.conf` follows from it
+([section 11](#11-configuration-file)).
 
 - **Only the `root` config.** `/home` and `/var/log` are separate subvolumes, so root snapshots and rollbacks
   never touch user data or logs.
-- **Pre/post pairs around updates**, from a fish function (no xbps transaction hooks exist on Void):
+- **Pre/post pairs around updates**, from a fish function, as xbps has no transaction hooks:
 
   ```fish
   function xu --description 'Update the system between snapper pre and post snapshots'
@@ -2778,34 +2784,26 @@ which snapshots limen will see, so test M2 against it.
 
   The `pre` snapshot is the one to boot when an update breaks the system. Its entry keeps the kernel from
   before the update in limen's store, even after `vkpurge` removes it from `/boot`. A `post` snapshot is the
-  system right after the update and adds little as a boot entry, so the target's `/etc/limen.conf` sets
-  `skip_types = post`. `EMPTY_PRE_POST_CLEANUP=yes` removes pairs from updates that changed nothing.
+  system right after the update and adds little as a boot entry, so `/etc/limen.conf` sets `skip_types = post`.
+  `EMPTY_PRE_POST_CLEANUP=yes` removes pairs from updates that changed nothing.
 - **A daily timeline:**
   `doas snapper -c root set-config TIMELINE_CREATE=yes TIMELINE_LIMIT_HOURLY=0 TIMELINE_LIMIT_DAILY=7 NUMBER_LIMIT=10`.
-  The cron job still creates a snapshot every hour, and the cleanup deletes the previous hour's one unless it
-  was the first of its day. So limen sees one capture and one eliminate per hour, which means two limine.conf
-  writes per hour while the store stays unchanged. That's acceptable, but the implementation must make the
-  unchanged-kernel capture path cheap and quiet.
-- **The two existing snapshots** have cleanup algorithm `timeline`, so the timeline cleanup will delete them
-  once there are 7 newer daily snapshots. To keep them:
-  `snapper -c root modify --cleanup-algorithm '' 1 2`. They can never get entries anyway: they only have
-  modules for 6.12 kernels.
+  The cron job creates a snapshot every hour, and the cleanup deletes the previous hour's one unless it is the first
+  of its day. So limen sees one capture and one eliminate per hour, two limine.conf writes per hour while the store
+  stays unchanged, which is why a capture with an unchanged kernel stays cheap and quiet
+  ([section 8.4](#84-capture-and-eliminate)).
 - **Manual snapshots** before risky changes: `snapper -c root create -d 'before …'` (no cleanup algorithm, kept
   until deleted by hand).
 
 With `max_entries = 10`, the menu shows the 10 newest of about 8 timeline snapshots and up to 5 pre-update
 snapshots.
 
-Not limen's concern, but worth knowing: `/var/cache/xbps` (3.1 GiB, 2068 files on 2026-12-08) is inside `@`, so
-every snapshot keeps the package files that existed when it was taken. `doas xbps-remove -O` removes obsolete
-packages, and a separate subvolume for the cache would keep it out of snapshots altogether.
+### 17.7 How snapper calls plugins (verified)
 
-### 17.7 Step 0: how snapper calls plugins (verified)
-
-Done on 2026-12-09 in a throwaway VM from the Void test image (section 13) to learn the plugin interface
-before writing limen's. A probe plugin, installed twice as `00-probe` and `99-probe`, logged its arguments,
-its parent process, its user, its environment, its open file descriptors and the state of `/.snapshots/N`, and
-could be told to sleep or to exit 1 in any phase.
+Done on 2026-12-09 in a throwaway VM from the Void test image (section 13), to learn the plugin interface. A probe
+plugin, installed twice as `00-probe` and `99-probe`, logged its arguments, its parent process, its user, its
+environment, its open file descriptors and the state of `/.snapshots/N`, and could be told to sleep or to exit 1 in
+any phase.
 
 **Versions.** `snapper --version`: snapper 0.13.1, libsnapper 8.0.0, flags
 `btrfs,bcachefs,lvm,ext4,xattrs,rollback,btrfs-quota,no-selinux` (packages `snapper-0.13.1_3`,
@@ -2900,13 +2898,13 @@ for the rest, read `info.xml` instead of expecting the type in the arguments, ru
 by absolute path, keep its own lock for `--no-dbus` callers, and write every reason to `/var/log/limen.log`,
 because snapper shows the user nothing but "plugin failed".
 
-### 17.8 Step 0: exchanging the root subvolume (verified)
+### 17.8 Exchanging the root subvolume (verified)
 
 Done on 2026-12-11 in the Void test VM (section 13), to confirm what `rollback` relies on
-([section 8.11](#811-rolling-back)) before writing it. The setup was that of the `rollback` scenario: snapshot 1
-taken while `/var/lib/machines` was already a subvolume nested in `/@`, then snapshot 1's kernel 6.18.67_1 removed
-from the ESP and its modules from `/`, and the system booted into kernel 6.12.121_1. The top level was mounted with
-`subvolid=5` at `/mnt`, and the copy made with `btrfs subvolume snapshot /mnt/@snapshots/1/snapshot /mnt/@.broken`.
+([section 8.11](#811-rolling-back)). The setup: snapshot 1 taken while `/var/lib/machines` was already a subvolume
+nested in `/@`, then snapshot 1's kernel 6.18.67_1 removed from the ESP and its modules from `/`, and the system
+booted into kernel 6.12.121_1. The top level was mounted with `subvolid=5` at `/mnt`, and the copy made with
+`btrfs subvolume snapshot /mnt/@snapshots/1/snapshot /mnt/@.broken`.
 
 **The exchange.** The image has coreutils 9.4, whose `mv` has no `--exchange`. A static program calling
 `renameat2(AT_FDCWD, "/mnt/@", AT_FDCWD, "/mnt/@.broken", RENAME_EXCHANGE)` took its place. btrfs exchanged the two
@@ -2938,8 +2936,8 @@ copy had an empty plain directory in its place, because snapshot 1 was taken whi
 created after the snapshot leaves nothing in the copy. `btrfs subvolume delete /mnt/@.broken` failed with
 `Directory not empty` while it held the nested subvolume, and worked once that one was deleted first.
 
-The kernel calls were made by btrfs-progs 6.11 and the static program, not by limen, so the VM acceptance of M5 is
-the first run of limen's own.
+The kernel calls were made by btrfs-progs 6.11 and the static program, not by limen. The Void VM scenarios
+`rollback-from-normal-boot` and `rollback-from-snapshot-boot` run limen's own ([section 14](#14-status)).
 
 ### 17.9 The reference machine
 
@@ -2983,4 +2981,4 @@ subvolume names, paths), but several explain a design choice, and the tests use 
   `ALLOW_GROUPS=wheel`. The runit service `snapperd` is enabled, and `snooze-hourly` runs the package's
   `/etc/cron.hourly/snapper`, which creates a timeline snapshot when `TIMELINE_CREATE=yes` and runs the number,
   timeline and empty-pre-post cleanups. The setup limen's docs assume is in
-  [appendix 17.6](#176-snapper-setup-on-the-target-system).
+  [appendix 17.6](#176-snapper-setup-for-the-reference-machine).

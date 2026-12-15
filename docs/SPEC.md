@@ -33,7 +33,7 @@ conventions in [`AGENTS.md`](../AGENTS.md).
 11. [Configuration file](#11-configuration-file)
 12. [Safety invariants, errors and locking](#12-safety-invariants-errors-and-locking)
 13. [Testing](#13-testing)
-14. [Milestones](#14-milestones)
+14. [Status](#14-status)
 15. [Later](#15-later)
 16. [Open questions](#16-open-questions)
 17. [Appendix](#17-appendix)
@@ -1275,7 +1275,7 @@ its marker lines: a limine directory needs at least one sub-entry.
 
 The hash suffix is BLAKE2b-512 in lowercase hex, the same output as `b2sum`. CONFIG.md ("Paths") documents the
 suffix. Limine accepts limen's digests and the long path lines: the VM test `test/vm/void/scenarios/snapshot-boot.sh`
-boots a snapshot entry (see [section 14](#14-milestones)). Limine also checks the digest: a store file changed
+boots a snapshot entry (see [section 14](#14-status)). Limine also checks the digest: a store file changed
 after the capture stops the boot with a panic about the hash mismatch, which
 `test/vm/void/scenarios/store-corruption.sh` checks in the test VM.
 
@@ -2416,8 +2416,8 @@ enough to accept for now.
   realistic input goes to the readers of limine.conf, info.xml, mountinfo, os-release, the config file, records, the
   rollback marker, command lines, arguments, time zones, firmware boot entries and vmlinuz boot headers, and to the
   walk through an initramfs. Each fuzz test checks rules that hold for every input. The chief one: nothing outside
-  limen's blocks changes. `zig build test` replays the saved inputs, `just fuzz run [limit]` fuzzes locally, and CI
-  never fuzzes. The setup is described in test/fuzz/README.md and
+  limen's blocks changes. New pure code comes with its fuzz test. `zig build test` replays the saved inputs,
+  `just fuzz run [limit]` fuzzes locally, and CI never fuzzes. The setup is described in test/fuzz/README.md and
   docs/superpowers/specs/2026-12-10-fuzzing-design.md.
 - **Hash compatibility:** a test that hashes a fixture file and compares against the digest from `b2sum`
   (recorded in the test).
@@ -2460,202 +2460,73 @@ enough to accept for now.
   `test/vm/void/scenarios/secure-boot-off.sh` sets no keys up: with an enrolled binary and `secure_boot` off, the
   kernel hook refuses the entry of a new kernel, which would break the enrolled hash, and the VM still boots.
 
-## 14. Milestones
+## 14. Status
 
-**M0: scaffold.** `zig init`, trim the template, `build.zig.zon` as in section 4.3, `main` with
-`std.process.Init`, argument parsing, `--help`/`--version`, config file parsing, `zig build test` running.
-Add the GPLv3 text as `LICENSE` and state `GPL-3.0-or-later` in the README.
+For each feature, this list names where it is specified and how it is tested ([section 13](#13-testing)). Unit tests
+sit next to the code of every feature. The golden cases are in
+`testdata/sync/`, named after what they cover, and the VM scenarios are in `test/vm/void/scenarios/` and
+`test/vm/arch/scenarios/`, described in `test/vm/README.md`.
 
-**M1: kernel entries.** `sync` with the kernels block only, the EFI binary update,
-`list` (kernels and ESP part), `--dry-run`, locking, the log, the kernel layout seam with the `versioned`
-variant, `dist/void/kernel.d/`. Acceptance, in the Void test VM (section 13):
+- **Kernel entries** (sections [6](#6-limineconf-handling), [7](#7-kernel-entries) and
+  [9.1](#91-kernel-hook)): the golden cases `several-kernels`, `kernel-without-initramfs`, `rewrites-stale-block`,
+  `error-*`, `efi-*`, `sync-*` and `list-all*`. Fuzz tests of the block rewrite, `init`, the menu of `list --all`, the
+  kernel layout, os-release, the config file and the arguments. In the Void VM, `first-use`, `kernel-hook`,
+  `kernel-install-remove`, `esp-permissions`, `esp-shortname-lower`, `lock`, `power-cut` and `version`.
+- **Snapshot entries** (sections [8.1](#81-when-snapshot-support-is-active) to [8.8](#88-booted-into-a-snapshot) and
+  [9.2](#92-snapper-plugin)): the golden cases `capture-*`, `eliminate-*`, `snapshots-*`, `plugin-*` and
+  `list-snapshots`. Fuzz tests of mountinfo, info.xml, records, local time, the snapshot command line and the sync
+  plan. In the Void VM, `snapshot-entries`, `snapshot-reserve`, `snapshot-boot`, `snapshot-day`, `store-corruption`
+  and `power-cut`.
+- **Recovery with `restore-kernels`** ([section 8.9](#89-restoring-kernels),
+  [appendix 17.5](#175-manual-rollback-replace-method)): the golden cases `restore-*` and a fuzz test of the restore
+  plan. `manual-rollback` in the Void VM and `restore-kernels` in the Arch VM.
+- **`verify`** ([section 8.10](#810-verifying-the-store)): the golden cases `verify-*` and a fuzz test of the report.
+  `store-verify` in the Void VM, `verify-repair` and `limine-binaries` in the Arch VM.
+- **`rollback`** ([section 8.11](#811-rolling-back)): the golden cases `rollback-*` and `replaced-root-*`. Fuzz tests of
+  the names and checks, the files `--undo` puts back, the rollback marker and the search for the default subvolume. In
+  the Void VM, `rollback-from-normal-boot` and `rollback-from-snapshot-boot`. In the Arch VM, `rollback`,
+  `rollback-other-kernels` and `rollback-nested-snapshots`.
+- **`scan`** ([section 6.5](#65-entries-for-other-systems)): unit tests on the reference machine's boot variables in
+  `testdata/efivars/`, and a fuzz test of their decoding and rendering. `dual-boot-scan` in the Void VM.
+- **Kernel entries on Arch**, the `pkgbase` layout and the pacman hook ([section 5.5](#55-distribution-specific-parts),
+  [section 7](#7-kernel-entries), [section 9.1](#91-kernel-hook)): the golden cases `pkgbase-*`, and fuzz tests of the
+  boot header and the kernel layout. In the Arch VM, `first-use`, `kernel-install-remove`, `kernel-upgrade`, `dracut`,
+  `kernel-hook` and `limine-upgrade`.
+- **Snapshot entries on Arch**, systemd's volatile root and the kernel guard
+  ([section 8.4](#84-capture-and-eliminate), [section 8.6](#86-snapshot-command-line),
+  [section 9.1](#91-kernel-hook)): the golden cases `pkgbase-capture`, `capture-overlay-*`, `snapshots-systemd-params`,
+  `kernel-guard-*`, `restore-pkgbase-*`, `rollback-pkgbase*`, `rollback-undo-pkgbase` and `verify-repair-pkgbase*`, and
+  a fuzz test of the walk through an initramfs. In the Arch VM, `snapshot-boot`, `snapshot-boot-dracut`,
+  `snapshot-without-overlay`, `snap-pac`, `kernel-guard`, `rollback`, `rollback-other-kernels`, `restore-kernels` and
+  `verify-repair`.
+- **CachyOS** ([section 3.4](#34-cachyos)), with the Limine binaries anywhere on the ESP
+  ([section 6.4](#64-efi-binaries)) and a `snapshots_dir` that has to be a subvolume
+  ([section 8.1](#81-when-snapshot-support-is-active)): the golden cases `efi-cachyos-layout`,
+  `verify-efi-cachyos-layout`, `capture-plain-snapshots-dir`, `sync-plain-snapshots-dir` and
+  `rollback-snapshots-inside`, and a fuzz test of recognising a Limine binary. `limine-binaries` and
+  `rollback-nested-snapshots` in the Arch VM. The README's CachyOS steps passed once on a local CachyOS image
+  ([section 13](#13-testing)).
+- **Secure Boot** (sections [6.3](#63-writing), [6.4](#64-efi-binaries), [7](#7-kernel-entries),
+  [8.5](#85-space-guard-and-pruning) and [8.9](#89-restoring-kernels) to [8.11](#811-rolling-back)): the golden cases
+  `secure-boot-*` and `verify-secure-boot-*`. Fuzz tests of the hash slot and the signature of a binary, the comparison
+  without the signature, the plan of what each binary becomes, sbctl's output, the report's lines, the kernels' store
+  copies and the paths `verify` finds without a hash. In the Void VM, `secure-boot`, `secure-boot-rollback`,
+  `secure-boot-no-sbctl`, `secure-boot-off` and `secure-boot-turn-off`. `secure-boot-pacman` in the Arch VM.
 
-- on a limine.conf with an empty kernels block and a hand-written entry, `limen sync --dry-run` shows the
-  entries of section 7 and changes nothing; `limen sync` writes them, keeps `limine.conf.old` and leaves
-  everything outside the block byte for byte;
-- with `60-limen` installed, `xbps-reconfigure -f` of the kernel package leaves a correct limine.conf; a second
-  `limen sync` reports no change;
-- installing the second kernel package adds the other kernels directory, `xbps-remove` keeps its entry without the initramfs and `vkpurge rm` takes it away;
-- the VM reboots into the default entry.
+### Checks on real hardware
 
-Then the target machine switches to limen.
+These ran on the reference machine ([appendix 17.9](#179-the-reference-machine)):
 
-**M2: snapshot entries.** Mountinfo and info.xml readers, store, records, `capture`, `eliminate`, the snapshots
-block, pruning, the space guard, gc, snapshot mode, the snapper plugin, the initramfs seam with the `dracut`
-variant, `dist/snapper/` and `dist/dracut/`, the rest of `list`. Before starting, install a throwaway plugin that only logs its
-arguments, `id -u` and its parent process to a file, to learn how snapper 0.13.1 on Void calls plugins
-(in the test VM; the findings are in [appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)).
-Acceptance, in the test VM:
+- The facts of appendix 17.9, read on 2026-12-07 and 2026-12-08, the firmware's boot entries on 2026-12-11.
+- dracut 112 takes the last `rootflags=`, and a snapshot booted by hand with dracut's `overlayfs` module runs on an
+  overlay root, on 2026-12-08 ([appendix 17.3](#173-dracut-details-verified),
+  [appendix 17.4](#174-step-0-booting-a-snapshot-by-hand-verified)).
+- limen keeps the machine's kernel and snapshot entries.
+- `limen rollback` to a snapshot with the same kernel, then `limen rollback --finish` and `limen verify`, on
+  2026-12-12.
 
-- `snapper -c root create -d test` adds an entry; booting it gives `/` as an overlay over
-  `/@snapshots/N/snapshot`, which also proves that limine accepts limen's hash suffix and path lines
-  (`test/vm/void/scenarios/snapshot-boot.sh` checks this);
-- deleting the snapshot removes the entry, and the store files once nothing references them;
-- with an artificially high `reserve`, a capture prunes the oldest record or fails with a clear message, and
-  the ESP never drops below the reserve;
-- in a snapshot boot, `limen sync` refuses and `limen list` shows the booted snapshot;
-- after a day with the snapper setup from appendix 17.6, the menu holds the expected entries, `post`
-  snapshots have none, and `/var/log/limen.log` shows no errors.
-
-**M2.5: fuzzing.** Zig's built-in fuzzer, set up once (`zig build fuzz`, `just fuzz run`, saved inputs in
-`test/fuzz/corpus/`). Fuzz tests for the readers and rewriters of M1 and M2: limine.conf block replacement, the
-snapshot command line, records, the config file, arguments, os-release, info.xml, mountinfo and local time.
-Acceptance: `just fuzz run 1M` finds no crash. From M3 on, new pure code comes with its fuzz test.
-
-**M3: recovery.** `restore-kernels`, the `rootflags` warning (section 7), and the rollback procedure in the
-README, tested end to end in the test VM with a scratch snapshot. Acceptance, in the test VM:
-
-- after snapshot N, a kernel change that removes N's kernel from the ESP and its modules from `/`, a boot of N's
-  entry and the swap of [appendix 17.5](#175-manual-rollback-replace-method), `limen restore-kernels N` restores
-  N's kernel and initramfs and makes the newest kernel N has modules for the default, normally N's own
-  (`test/vm/void/scenarios/manual-rollback.sh`);
-- the next boot runs N's kernel on the new `@` with N's files, and `limen sync` changes nothing;
-- after the initramfs is regenerated, the system boots again.
-
-**M4: verify.** `verify` and `verify --repair` ([section 8.10](#810-verifying-the-store)): hashing the store files
-and their ESP sources in the reading step, with the file's cached pages dropped first, damaged files in step 3 of
-planning with the restore as a store copy, the report and its exit code, and the directory sync between the two
-phases ([section 12.1](#121-safety-invariants)), which also changes the two-phase runs of `capture` that exist today
-and gets a release note of its own. Golden cases for `verify --repair`, with store files whose content does not match
-their record's digest, make restores and drops visible in review. No test can cut the power inside the window the
-directory sync closes, so it is argued in a comment, not tested. Acceptance, in the test VM:
-
-- after snapshot N is captured, one byte of N's initramfs store file is changed on the partition itself, beneath the
-  file system, while the page cache still holds the file as captured: `limen verify` names the file and the ESP file
-  that can restore it and exits 1, `limen verify --repair` restores it, the next
-  `limen verify` exits 0, and N's entry boots, which shows that the restored file passes Limine's hash check;
-- after a kernel change that removes N's kernel from the ESP, a truncated store file of N cannot be restored:
-  `limen verify --repair` drops N's entry, deletes the file and exits 0, and the next `limen sync` changes nothing;
-- an emptied live initramfs is reported, `limen verify --repair` leaves it alone and exits 1;
-- in a snapshot boot, `limen verify` works and `limen verify --repair` refuses.
-
-**M5: rollback.** `rollback`, `rollback --finish`, `rollback --undo` and the replaced-root state
-([section 8.11](#811-rolling-back)):
-the btrfs calls in `src/btrfs.zig`, the restore planning of `restore-kernels` with its copies split into staging and
-publishing, the README section. M5 builds on M4: `verify --repair` is among the commands that refuse in the
-replaced-root state. The btrfs calls need root and a btrfs file system, so the VM tests cover them. The
-pure parts (the names, the checks, the files `--finish` deletes, the replaced-root detection from mountinfo and
-`/proc/cmdline`) get unit tests and fuzz tests (M2.5), and golden cases cover `--finish`'s plan.
-
-Before any code, a rollback by hand in the test VM, from a normal boot and from a snapshot boot of N, confirmed what
-section 8.11 relies on: btrfs exchanges two subvolumes in one `renameat2`, and the `/` line of `/proc/self/mountinfo`
-names the new path at once, so the replaced-root state needs no marker file
-([appendix 17.8](#178-step-0-exchanging-the-root-subvolume-verified)).
-
-Acceptance, in the test VM:
-
-- from a normal boot, after snapshot N and a kernel change that removes N's kernel from the ESP and its modules from
-  `/`: `limen rollback --dry-run N` shows the plan and changes nothing. `limen rollback N` replaces `/@` and keeps
-  `/@.old`. Until the reboot, `limen sync` refuses and the kernel hook exits 0 with the warning. After the
-  reboot, the system runs N's root with N's kernel, and `limen sync` changes nothing;
-- from a snapshot boot of N, `limen rollback` without a number does the same;
-- `limen rollback --finish` refuses before the reboot. After it, `--finish` deletes `/@.old` and the kernel files
-  that have no modules, and the next `limen sync` skips no kernel;
-- after a rollback and the reboot, `limen rollback --undo` in a snapshot boot puts the old root back. The next boot
-  runs the old root with its own kernel, and `--finish` deletes the copy of N;
-- right after a rollback, before the reboot, `limen rollback --undo` puts the old root back, and `limen sync` works
-  again without a reboot;
-- with `/@.old` present, `limen rollback N` refuses and changes nothing;
-- a failure injected after the exchange puts `/@` back, deletes the copy and leaves limine.conf unchanged;
-- with the nested layout, `limen rollback N` refuses.
-
-**M6: scan.** `scan` and `--protocol` ([section 6.5](#65-entries-for-other-systems)): the `EFI_LOAD_OPTION` decoder,
-the choice of protocol and the rendering in `src/scan.zig`, with unit tests on the target machine's five variables
-(section 3) and a fuzz test, whose rules are that a variable either decodes or is skipped, and that every printed
-entry is one top-level Limine entry. The reading of efivarfs, sysfs and mountinfo and the case walk go in
-`src/scan_command.zig`. Nothing in `scan` is specific to a distribution.
-
-Acceptance, in the test VM, with a partition that stands in for Windows' ESP: a small FAT partition after the root
-partition of the image's disk, which the test fills with a copy of Limine as `/EFI/Microsoft/Boot/bootmgfw.efi`, next
-to a `limine.conf` whose only entry boots the VM's kernel from the ESP with an extra parameter that marks the boot.
-Limine reads the config next to its binary first (CONFIG.md, "Location of the config file"). The test adds a firmware
-entry "Windows Boot Manager" for it with `efibootmgr`, with the path in capitals as Windows writes it, behind the
-VM's own entry in `BootOrder`. A partition of the image's one disk needs no change to the harness, and it tests the
-same as a second disk would: a `guid()` path to a partition other than the ESP, mounted or not. `BootCurrent` tells
-the two protocols apart after the boot: the stand-in's entry when the firmware started it, the VM's own entry when
-Limine loaded it directly.
-
-- `limen scan` prints that entry with `efi_boot_entry` and leaves out the entry the VM booted through. Pasted into
-  limine.conf as the default entry, it restarts through the firmware into the stand-in, and the VM comes up with the
-  marker on its command line;
-- with the stand-in's partition not mounted, `limen scan --protocol efi` prints the path in capitals and warns. With
-  it mounted, it prints `/EFI/Microsoft/Boot/bootmgfw.efi` as on disk, and that entry boots the stand-in directly;
-- a second firmware entry with the same description is printed too, with its own comment and the same `entry:` line,
-  an inactive one is not, and `limen scan -v` names each skipped entry with its reason. `efibootmgr --create` puts a
-  new entry first in `BootOrder`, where Limine's lookup by description would find it before the stand-in, so these
-  entries come after the boot checks above, or go behind the stand-in in `BootOrder`;
-- in a snapshot boot, `limen scan` prints the same entries.
-
-Then, on the target machine, `limen scan` prints the Windows entry, and Windows boots from it in Limine's menu.
-
-**M7: kernel entries on Arch.** The `pkgbase` kernel layout ([section 7](#7-kernel-entries)): kernels named after
-their package, `vmlinuz-<pkgbase>` and `initramfs-<pkgbase>.img` on the ESP, the default kernel as `/Arch Linux`
-and the others under `/Arch Linux (other kernels)`. The pacman hook `dist/arch/hooks/95-limen.hook`
-([section 9.1](#91-kernel-hook)) and the Arch test image (section 13). The snapshot features stay with part two,
-so `rollback` and `restore-kernels` refuse on this layout. Acceptance, in the Arch test VM, with the scenarios
-`first-use`, `kernel-install-remove`, `kernel-upgrade`, `dracut` and `kernel-hook`:
-
-- after `limen init`, `limen sync` and the hook installed, limine.conf has the kernels block with `/Arch Linux`, and
-  the VM reboots into its entry with the command line of the boot before;
-- installing `linux-lts` from the image's local repository adds the other kernels directory with `//linux-lts`, a
-  reboot into that sub-entry boots `linux-lts`, and removing it takes the directory away and leaves no
-  `vmlinuz-linux-lts` on the ESP;
-- upgrading `linux` changes the version in the top entry's comment, keeps `vmlinuz-linux` and
-  `initramfs-linux.img`, and the reboot boots the new version;
-- with dracut in place of mkinitcpio and `linux` installed again, limine.conf does not change and the reboot boots
-  with dracut's initramfs;
-- with limine.conf moved away, a kernel transaction ends without the hook reporting a failure and limen writes nothing
-  to the ESP. With the limen binary moved away, a kernel transaction ends without the hook reporting a failure and
-  limine.conf does not change.
-
-**M8: snapshot entries on Arch.** The snapshot features on the `pkgbase` layout. A root with systemd's volatile root
-boots its snapshot entries with `systemd.volatile=overlay` and `systemd.mask=systemd-remount-fs.service`
-([section 8.6](#86-snapshot-command-line)), through mkinitcpio with limen's `limen-overlay` hook or through dracut.
-`capture` refuses an initramfs without the overlay. `rollback`, `restore-kernels` and `verify --repair` work on
-kernels named after their package, a rollback keeps the kernel files it replaces in a rollback marker, and the pacman
-hook `dist/arch/hooks/00-limen-guard.hook` runs `limen kernel-guard` ([section 9.1](#91-kernel-hook)). Acceptance, in
-the Arch test VM, with the scenarios `snapshot-boot`, `snapshot-boot-dracut`, `snapshot-without-overlay`, `snap-pac`,
-`kernel-guard`, `rollback`, `rollback-other-kernels`, `restore-kernels` and `verify-repair`, and on the Void image
-the refusal of `restore-kernels` in a normal boot:
-
-- a snapshot of the image's `linux` boots through its entry with a read-only snapshot root under an overlay, with
-  mkinitcpio and with dracut in its place;
-- with an initramfs without the overlay, `capture` and the snapper plugin refuse and change nothing, while snapper
-  creates the snapshot all the same;
-- snap-pac's pre and post snapshots of an upgrade of `linux` both get entries, each with the kernel it was taken
-  with;
-- in a snapshot boot, installing a kernel package fails in the guard and changes nothing, a transaction without a
-  kernel package goes through, and the guard lets a kernel package change when it cannot read limen's config;
-- `rollback` makes the snapshot the root, restores its kernel, keeps the kernels it has no modules for out of
-  limine.conf, and `--finish` deletes their files and the old root. With systemd's two subvolumes replaced by
-  directories as the README says, the rollback warns about no nested subvolume, the boot after it makes none, and
-  `--finish` needs nothing moved. `restore-kernels` refuses in a normal boot and without `--force` replaces nothing,
-  and `verify --repair` restores a damaged store kernel from the ESP.
-
-**M9: CachyOS.** The README's CachyOS setup, with the Limine binaries found anywhere under `<esp>/EFI/` and next to
-limine.conf, each paired with the CPU type of the binary it replaces, `snapshots_dir` required to be a btrfs
-subvolume for snapshot support, and the README's commands for moving nested snapshots, which `rollback` points at
-when it refuses them. Acceptance:
-
-- in the Arch VM, `limine-binaries` and `rollback-nested-snapshots` pass, and every other Arch and Void scenario
-  still passes;
-- once, on the local CachyOS image, `readme-setup` and `readme-rollback` passed;
-- `zig build test` and `just lint` are clean.
-
-**M10: Secure Boot.** The switch `secure_boot` ([section 11](#11-configuration-file)), off by default. The state of each
-Limine binary read from the ESP, and with the switch off the two refusals that keep limen from breaking an enrolled
-or signed binary ([section 6.4](#64-efi-binaries)). With it on, each binary enrolled and signed again in step with
-limine.conf ([section 6.3](#63-writing)), the kernel entries on hashed store copies ([section 7](#7-kernel-entries))
-with their place in the space guard ([section 8.5](#85-space-guard-and-pruning)), `restore-kernels` and the rollback
-commands keeping the hashes current ([section 8.9](#89-restoring-kernels), [section 8.11](#811-rolling-back)), the
-new checks of `verify` ([section 8.10](#810-verifying-the-store)), and the README's Secure Boot section. The test VMs
-boot OVMF's Secure Boot capable firmware, and both images have sbctl (section 13). Acceptance:
-
-- in the Void VM, `secure-boot`, `secure-boot-rollback`, `secure-boot-no-sbctl`, `secure-boot-off` and
-  `secure-boot-turn-off` pass, in the Arch VM `secure-boot-pacman` passes, and every other scenario still passes.
-- `zig build test` and `just lint` are clean.
-
-Then, once, on the target machine, which goes back to Secure Boot off afterwards:
+**Still to check: Secure Boot.** Its steps passed in the test VMs ([section 13](#13-testing)). Once, on the reference
+machine, which goes back to Secure Boot off afterwards:
 
 1. Have Windows' BitLocker recovery key at hand, as the firmware's keys change. BitLocker may ask for it again at the
    undo in step 7, as turning Secure Boot off changes what it measures.

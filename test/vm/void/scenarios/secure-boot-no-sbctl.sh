@@ -29,5 +29,4 @@ assert_eq "$before" "$(void_esp_digests)" "the digests of the ESP's files after 
 vm_ok "mv /root/sbctl $sbctl"
 synced=$(vm_ok "limen sync")
 assert_contains "$synced" "limen: enrolled limine.conf in $binary and signed it" "the output of limen sync with sbctl back"
-vm_reboot || fail "no boot after limen sync with sbctl back, the console ends with:"$'\n'"$(console_tail)"
-vm_secure_boot_active
+vm_reboot_secure_boot "after limen sync with sbctl back"

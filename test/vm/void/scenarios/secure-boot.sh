@@ -6,12 +6,6 @@ conf=/boot/EFI/limine/limine.conf
 binary=/boot/EFI/limine/BOOTX64.EFI
 enrolled="limen: enrolled limine.conf in $binary and signed it"
 
-# boot_again <when>: reboots, and checks that the firmware enforces Secure Boot in the new boot.
-boot_again() {
-  vm_reboot || fail "no boot $1, the console ends with:"$'\n'"$(console_tail)" || return
-  vm_secure_boot_active
-}
-
 # sync_ms: runs limen sync, keeps its output in /root/sync.out and prints the milliseconds it took.
 sync_ms() {
   vm_ok "start=\$(date +%s%N) && limen sync >/root/sync.out && echo \$(( (\$(date +%s%N) - start) / 1000000 ))"
@@ -19,7 +13,7 @@ sync_ms() {
 
 void_install_snapshot_support
 vm_secure_boot_setup
-boot_again "after the Secure Boot setup"
+vm_reboot_secure_boot "after the Secure Boot setup"
 
 cold_ms=$(sync_ms)
 before=$(void_esp_digests)
@@ -36,7 +30,7 @@ info "limen sync with secure_boot = yes and nothing to change took $cold_ms ms a
 void_vary_initramfs
 vm_ok "xbps-reconfigure -f linux6.18"
 assert_contains "$VM_STDOUT$VM_STDERR" "$enrolled" "the output of the kernel hook"
-boot_again "after the kernel hook"
+vm_reboot_secure_boot "after the kernel hook"
 
 void_vary_initramfs
 booted=$(vm_kernels_block | vm_path_digest module_path)
@@ -46,17 +40,17 @@ assert_eq "$booted" "$(vm_kernels_block | vm_path_digest module_path)" \
 rebuilt=$(vm_ok "b2sum /boot/initramfs-$V.img | cut -d ' ' -f 1")
 [ "$rebuilt" != "$booted" ] || fail "the initramfs-regenerate trigger left /boot/initramfs-$V.img as it was"
 # Limine checks the digest under Secure Boot, so this boot loads the store copy of the previous initramfs.
-boot_again "on the previous initramfs after the initramfs-regenerate trigger"
+vm_reboot_secure_boot "on the previous initramfs after the initramfs-regenerate trigger"
 vm_ok "limen sync"
 assert_eq "$rebuilt" "$(vm_kernels_block | vm_path_digest module_path)" \
   "the initramfs digest in the kernels block after limen sync"
-boot_again "on the rebuilt initramfs"
+vm_reboot_secure_boot "on the rebuilt initramfs"
 
 vm_ok "echo '# edited by hand' >>$conf"
 synced=$(vm_ok "limen sync")
 assert_contains "$synced" "$enrolled" "the output of limen sync after a hand edit"
 assert_eq "limen: $conf unchanged" "${synced##*$'\n'}" "the last line of limen sync after a hand edit"
-boot_again "after a hand edit and limen sync"
+vm_reboot_secure_boot "after a hand edit and limen sync"
 
 N=$(vm_ok "snapper -c root create -p -d secure-boot")
 entry=$(snapshot_entry "$N")
@@ -64,7 +58,7 @@ entry=$(snapshot_entry "$N")
 void_set_default_entry "${entry%%$'\n'*}"
 synced=$(vm_ok "limen sync")
 assert_contains "$synced" "$enrolled" "the output of limen sync after setting the default entry"
-boot_again "into the entry of snapshot $N"
+vm_reboot_secure_boot "into the entry of snapshot $N"
 void_assert_snapshot_root "$N"
 
 # A hand edit without a sync, which a snapshot boot would refuse anyway.

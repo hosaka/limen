@@ -362,6 +362,13 @@ vm_secure_boot_active() {
     fail "Secure Boot is not active: SecureBoot is $secure_boot and SetupMode is $setup_mode"
 }
 
+# vm_reboot_secure_boot <when>: reboots, and checks that the firmware enforces Secure Boot in the new boot. <when>
+# names the boot in the failure, as in "after the kernel hook".
+vm_reboot_secure_boot() {
+  vm_reboot || fail "no boot $1, the console ends with:"$'\n'"$(console_tail)" || return
+  vm_secure_boot_active
+}
+
 # vm_enrolled_hash <binary>: the hash enrolled in a Limine binary on the guest, the 128 bytes after the first
 # ++CONFIG_B2SUM_SIGNATURE++.
 vm_enrolled_hash() {

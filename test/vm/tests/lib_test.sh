@@ -151,6 +151,18 @@ t_fails "vm_secure_boot_active fails in setup mode" vm_secure_boot_active
 secure_boot_bytes=$'   6   0   0   0   0   0   0   0   0   0   0   0   0   0   0   0\n   1'
 t_eq 1 "$(vm_efi_variable SecureBoot)" "vm_efi_variable takes the last byte over od's lines"
 
+vm_reboot() {
+  return "$reboot_status"
+}
+reboot_status=0 secure_boot_bytes='   6   0   0   0   1' setup_mode_bytes='   6   0   0   0   0'
+t_ok "vm_reboot_secure_boot holds when the guest comes back with Secure Boot active" vm_reboot_secure_boot "after x"
+setup_mode_bytes='   6   0   0   0   1'
+t_fails "vm_reboot_secure_boot fails when Secure Boot is not active in the new boot" vm_reboot_secure_boot "after x"
+reboot_status=1 setup_mode_bytes='   6   0   0   0   0'
+t_fails "vm_reboot_secure_boot fails when the guest does not come back" vm_reboot_secure_boot "after x"
+t_ok "vm_reboot_secure_boot names the boot that did not come back" grep -qF "no boot after the kernel hook" \
+  <<<"$(vm_reboot_secure_boot "after the kernel hook" 2>&1 || true)"
+
 limine_conf=$'timeout: 3\n\n# BEGIN limen kernels\n/Void Linux\n# END limen kernels\n\n/Void Linux (hand-written)'
 t_eq $'# BEGIN limen kernels\n/Void Linux\n# END limen kernels' "$(vm_kernels_block)" "vm_kernels_block prints the block alone"
 

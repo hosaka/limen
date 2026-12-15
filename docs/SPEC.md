@@ -550,11 +550,13 @@ that rewrites a Limine binary prepares, in this order:
 
 A failure there, sbctl's included, removes the temporary files and changes nothing, as the copy comes last. Then each
 limine.conf write is the renames of the binaries enrolled for its text, each followed by a sync of the file and of its
-directory, then the rename of limine.conf and the syncs of step 4. A two-phase run does this for the first text,
-deletes what that text no longer names and copies what the second one adds, then does it for the second text. Only
-these renames and syncs sit between a binary's rename and limine.conf's, and outside them every enrolled binary
-matches limine.conf on the ESP. A
-power cut before a rename leaves the temporary file, named with 16 hex digits, next to the binary or limine.conf.
+directory, then the rename of limine.conf and the syncs of step 4. A one-phase run copies the store files before it. A
+two-phase run does it for the first text, deletes what that text no longer names and copies what the second one adds,
+then does it for the second text. Only these renames and syncs sit between a binary's rename and limine.conf's, and
+outside them every enrolled binary matches limine.conf on the ESP. A failure after the copy of step 2 and before the
+first rename of limine.conf, such as a store copy that fails, leaves limine.conf unchanged and `limine.conf.old` equal
+to it, so the generation that `limine.conf.old` held before is gone. A power cut before a rename leaves the temporary
+file, named with 16 hex digits, next to the binary or limine.conf.
 Unlike the leftovers in `<esp>/limen/` ([invariant 10](#121-safety-invariants)), nothing deletes it. Its name does
 not end in `.efi`, so no run takes it for a Limine binary ([section 6.4](#64-efi-binaries)), and it only holds the
 space of its file until it is deleted by hand.

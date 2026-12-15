@@ -1853,8 +1853,11 @@ message says that the names stay exchanged while limine.conf is not updated and 
 `run 'limen rollback --undo' twice`, as each run exchanges the names and renders for the root that ends up as P. When
 the sync right after the exchange fails twice, limen cannot tell whether the file system kept the exchange, so if
 exchanging back fails too, the message says that the names may be exchanged or as they were after the reboot and
-points to `limen rollback --undo` in a snapshot boot, which renders the kernels for whichever root ends up as P. A
-later failure keeps the exchange, prints the lines of a run that succeeded and fails with
+points to `limen rollback --undo` in a snapshot boot, which renders the kernels for whichever root ends up as P. When
+the file system kept the exchange after all, that run brings the rolled-back root back, and its closing line still
+names `--finish`, which would delete the old root. So before any `--finish`, check that the system that boots is the
+one the undo meant to bring back, and if it is the rolled-back one, run `limen rollback --undo` once more. A later
+failure keeps the exchange, prints the lines of a run that succeeded and fails with
 `/@ and /@.old are exchanged, but <what failed>`. Without a marker,
 after a rollback by an older limen or by hand, there is nothing to put back. A file such a rollback replaced, often
 the initramfs of a kernel version that both roots have modules for, then stays snapshot N's copy, which boots.
@@ -1875,9 +1878,13 @@ In the replaced-root state, the old root is the running one, so the exchange end
 leaves out the reboot, as in `limen: run 'limen rollback --finish' to delete /@.old`. The files go back before the
 exchange and the marker goes last, so a run that stops before the exchange, run again, finds the files back already
 and ends where it would have ended. A power cut between the exchange and the new limine.conf leaves P and the kernel
-entries out of step. Each `--undo` swaps and then renders for the root that ends up as P, so two more runs from a
-snapshot boot end where the interrupted one would have: the first exchanges back and deletes the marker, and the
-second exchanges again without one. `--dry-run` behaves as for `rollback`.
+entries out of step when the exchange reached the disk, as it has once the sync after it succeeded. Each `--undo`
+swaps and then renders for the root that ends up as P, so two more runs from a snapshot boot end where the interrupted
+one would have: the first exchanges back and deletes the marker, and the second exchanges again without one. A cut
+before that sync can also drop the exchange. Then the roots are as they were, with the files back and the marker in
+place, as after a failure while copying, and one more run ends where the interrupted one would have. limen cannot tell
+the two apart, so after one run from a snapshot boot, the check before `--finish` described above applies.
+`--dry-run` behaves as for `rollback`.
 
 The README's [Rolling back to a snapshot](../README.md#rolling-back-to-a-snapshot) describes `limen rollback` and
 `--finish`, with their requirements and caveats. Appendix 17.5 keeps the commands of the manual procedure as the
@@ -2613,6 +2620,8 @@ The gaps a user can meet today, each explained in the section it links to. What 
   an update before `--finish` ([section 8.11](#811-rolling-back)).
 - **What `--undo` puts back.** Only the files the rollback marker lists, and it refuses once a power cut left a
   replaced file in neither directory ([section 8.11](#811-rolling-back)).
+- **Which root an undo left.** After a power cut, or failed syncs and exchange back, limen cannot tell whether the
+  exchange of `--undo` stands, and the next one can bring back the rolled-back root ([section 8.11](#811-rolling-back)).
 - **Rebuilds outside the hooks.** With `secure_boot = yes`, a rebuilt initramfs boots from limen's next run on, which
   comes at once only with snap-pac and snapshot entries ([section 9](#9-integration-kernel-hook-and-snapper-plugin)).
 - **A power cut between the renames.** With `secure_boot = yes`, one between an enrolled binary's rename and

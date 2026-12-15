@@ -276,6 +276,28 @@ vm_reboot() {
   vm_wait_boot "$old"
 }
 
+# vm_reboot_into_halt <text> <what>: reboots into a boot that halts with the text on the console, such as Limine's
+# panic, and ends the VM. The halted guest has no ssh and cannot power off, so this reads the console instead and
+# stops QEMU itself. <what> names the halt in the failure.
+vm_reboot_into_halt() {
+  local deadline=$((SECONDS + 120)) pid
+  vm_probe reboot >/dev/null 2>&1 || true
+  until grep -qF "$1" <<<"$(console_tail)"; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      fail "no $2 within 120 s of the reboot, the console ends with:"$'\n'"$(console_tail)"
+      return
+    fi
+    sleep 2
+  done
+  pid=$(vm_qemu_pid) || return
+  kill "$pid"
+  for _ in {1..30}; do
+    vm_is_qemu "$pid" || return 0
+    sleep 1
+  done
+  ! vm_is_qemu "$pid" || kill -9 "$pid"
+}
+
 # vm_power_cut <command>: runs the command and, once it succeeded, resets the guest through sysrq in the same
 # shell, so that nothing writes the page cache back in between. The reset drops the connection, which ssh reports
 # as 255, so any other status means the command failed and the guest was not reset.

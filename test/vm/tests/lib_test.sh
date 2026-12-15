@@ -50,6 +50,17 @@ t_eq driver=cfi.pflash01,property=secure,value=on "$(argument_after -global)" \
   "vm_start lets only SMM write the firmware's flash"
 t_eq vars "$(cat "$RUN_DIR/ovmf-vars.fd")" "vm_start copies the image's variables into the run"
 
+# A stand-in QEMU whose guest halted, named with the run's pid file as vm_is_qemu expects
+printf 'Limine\r\n\033[31mPANIC: !!! CHECKSUM MISMATCH FOR CONFIG FILE !!!\033[0m\r\n' >"$RUN_DIR/serial.log"
+(exec -a "qemu-stand-in $RUN_DIR/qemu.pid" sleep 60) &
+halted=$!
+echo "$halted" >"$RUN_DIR/qemu.pid"
+status=0
+PATH=$tmp/bin:$PATH vm_reboot_into_halt "CHECKSUM MISMATCH FOR CONFIG FILE" "stop of Limine" 2>/dev/null || status=$?
+t_eq 0 "$status" "vm_reboot_into_halt succeeds once the console shows the text"
+t_fails "vm_reboot_into_halt stops the run's QEMU" vm_is_qemu "$halted"
+wait "$halted" 2>/dev/null || true
+
 out=$tmp/prune
 mkdir -p "$out/runs/void-x" "$out/void-aaaaaaaaaaaa" "$out/void-bbbbbbbbbbbb" "$out/void-cccccccccccc.tmp" \
   "$out/void-dddddddddddd" "$out/void-eeeeeeeeeeee" "$out/other-aaaaaaaaaaaa" "$out/void-extra-aaaaaaaaaaaa"

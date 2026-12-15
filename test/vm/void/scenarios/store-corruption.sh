@@ -16,19 +16,4 @@ vm_ok "byte=\$(dd if=$store_vmlinuz bs=1 skip=4096 count=1 status=none | od -An 
   sync"
 void_set_default_entry "$title"
 
-# The guest stays in Limine's panic, so the scenario reads the console instead of waiting for ssh, and stops QEMU
-# itself because the guest cannot power off.
-vm_probe reboot >/dev/null 2>&1 || true
-deadline=$((SECONDS + 120))
-until grep -qF "$panic" <<<"$(console_tail)"; do
-  [ "$SECONDS" -lt "$deadline" ] || fail "Limine did not panic on the hash mismatch within 120 s, the console ends with:"$'\n'"$(console_tail)"
-  sleep 2
-done
-pid=$(vm_qemu_pid)
-kill "$pid"
-for _ in {1..30}; do
-  vm_is_qemu "$pid" || break
-  sleep 1
-done
-vm_is_qemu "$pid" && kill -9 "$pid"
-true
+vm_reboot_into_halt "$panic" "panic of Limine on the hash mismatch"

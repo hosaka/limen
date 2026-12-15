@@ -24,7 +24,10 @@ boot_again "after the Secure Boot setup"
 cold_ms=$(sync_ms)
 before=$(void_esp_digests)
 warm_ms=$(sync_ms)
-assert_eq "limen: $conf unchanged" "$(vm_ok "tail -n 1 /root/sync.out")" "the last line of the second limen sync"
+second=$(vm_ok "cat /root/sync.out")
+assert_eq "limen: $conf unchanged" "${second##*$'\n'}" "the last line of the second limen sync"
+# A binary enrolled and signed again could come out byte for byte the same, so the output must not name it either.
+[[ $second != *"$binary"* ]] || fail "the second limen sync wrote $binary again:"$'\n'"$second"
 assert_eq "$before" "$(void_esp_digests)" "the digests of the ESP's files after the second limen sync"
 image_bytes=$(vm_ok "stat -c %s /boot/vmlinuz-* /boot/initramfs-*.img | awk '{ n += \$1 } END { print n }'")
 info "limen sync with secure_boot = yes and nothing to change took $cold_ms ms after a reboot and $warm_ms ms" \
@@ -64,21 +67,6 @@ assert_contains "$synced" "$enrolled" "the output of limen sync after setting th
 boot_again "into the entry of snapshot $N"
 void_assert_snapshot_root "$N"
 
-# A hand edit without a sync, which a snapshot boot would refuse anyway. The guest stays in Limine's panic, so the
-# scenario reads the console instead of waiting for ssh, and stops QEMU itself because the guest cannot power off.
+# A hand edit without a sync, which a snapshot boot would refuse anyway.
 void_clear_default_entry
-vm_probe reboot >/dev/null 2>&1 || true
-deadline=$((SECONDS + 120))
-until grep -qF "CHECKSUM MISMATCH FOR CONFIG FILE" <<<"$(console_tail)"; do
-  [ "$SECONDS" -lt "$deadline" ] ||
-    fail "Limine did not stop on the checksum of limine.conf within 120 s, the console ends with:"$'\n'"$(console_tail)"
-  sleep 2
-done
-pid=$(vm_qemu_pid)
-kill "$pid"
-for _ in {1..30}; do
-  vm_is_qemu "$pid" || break
-  sleep 1
-done
-vm_is_qemu "$pid" && kill -9 "$pid"
-true
+vm_reboot_into_halt "CHECKSUM MISMATCH FOR CONFIG FILE" "stop of Limine on the checksum of limine.conf"

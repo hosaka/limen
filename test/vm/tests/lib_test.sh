@@ -111,4 +111,46 @@ vm_ok() {
 t_eq $'//12  2026-12-08 20:40 UTC  twelve\n    protocol: linux' "$(snapshot_entry 12)" "snapshot_entry ends at the next entry"
 t_eq $'//1  2026-12-08 20:39 UTC  one\n    protocol: linux' "$(snapshot_entry 1)" "snapshot_entry ends at the end of the block"
 t_eq "" "$(snapshot_entry 2)" "snapshot_entry prints nothing for a snapshot without an entry"
+store_entry=$'/Void Linux\n    protocol: linux\n    path: boot():/limen/store/aaaa#aaaa1111\n    module_path: boot():/limen/store/bbbb#bbbb2222'
+t_eq bbbb2222 "$(vm_path_digest module_path <<<"$store_entry")" "vm_path_digest takes the hash suffix of the option's path"
+t_eq aaaa1111 "$(vm_path_digest path <<<"$store_entry")" "vm_path_digest matches the option's whole name"
+t_eq "" "$(vm_path_digest module_path <<<'    module_path: boot():/initramfs-6.18.67_1.img')" \
+  "vm_path_digest prints nothing for a path without a hash"
+
+# A stand-in guest, which keeps the commands it is given.
+guest_commands=$tmp/guest-commands
+vm_ok() {
+  printf '%s\n' "$1" >>"$guest_commands"
+  case $1 in
+    *SecureBoot-*) printf '%s\n' "$secure_boot_bytes" ;;
+    *SetupMode-*) printf '%s\n' "$setup_mode_bytes" ;;
+    "cat /boot/EFI/limine/limine.conf") printf '%s\n' "$limine_conf" ;;
+    "limen sync") printf '%s\n' "$sync_output" ;;
+  esac
+}
+
+secure_boot_bytes='   6   0   0   0   1' setup_mode_bytes='   6   0   0   0   0'
+t_ok "vm_secure_boot_active holds with SecureBoot 1 and SetupMode 0" vm_secure_boot_active
+secure_boot_bytes='   6   0   0   0   0'
+t_fails "vm_secure_boot_active fails with SecureBoot 0" vm_secure_boot_active
+secure_boot_bytes='   6   0   0   0   1' setup_mode_bytes='   6   0   0   0   1'
+t_fails "vm_secure_boot_active fails in setup mode" vm_secure_boot_active
+secure_boot_bytes=$'   6   0   0   0   0   0   0   0   0   0   0   0   0   0   0   0\n   1'
+t_eq 1 "$(vm_efi_variable SecureBoot)" "vm_efi_variable takes the last byte over od's lines"
+
+limine_conf=$'timeout: 3\n\n# BEGIN limen kernels\n/Void Linux\n# END limen kernels\n\n/Void Linux (hand-written)'
+t_eq $'# BEGIN limen kernels\n/Void Linux\n# END limen kernels' "$(vm_kernels_block)" "vm_kernels_block prints the block alone"
+
+sync_output=$'limen: enrolled limine.conf in /boot/EFI/limine/BOOTX64.EFI and signed it\nlimen: kernel 6.18.67_1 is the default, no other kernels'
+: >"$guest_commands"
+t_ok "vm_secure_boot_setup holds when the sync enrolls and signs the binary" vm_secure_boot_setup
+t_eq "sbctl create-keys,sbctl enroll-keys -m,limine enroll-config,sbctl sign -s,secure_boot = yes,limen sync" \
+  "$(grep -o -e 'sbctl create-keys' -e 'sbctl enroll-keys -m' -e 'limine enroll-config' -e 'sbctl sign -s' \
+    -e 'secure_boot = yes' -e '^limen sync$' "$guest_commands" | paste -sd ,)" \
+  "vm_secure_boot_setup enrolls the keys, enrolls the binary before signing it, then turns the switch on and syncs"
+t_ok "vm_secure_boot_setup enrolls the hash of limine.conf in the image's binary" grep -qF \
+  "limine enroll-config /boot/EFI/limine/BOOTX64.EFI \$(b2sum /boot/EFI/limine/limine.conf | cut -d ' ' -f 1)" \
+  "$guest_commands"
+sync_output='limen: /boot/EFI/limine/limine.conf unchanged'
+t_fails "vm_secure_boot_setup fails when the sync does not enroll the binary" vm_secure_boot_setup
 t_done

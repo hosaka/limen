@@ -5,7 +5,7 @@ conf=/boot/EFI/limine/limine.conf
 binary=/boot/EFI/limine/BOOTX64.EFI
 
 void_setup
-void_secure_boot_setup
+vm_secure_boot_setup
 
 sbctl=$(vm_ok "command -v sbctl")
 vm_ok "mv $sbctl /root/sbctl"
@@ -30,4 +30,4 @@ vm_ok "mv /root/sbctl $sbctl"
 synced=$(vm_ok "limen sync")
 assert_contains "$synced" "limen: enrolled limine.conf in $binary and signed it" "the output of limen sync with sbctl back"
 vm_reboot || fail "no boot after limen sync with sbctl back, the console ends with:"$'\n'"$(console_tail)"
-void_secure_boot_active
+vm_secure_boot_active

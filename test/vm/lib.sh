@@ -328,3 +328,49 @@ vm_stop() {
     sleep 1
   done
 }
+
+# vm_secure_boot_setup: from the firmware's setup mode, makes and enrolls Secure Boot keys, then sets Limine and
+# limen up as limen's README says. Secure Boot is on from the next boot.
+vm_secure_boot_setup() {
+  local conf=/boot/EFI/limine/limine.conf binary=/boot/EFI/limine/BOOTX64.EFI synced
+  vm_ok "sbctl create-keys && sbctl enroll-keys -m" || return
+  # Enrolling changes bytes that the signature covers, so the binary is signed after it.
+  vm_ok "limine enroll-config $binary \$(b2sum $conf | cut -d ' ' -f 1) &&
+    sbctl sign -s $binary" || return
+  vm_ok "echo 'secure_boot = yes' >>/etc/limen.conf" || return
+  synced=$(vm_ok "limen sync") || return
+  assert_contains "$synced" "limen: enrolled limine.conf in $binary and signed it" \
+    "the output of limen sync after the Secure Boot setup"
+}
+
+# vm_efi_variable <name>: the last byte of the EFI global variable, which holds the value of SecureBoot and
+# SetupMode after the four bytes of the variable's attributes.
+vm_efi_variable() {
+  local bytes values
+  bytes=$(vm_ok "od -An -v -tu1 /sys/firmware/efi/efivars/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c") || return
+  read -ra values <<<"${bytes//$'\n'/ }"
+  [ "${#values[@]}" -gt 0 ] || fail "the EFI variable $1 is empty" || return
+  echo "${values[-1]}"
+}
+
+# Limine enforces Secure Boot only outside setup mode, so SecureBoot alone does not say it is active.
+vm_secure_boot_active() {
+  local secure_boot setup_mode
+  secure_boot=$(vm_efi_variable SecureBoot) || return
+  setup_mode=$(vm_efi_variable SetupMode) || return
+  [ "$secure_boot" = 1 ] && [ "$setup_mode" = 0 ] ||
+    fail "Secure Boot is not active: SecureBoot is $secure_boot and SetupMode is $setup_mode"
+}
+
+# The lines of limen's kernels block in limine.conf.
+vm_kernels_block() {
+  local text
+  text=$(vm_ok "cat /boot/EFI/limine/limine.conf") || return
+  sed -n '/^# BEGIN limen kernels$/,/^# END limen kernels$/p' <<<"$text"
+}
+
+# vm_path_digest <option>: the hash suffix of the option's first path in the entry lines on stdin, as in
+# `module_path: boot():/limen/store/<name>#<digest>`, or nothing for a path without one.
+vm_path_digest() {
+  awk -v option="$1:" '$1 == option { at = index($2, "#"); if (at) print substr($2, at + 1); exit }'
+}

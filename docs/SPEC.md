@@ -3,8 +3,8 @@
 limen keeps the [Limine](https://github.com/Limine-Bootloader/Limine) boot menu of a Linux system in sync with
 its kernels and makes btrfs snapshots taken by [snapper](https://github.com/openSUSE/snapper) bootable.
 It is a single, dependency-free Zig binary that replaces two Java tools ([section 2](#2-what-limen-replaces)). It is
-developed on Void Linux and supports Void, Arch and CachyOS. Nothing in the binary is specific to a distribution (see
-[section 5.5](#55-distribution-specific-parts)).
+developed on Void Linux and supports Void, Arch and CachyOS ([section 3](#3-supported-systems)). Nothing in the binary
+is specific to a distribution (see [section 5.5](#55-distribution-specific-parts)).
 
 The name is Latin for "threshold", the root of *in limine*, "at the threshold", which is where a boot
 loader lives. *e limine*, "out of the threshold", gives the subcommand that removes snapshot entries:
@@ -12,7 +12,8 @@ loader lives. *e limine*, "out of the threshold", gives the subcommand that remo
 
 This document is the reference for limen's behavior, for contributors and for the edge cases and exceptions that the
 README leaves out. It changes with each new feature and each change in behavior. Everything marked **verified** was
-checked by hand on the reference machine, or in the test VMs where it says so.
+checked by hand on the reference machine ([appendix 17.9](#179-the-reference-machine)), or in the test VMs where it
+says so.
 
 License: `GPL-3.0-or-later` (the upstream tools it replaces are GPLv3 too). Follow the commit and comment
 conventions in [`AGENTS.md`](../AGENTS.md).
@@ -21,7 +22,7 @@ conventions in [`AGENTS.md`](../AGENTS.md).
 
 1. [Goals and non-goals](#1-goals-and-non-goals)
 2. [What limen replaces](#2-what-limen-replaces)
-3. [Target system](#3-target-system)
+3. [Supported systems](#3-supported-systems)
 4. [Toolchain: Zig 0.17](#4-toolchain-zig-017)
 5. [Architecture](#5-architecture)
 6. [limine.conf handling](#6-limineconf-handling)
@@ -156,83 +157,116 @@ every binary and limine.conf's new text before its first change, so a failure wh
 changes nothing, and only renames and syncs sit between a binary's rename and limine.conf's ([section 6.3](#63-writing)). And the installed kernels' entries boot hashed copies in limen's store
 ([section 7](#7-kernel-entries)), so an initramfs rebuilt outside limen's hooks cannot stop the boot.
 
-## 3. Target system
+**On CachyOS.** Its installer sets the upstream tools up with Limine: limine-mkinitcpio-hook, which includes
+limine-entry-tool, and limine-snapper-sync. They are not compatible with limen and must not be used together. On Arch
+and CachyOS, limen's pacman hooks and snapper plugin do their work ([section 3](#3-supported-systems)).
 
-The facts below are **verified** on the target machine. Design for them, but avoid hardcoding anything that
-can be derived (UUIDs, subvolume names, paths) so the tool also works on other systems.
+## 3. Supported systems
 
-- **OS:** Void Linux, glibc, x86_64, runit (no systemd), `xbps`. `/etc/os-release` has
-  `PRETTY_NAME="Void Linux"`. Time zone `/etc/localtime` → `Asia/Tokyo`.
-- **Kernel packages:** `linux6.18` (currently `6.18.67_1`). Each installs `/boot/vmlinuz-<ver>`,
-  `/boot/config-<ver>` and `/usr/lib/modules/<ver>/`. The package owns `modules.builtin` and `modules.dep` in
-  that directory. Leftover module directories without a kernel exist (`6.18.25_1`, `6.18.26_1` hold only
-  `build` and DKMS output in `kernel/`), so a module directory alone does not mean a kernel is installed;
-  `modules.builtin` does.
-- **Kernel hooks:** xbps runs `/etc/kernel.d/{pre,post}-{install,remove}/*` in lexical order via
-  `/usr/libexec/xbps-triggers/kernel-hooks`, with `$1` = package name, `$2` = version, environment
-  `ROOTDIR=.` and the working directory set to the target root. `vkpurge` runs the remove hooks too. Current
-  post-install hooks: `10-dkms`, `20-initramfs` (dracut), `50-bootsize` (linux-base, warns when free space on
-  `/boot` is at most 2 × the largest vmlinuz + initramfs), `50-efibootmgr` (inactive), `60-limine`.
-  Post-remove: `20-initramfs` (deletes the initramfs), `50-efibootmgr`, `60-limine`.
-  Kernel packages are `preserve`: `xbps-remove` leaves `/boot/vmlinuz-<ver>`, `/boot/config-<ver>` and
-  `/usr/lib/modules/<ver>/` on disk, and only dracut's hook deletes the initramfs. `vkpurge rm <ver>` (from
-  `base-files`) removes those files and then runs the post-remove hooks.
-- **initramfs:** dracut 112, host-only. The initramfs is ~116 MiB, the vmlinuz ~15 MiB. dracut bakes the
-  root mount into `etc/cmdline.d/20-root-dev.conf` inside the image:
-  `root=UUID=… rootfstype=btrfs rootflags=rw,noatime,compress=zstd:3,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/@,subvol=@`.
-  See [section 8.6](#86-snapshot-command-line) for why this matters.
-- **ESP:** `/dev/nvme1n1p1`, FAT32, 4 GiB (resized from 1 GiB on 2026-12-07), mounted at `/boot`, holds the
-  kernels and initramfs directly. NVRAM `Boot0001` "Void Linux" → `\EFI\limine\BOOTX64.EFI`. There is no
-  fallback loader in `\EFI\BOOT\`, so a broken `BOOTX64.EFI` makes the machine unbootable without a USB stick.
-- **Firmware boot entries** (**verified** 2026-12-11, read from efivarfs, whose `Boot*` files are mode 0644):
-  `BootOrder` is 0001, 0000, 0002, 0003, 0004 and `BootCurrent` is 0001. Boot0000 "Windows Boot Manager" has a Hard
-  Drive node for GPT partition 1, GUID `d0727da1-f3df-460e-9088-1b7c5703aa49` (`/dev/nvme0n1p1`, Windows' own ESP on
-  the other disk, not mounted), then the file `\EFI\MICROSOFT\BOOT\BOOTMGFW.EFI`, then optional data. The hand-written
-  Windows entry in limine.conf (below) names the file `/EFI/Microsoft/Boot/bootmgfw.efi`. Boot0001 "Void Linux" is
-  Limine on partition `05c87760-04f2-416b-8425-ca9448338b20` (`/dev/nvme1n1p1`). Boot0002 to Boot0004 ("UEFI:CD/DVD
-  Drive", "UEFI:Removable Device", "UEFI:Network Device") are BBS nodes without a file. All five are active.
-  `/sys/class/block/<partition>/uevent` has a `PARTUUID=` line.
-- **Limine:** package `limine-12.11.3_1`. Config at `/boot/EFI/limine/limine.conf`, EFI binary copied there
-  from `/usr/share/limine/BOOTX64.EFI`. Documentation is installed at `/usr/share/doc/limine/CONFIG.md`
-  (config syntax, paths, hashes, macros) and `USAGE.md` (Secure Boot, `limine enroll-config`).
-- **btrfs layout (flat):** `/dev/nvme1n1p3`, fs UUID `c3045f5e-0676-408b-a5f5-293f7803b1d8`, subvolumes `@`
-  → `/` (subvolid 256), `@home` → `/home`, `@snapshots` → `/.snapshots`, `@varlog` → `/var/log`, all
-  top-level. Snapper snapshot N lives at subvolume `/@snapshots/N/snapshot`, metadata at
-  `/.snapshots/N/info.xml` (world-readable).
-- **snapper:** `snapper-0.13.1_3`, one config `root` (`SNAPPER_CONFIGS="root"` in `/etc/conf.d/snapper`).
-  `/etc/snapper/configs/root` is root-only, but `snapper -c root get-config` works as the user because
-  `ALLOW_GROUPS=wheel`. The runit service `snapperd` is enabled, and `snooze-hourly` runs the package's
-  `/etc/cron.hourly/snapper`, which creates a timeline snapshot when `TIMELINE_CREATE=yes` and runs the
-  number, timeline and empty-pre-post cleanups. Snapper has not really been set up yet: `TIMELINE_CREATE=no`.
-  The only snapshots are 1 ("Plain Niri", 2026-01-31, has modules for kernel 6.12.67_1) and 2 ("Stable
-  v1.0.0", 2026-02-07, kernel 6.12.68_1), both made by hand by uid 1000 through snapperd, with cleanup
-  algorithm `timeline`. `/usr/lib/snapper/plugins/` does not exist yet. The planned setup is in
+limen supports Void Linux, Arch Linux and CachyOS. It works out at run time what differs between them
+([section 5.5](#55-distribution-specific-parts)), so this section says what each distribution brings, how limen hooks
+into it and what it needs from the user. The facts marked **verified** were read on the reference machine
+([appendix 17.9](#179-the-reference-machine)).
+
+### 3.1 Requirements
+
+Every system needs:
+
+- UEFI, with Limine as the boot loader. limen updates the Limine binaries on the ESP, but never installs Limine or
+  writes an EFI variable ([non-goals](#non-goals)).
+- A FAT ESP that holds the kernels, their initramfs images and limine.conf, mounted at `/boot` unless `esp` names
+  another mount point ([section 6.1](#61-finding-it)). Limine reads only FAT, so the kernels have to be on it.
+- Kernels in one of the two layouts of [section 7](#7-kernel-entries), each with its modules in
+  `/usr/lib/modules/<ver>/`.
+- The kernels block and the command line macro in limine.conf ([section 6.2](#62-what-limen-reads-and-writes)), which
+  `limen init` adds.
+
+Each of these features needs more:
+
+- **Snapshot entries:** `/` on btrfs, and snapper with its snapshots in a btrfs subvolume at `snapshots_dir`, by
+  default `/.snapshots`, on the same file system ([section 8.1](#81-when-snapshot-support-is-active)). The initramfs
+  sets up the overlay for the read-only root ([section 8.6](#86-snapshot-command-line)), with dracut's snippet or
+  limen's mkinitcpio hook ([section 9.4](#94-installation)). The snapper plugin ([section 9.2](#92-snapper-plugin))
+  and the snapshots block in limine.conf complete it.
+- **Rollback:** the snapshots in a subvolume of their own, outside the root subvolume, and `${CMDLINE}` naming the root
+  subvolume by path with `rootflags=subvol=` ([section 8.11](#811-rolling-back)).
+- **Secure Boot:** sbctl, with its keys enrolled in the firmware, the Limine binaries enrolled and signed as the
+  README's setup does it, and `secure_boot = yes` ([section 6.4](#64-efi-binaries)).
+
+### 3.2 Void Linux
+
+- **Kernels** (**verified**): a kernel package such as `linux6.18` installs `/boot/vmlinuz-<ver>`, `/boot/config-<ver>`
+  and `/usr/lib/modules/<ver>/`, whose `modules.builtin` and `modules.dep` the package owns. That is the `versioned`
+  layout. A module directory alone does not mean that a kernel is installed, as DKMS output can outlive its kernel,
+  so `modules.builtin` marks one. Kernel packages are `preserve`: `xbps-remove` leaves `/boot/vmlinuz-<ver>`,
+  `/boot/config-<ver>` and `/usr/lib/modules/<ver>/` on disk, and only dracut's hook deletes the initramfs. So limen
+  keeps a removed kernel's entry, without its initramfs, until `vkpurge rm <ver>` (from `base-files`) removes those
+  files and then runs the post-remove hooks.
+- **initramfs:** dracut. Snapshot entries boot with `rd.overlay=1` and dracut's `overlayfs` module, which
+  `dist/dracut/limen.conf` adds ([section 9.4](#94-installation)).
+- **Hooks** (**verified**): xbps runs `/etc/kernel.d/{pre,post}-{install,remove}/*` in lexical order via
+  `/usr/libexec/xbps-triggers/kernel-hooks`, with `$1` = package name, `$2` = version, environment `ROOTDIR=.` and the
+  working directory set to the target root. `vkpurge` runs the remove hooks too. limen's `60-limen`, in
+  `post-install` and `post-remove`, runs after `20-initramfs` (dracut) and `50-bootsize` (linux-base, which warns
+  when free space on `/boot` is at most 2 × the largest vmlinuz + initramfs) ([section 9.1](#91-kernel-hook)). xbps
+  has no hook that runs before or after a transaction ([section 9](#9-integration-kernel-hook-and-snapper-plugin),
+  [section 12.3](#123-locking)), so Void has no kernel guard, and a package with the `initramfs-regenerate` trigger
+  rebuilds every initramfs through dracut's kernel hook alone.
+- **snapper:** dbus starts snapperd on demand. The package does not create `/usr/lib/snapper/plugins/`
+  ([appendix 17.7](#177-step-0-how-snapper-calls-plugins-verified)). Nothing takes snapshots around an xbps
+  transaction, so pre and post snapshots of an update are the user's own, as in
   [appendix 17.6](#176-snapper-setup-on-the-target-system).
-- **Current limine.conf** (written by 60-limine):
+- **From the user:** the files of `dist/void/`, the post-remove hook kept a symlink, and limine.conf set up with
+  `limen init`. For snapshot entries, `dist/dracut/limen.conf` with the initramfs generated again, and the snapper
+  plugin. The README has the steps under "Files in dist/", "Setting up limine.conf" and "Snapshot entries".
+- **Tested** in the Void VM image ([section 13](#13-testing)).
 
-  ```
-  timeout: 3
+### 3.3 Arch Linux
 
-  ${VOID_CMDLINE}=root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rootflags=subvol=/@ rw loglevel=4
+- **Kernels:** mkinitcpio's or dracut's `90-` install hook puts `vmlinuz-<pkgbase>` and `initramfs-<pkgbase>.img` on
+  the ESP, for example `vmlinuz-linux`, and `/usr/lib/modules/<ver>/pkgbase` names the package. That is the `pkgbase`
+  layout, which reads each kernel's version from its boot header ([section 7](#7-kernel-entries)). The fallback image
+  and the microcode images are not kernels. Microcode comes from the initramfs (mkinitcpio's `microcode` hook,
+  dracut's default), so limen adds no microcode lines.
+- **initramfs:** mkinitcpio, or dracut. The root has systemd's volatile root, so snapshot entries boot with
+  `systemd.volatile=overlay` ([section 8.6](#86-snapshot-command-line)). With mkinitcpio, limen's `limen-overlay`
+  hook adds what that needs, and `HOOKS` must have `systemd`. With dracut, `dist/dracut/limen.conf` does, as on Void
+  ([section 9.4](#94-installation)).
+- **Hooks:** the pacman hook `95-limen.hook` runs `limen kernel-hook` after a kernel is installed, upgraded or
+  removed and after limine is upgraded, and `00-limen-guard.hook` runs `limen kernel-guard` before a kernel package
+  changes ([section 9.1](#91-kernel-hook)). With snap-pac, snapper takes a pre and a post snapshot around each pacman
+  transaction, and the plugin gives them entries. mkinitcpio's own pacman hook also rebuilds the initramfs on changes
+  where limen's hook does not fire ([section 9](#9-integration-kernel-hook-and-snapper-plugin)).
+- **From the user:** the README's "Setting up on Arch": the two pacman hooks, the ESP at `/boot`, where a kernel
+  installed before needs installing again, and limine.conf set up with `limen init`. For snapshot entries, limen's
+  mkinitcpio hook and drop-in with `mkinitcpio -P`, or dracut's snippet, and the snapper plugin. Before the first
+  rollback, plain directories in place of the subvolumes `/var/lib/machines` and `/var/lib/portables`, which
+  systemd makes at its first boot ([section 8.11](#811-rolling-back)).
+- **Tested** in the Arch VM image ([section 13](#13-testing)).
 
-  # BEGIN 60-limine
-  # written by /etc/kernel.d/post-install/60-limine, edits are overwritten
-  /Void Linux
-      comment: kernel 6.18.67_1
-      protocol: linux
-      path: boot():/vmlinuz-6.18.67_1
-      module_path: boot():/initramfs-6.18.67_1.img
-      cmdline: ${VOID_CMDLINE}
-  # END 60-limine
+### 3.4 CachyOS
 
-  /Windows
-      protocol: efi
-      path: uuid(d0727da1-f3df-460e-9088-1b7c5703aa49):/EFI/Microsoft/Boot/bootmgfw.efi
-  ```
+CachyOS is Arch with its own repositories, and limen works on it as on Arch, with the kernels `linux-cachyos` and
+`linux-cachyos-lts`. What differs:
 
-- **System config** is managed with chezmoi from `~/.local/share/chezmoi/system/` (applied as root with an
-  `sdot` alias). limen's shipped hook files will be installed from there (see
-  [section 9.4](#94-installation)).
+- **Limine:** limine.conf sits at the ESP's root, `/boot/limine.conf`, and Limine at `EFI/limine/limine_x64.efi`, with
+  a fallback copy at `EFI/BOOT/BOOTX64.EFI`. limen updates both ([section 6.4](#64-efi-binaries)).
+- **The limine-* tools:** the installer sets up Limine with limine-mkinitcpio-hook, which includes limine-entry-tool,
+  and with limine-snapper-sync. They are not compatible with limen and must not be used together.
+- **snapper:** `/.snapshots` is nested in `@`, which `rollback` refuses ([section 8.11](#811-rolling-back)).
+- **From the user:** the README's "Setting up on CachyOS": the limine-* tools disabled and removed, the kernels
+  installed again so that mkinitcpio's own hook writes them to the ESP root, `/.snapshots` moved into a top-level
+  `@snapshots`, then Arch's steps, and the installer's `default_entry` and `remember_last_entry` deleted, which
+  `limen init` warns about. A Secure Boot setup from limine-entry-tool has an enrolled binary, so `secure_boot = yes`
+  comes before limen's first write to limine.conf ([section 6.4](#64-efi-binaries)).
+- **Tested** in the Arch VM image, whose scenarios `limine-binaries` and `rollback-nested-snapshots` cover the Limine
+  binaries and the move of `/.snapshots`. The README's CachyOS steps passed once on a local CachyOS image, whose
+  recipe was then removed ([section 13](#13-testing)).
+
+### 3.5 Other distributions
+
+A distribution whose kernels fit one of the two layouts can run `limen kernel-hook` from its package manager, as the
+README describes under "Files in dist/". Only Void and Arch have hook files in `dist/` and a test image.
 
 ## 4. Toolchain: Zig 0.17
 
@@ -2366,9 +2400,9 @@ enough to accept for now.
   and rewriting (quoted values, no `rootflags`, `rootflags` with `subvolid`, duplicate `rootflags`), mountinfo
   parsing (flat, nested, octal escapes, snapshot boot with overlay), info.xml extraction (entities, missing
   fields, `pre`/`post`), record round-trips and rejection of malformed records, config parsing, reserve and
-  pruning arithmetic, firmware boot entry decoding and rendering (the target machine's five `Boot####` variables
-  from section 3 as fixtures, full hardware device paths, several File Path nodes, MBR partitions, malformed
-  variables, odd descriptions).
+  pruning arithmetic, firmware boot entry decoding and rendering (the reference machine's five `Boot####` variables
+  from [appendix 17.9](#179-the-reference-machine) as fixtures, full hardware device paths, several File Path nodes,
+  MBR partitions, malformed variables, odd descriptions).
 - **Golden tests** in `testdata/`: an input limine.conf plus a state description produce an expected
   limine.conf. Cases: a stale kernels block next to hand-written entries; one and several kernels; no
   snapshots; several snapshots; pruning by `max_entries`; pruning by reserve; missing markers; duplicate
@@ -2788,7 +2822,7 @@ placeholders for the device and N.
 ### 17.6 Snapper setup on the target system
 
 Snapper is installed and its cron job runs, but it hasn't really been configured (see
-[section 3](#3-target-system)). This is the planned setup. limen does not depend on it, but it determines
+[appendix 17.9](#179-the-reference-machine)). This is the planned setup. limen does not depend on it, but it determines
 which snapshots limen will see, so test M2 against it.
 
 - **Only the `root` config.** `/home` and `/var/log` are separate subvolumes, so root snapshots and rollbacks
@@ -2966,3 +3000,47 @@ created after the snapshot leaves nothing in the copy. `btrfs subvolume delete /
 
 The kernel calls were made by btrfs-progs 6.11 and the static program, not by limen, so the VM acceptance of M5 is
 the first run of limen's own.
+
+### 17.9 The reference machine
+
+limen is developed on this machine, and keeps its kernel and snapshot entries. The facts below are **verified** on
+it, read on 2026-12-07 and 2026-12-08, the firmware's boot entries on 2026-12-11. limen hardcodes none of them (UUIDs,
+subvolume names, paths), but several explain a design choice, and the tests use some as fixtures.
+
+- **OS:** Void Linux, glibc, x86_64, runit (no systemd), `xbps`. `/etc/os-release` has
+  `PRETTY_NAME="Void Linux"`. Time zone `/etc/localtime` → `Asia/Tokyo`.
+- **Kernels:** the package `linux6.18`. Some module directories have no kernel and hold only `build` and DKMS output
+  in `kernel/`, which is why `modules.builtin`, not the directory, marks an installed kernel
+  ([section 7](#7-kernel-entries)).
+- **initramfs:** dracut 112, host-only. The initramfs is ~116 MiB, the vmlinuz ~15 MiB. dracut bakes the root mount
+  into `etc/cmdline.d/20-root-dev.conf` inside the image:
+  `root=UUID=… rootfstype=btrfs rootflags=rw,noatime,compress=zstd:3,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/@,subvol=@`.
+  That is why a snapshot entry carries a full `rootflags=` ([section 8.6](#86-snapshot-command-line)), and why
+  `rollback` needs the root subvolume named by path ([section 8.11](#811-rolling-back)).
+- **ESP:** `/dev/nvme1n1p1`, FAT32, 4 GiB, mounted at `/boot`, holds the kernels and initramfs directly. NVRAM
+  `Boot0001` "Void Linux" → `\EFI\limine\BOOTX64.EFI`. There is no fallback loader in `\EFI\BOOT\`, so a broken
+  `BOOTX64.EFI` makes the machine unbootable without a USB stick, which is why a Limine binary is replaced atomically
+  ([section 6.4](#64-efi-binaries)).
+- **Firmware boot entries**, read from efivarfs, whose `Boot*` files are mode 0644, and kept as the fixtures of
+  `scan`'s tests in `testdata/efivars/`: `BootOrder` is 0001, 0000, 0002, 0003, 0004 and `BootCurrent` is 0001.
+  Boot0000 "Windows Boot Manager" has a Hard Drive node for GPT partition 1, GUID
+  `d0727da1-f3df-460e-9088-1b7c5703aa49` (`/dev/nvme0n1p1`, Windows' own ESP on the other disk, not mounted), then the
+  file `\EFI\MICROSOFT\BOOT\BOOTMGFW.EFI`, then optional data. On the disk the file is
+  `/EFI/Microsoft/Boot/bootmgfw.efi`, which is why `scan` checks a path's case
+  ([section 6.5](#65-entries-for-other-systems)). Boot0001 "Void Linux" is Limine on partition
+  `05c87760-04f2-416b-8425-ca9448338b20` (`/dev/nvme1n1p1`). Boot0002 to Boot0004 ("UEFI:CD/DVD Drive",
+  "UEFI:Removable Device", "UEFI:Network Device") are BBS nodes without a file. All five are active.
+  `/sys/class/block/<partition>/uevent` has a `PARTUUID=` line.
+- **Limine:** the package `limine-12.11.3_1`. Config at `/boot/EFI/limine/limine.conf`, EFI binary copied there from
+  `/usr/share/limine/BOOTX64.EFI`. Documentation is installed at `/usr/share/doc/limine/CONFIG.md` (config syntax,
+  paths, hashes, macros) and `USAGE.md` (Secure Boot, `limine enroll-config`).
+- **btrfs layout (flat):** `/dev/nvme1n1p3`, fs UUID `c3045f5e-0676-408b-a5f5-293f7803b1d8`, subvolumes `@` → `/`
+  (subvolid 256), `@home` → `/home`, `@snapshots` → `/.snapshots`, `@varlog` → `/var/log`, all top-level. Snapper
+  snapshot N lives at subvolume `/@snapshots/N/snapshot`, metadata at `/.snapshots/N/info.xml` (world-readable). The
+  mount lines are in [section 8.2](#82-snapshot-subvolume-paths).
+- **snapper:** `snapper-0.13.1_3`, one config `root` (`SNAPPER_CONFIGS="root"` in `/etc/conf.d/snapper`).
+  `/etc/snapper/configs/root` is root-only, but `snapper -c root get-config` works as the user because
+  `ALLOW_GROUPS=wheel`. The runit service `snapperd` is enabled, and `snooze-hourly` runs the package's
+  `/etc/cron.hourly/snapper`, which creates a timeline snapshot when `TIMELINE_CREATE=yes` and runs the number,
+  timeline and empty-pre-post cleanups. The setup limen's docs assume is in
+  [appendix 17.6](#176-snapper-setup-on-the-target-system).

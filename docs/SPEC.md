@@ -291,8 +291,7 @@ use documentation for 0.17**:
   example or your memory disagree with it, the source wins. Check the signature of every std function before
   using it.
 - The `zig init` template at `/usr/lib/zig/0.17/lib/zig/init/` shows the current `build.zig` and
-  `build.zig.zon` shape. Generate the project files with `zig init` rather than writing `build.zig.zon` by
-  hand (it needs a generated `.fingerprint`).
+  `build.zig.zon` shape. limen's `build.zig.zon` came from `zig init`, as it needs a generated `.fingerprint`.
 
 Never use <https://ziglang.org/documentation/master/>, and don't trust snippets from 0.11 to 0.15.
 
@@ -308,8 +307,8 @@ Never use <https://ziglang.org/documentation/master/>, and don't trust snippets 
 | Locking | `file.lock(io, .exclusive)`, `file.tryLock(io, .exclusive)` | `flock`-style; see `std.Io.File.Lock`. |
 | BLAKE2b-512 | `std.crypto.hash.blake2.Blake2b512` | Streaming `init`/`update`/`final`. Hex via `std.fmt.bytesToHex(digest, .lower)`. |
 | Time zones | `std.tz.Tz.parse(allocator, reader)` | Parses TZif, for `/etc/localtime`. |
-| Dropping a file's cached pages | `std.os.linux.fadvise(fd, 0, 0, std.os.linux.POSIX_FADV.DONTNEED)` | Returns a raw `usize`, check it with `std.os.linux.errno`. For `verify`, which must hash what the device holds ([section 8.10](#810-verifying-the-store)). Isolate it in one small function like `statfs`. |
-| Free space | none | There is no `statfs` wrapper. Use `std.os.linux.syscall2(.statfs, …)` with a local `extern struct` that matches the kernel's x86_64 `struct statfs`, isolated in one small function. |
+| Dropping a file's cached pages | `std.os.linux.fadvise(fd, 0, 0, std.os.linux.POSIX_FADV.DONTNEED)` | Returns a raw `usize`, check it with `std.os.linux.errno`. For `verify`, which must hash what the device holds ([section 8.10](#810-verifying-the-store)). limen has it in one small function in `src/esp.zig`, like `statfs`. |
+| Free space | none | There is no `statfs` wrapper. limen calls `std.os.linux.syscall2(.fstatfs, …)` with a local `extern struct` that matches the kernel's x86_64 `struct statfs`, in one small function in `src/esp.zig`. |
 | Detached mount | `std.os.linux.fsopen`, `fsconfig`, `fsmount` | Return raw `usize`, check with `std.os.linux.errno`. `MOUNT_ATTR` has no defaults, pass `@bitCast(@as(u32, 0))`. `fsmount` gives an `O_PATH` fd, so open `.` below it for ioctls and `syncfs`. For `rollback` ([section 8.11](#811-rolling-back)). |
 | Exchange two names | `std.os.linux.renameat2(…, .{ .EXCHANGE = true })` | Raw `usize`. |
 | Syslog socket | `std.os.linux.socket`, `connect`, `sendto` | Raw `usize`, check with `std.os.linux.errno`. `SOCK.NONBLOCK` and `MSG.DONTWAIT` make a stalled receiver fail the send instead of blocking it. For `log = syslog` ([section 9.3](#93-logging)), isolated in `src/syslog.zig`. |
@@ -320,9 +319,9 @@ Never use <https://ziglang.org/documentation/master/>, and don't trust snippets 
 
 ### 4.2 Dependency policy
 
-Zig and its standard library only. **No `zig fetch` dependencies** and no C libraries (do not link libc)
-unless the user agrees to it in advance. Ask before adding one, explaining what it would replace. The
-binary must build static by default (`zig build` for the native Linux target without libc does this).
+Zig and its standard library only. **No `zig fetch` dependencies** and no C libraries, libc included. A new
+dependency needs the maintainer's agreement first, with what it would replace. The binary builds static by default
+(`zig build` for the native Linux target without libc does this).
 
 ### 4.3 Build
 
@@ -447,6 +446,7 @@ src/kernels.zig       kernel block rendering from a list of kernels (pure)
 src/version.zig       version ordering equivalent to sort -V (pure)
 src/layout.zig        kernel layout seam: the interface and the variant switch (section 5.5)
 src/layout/versioned.zig   vmlinuz-<ver> / initramfs-<ver>.img / modules/<ver> (pure)
+src/layout/pkgbase.zig     vmlinuz-<pkgbase> / initramfs-<pkgbase>.img / the pkgbase file in modules/<ver> (pure)
 src/layout/bzimage.zig     the kernel version from a vmlinuz header, for kernels named after their package (pure)
 src/initramfs.zig     initramfs generator seam: the interface and the variant switch (section 5.5)
 src/initramfs/dracut.zig   overlay kernel parameters for dracut (pure)
@@ -462,7 +462,10 @@ src/snapshots.zig     snapshot support and boot detection, capture/prune/gc plan
 src/reserve.zig       the reserve in bytes (pure)
 src/store.zig         store copy with hashing, store and record listing (I/O)
 src/esp.zig           limine.conf discovery, ESP listing, statfs, atomic writes (I/O)
-src/efi_binary.zig    recognising a Limine EFI binary and its CPU type (pure)
+src/efi_binary.zig    recognising a Limine EFI binary and its CPU type, its hash slot and its signature (pure)
+src/enroll.zig        what each Limine binary becomes: its pairing with a packaged binary, the hash it gets, the
+                      refusals (pure)
+src/sign.zig          finding sbctl and signing a binary with it (I/O)
 src/list.zig          list output (pure)
 src/time.zig          UTC parsing, local time via std.tz
 src/lock.zig          the lock file (I/O)
@@ -785,7 +788,7 @@ first device path. Two kinds matter: a Hard Drive node (type 4, subtype 1) gives
 GUID when its signature type is 2, and the File Path nodes (type 4, subtype 4) give the file, joined into one path.
 GUIDs are stored with their first three fields little-endian. A variable that does not decode (a length that runs
 past the end, a description without its NUL, a node shorter than its 4-byte header) is skipped with a warning that
-names it. One broken variable should not hide the others.
+names it, so one broken variable does not hide the others.
 
 **What it leaves out.** An entry is skipped when:
 
@@ -1037,9 +1040,9 @@ Active support alone adds no entries: limine.conf must also have the snapshots p
 
 ### 8.2 Snapshot subvolume paths
 
-Derive the btrfs path of snapshot N from `/proc/self/mountinfo` instead of hardcoding `@snapshots`. Find the
-mount whose mount point is the longest prefix of `snapshots_dir`, take its root field (field 4) and append the
-rest of the path:
+limen derives the btrfs path of snapshot N from `/proc/self/mountinfo` instead of hardcoding `@snapshots`. It
+finds the mount whose mount point is the longest prefix of `snapshots_dir`, takes its root field (field 4) and
+appends the rest of the path:
 
 - flat layout (the reference machine's): `/.snapshots` is its own mount with root `/@snapshots`, so snapshot N is
   `/@snapshots/N/snapshot`;
@@ -1054,7 +1057,7 @@ tests use, shortened, as fixtures:
 35 28 0:26 /@snapshots /.snapshots rw,noatime - btrfs /dev/nvme1n1p3 rw,compress=zstd:3,ssd,discard=async,space_cache=v2,subvolid=259,subvol=/@snapshots
 ```
 
-Mount points in mountinfo escape space, tab, newline and backslash as octal (`\040`); decode them.
+Mount points in mountinfo escape space, tab, newline and backslash as octal (`\040`), and limen decodes them.
 
 ### 8.3 Snapshot metadata
 
@@ -1081,8 +1084,8 @@ directory named by a decimal number (without a sign or leading zeros, as snapper
 `info.xml` is a snapshot; anything else in `snapshots_dir` (`lost+found`, `4.tmp`, `04`, a number without
 `info.xml`) is ignored.
 
-Do not call the snapper CLI or D-Bus. The snapper man page says plugins must not use snapper, and reading the
-files directly means no deadlocks, no asynchronous runs and no debouncing (the reasons upstream needs
+limen calls neither the snapper CLI nor D-Bus. The snapper man page says plugins must not use snapper, and reading
+the files directly means no deadlocks, no asynchronous runs and no debouncing (the reasons upstream needs
 `systemd-run`).
 
 ### 8.4 Capture and eliminate
@@ -1243,8 +1246,8 @@ Why a full `rootflags=` is mandatory (**verified** in dracut 112): the host-only
 `rootflags=…,subvolid=256,subvol=/@,subvol=@` in `etc/cmdline.d/20-root-dev.conf`. dracut's `getarg`
 concatenates `/etc/cmdline.d/*.conf` before `/proc/cmdline` and returns the **last** match, so a `rootflags=`
 on the kernel command line replaces the baked value completely. When `rootflags` is given, dracut's
-`74rootfs-block/mount-root.sh` also skips merging the options from the root's fstab. Never emit `subvolid=`:
-with `subvol=` pointing at a snapshot, it would mismatch and the mount would fail.
+`74rootfs-block/mount-root.sh` also skips merging the options from the root's fstab. limen never emits
+`subvolid=`: with `subvol=` pointing at a snapshot, it would mismatch and the mount would fail.
 
 `rd.overlay=1` makes dracut's `overlayfs` module (in `/usr/lib/dracut/modules.d/70overlayfs/`) bind-mount the
 read-only snapshot at `/run/rootfsbase` and mount an overlay with a tmpfs upper layer as `/`. Without the
@@ -1632,8 +1635,9 @@ relative to the top level of the btrfs file system that holds `snapshots_dir`.
 
 Subvolumes nested in P, for example container storage, are not part of any snapshot. They stay in `<P>.old`. The
 new root has an empty directory in place of each one that existed when N was taken, and nothing in place of one made
-later ([appendix 17.8](#178-exchanging-the-root-subvolume-verified)). That is no reason to refuse. The run and the dry run name each one
-in a warning: `/@/var/lib/machines is a subvolume, which snapshot 4 does not contain, it stays in /@.old`.
+later ([appendix 17.8](#178-exchanging-the-root-subvolume-verified)). That is no reason to refuse. The run and the
+dry run name each one in a warning:
+`/@/var/lib/machines is a subvolume, which snapshot 4 does not contain, it stays in /@.old`.
 systemd makes `/var/lib/machines` and `/var/lib/portables` as such subvolumes at its first boot. They are empty
 unless they hold `systemd-nspawn` containers or portable services, and the README has them replaced by plain
 directories before the first rollback, which systemd leaves alone.
@@ -1745,8 +1749,10 @@ is read (`btrfs_show_options` in `fs/btrfs/super.c`), so after the exchange it r
 **replaced root** state. Every command that refuses in snapshot mode refuses in it too, and so do `rollback` and
 `rollback --finish`, with `the running root is /@.old now, reboot first, the ESP was not changed`. The entry points
 exit 0, as in snapshot mode. `list` shows `booted   normal (kernel V), the root was replaced, reboot first`, and
-`verify`, `restore-kernels` and `rollback --undo` work. The state needs no marker file and ends with the reboot. It also covers a
-rollback done by hand from a normal boot.
+`verify`, `restore-kernels` and `rollback --undo` work. The state needs no marker file and ends with the reboot. It
+also covers a rollback done by hand from a normal boot. A `/proc/cmdline` that names the root subvolume through a
+symlink never matches the name in mountinfo, so every normal boot reads as the replaced root state, in which `sync`
+refuses. limen could only see the symlink by mounting the top level of the file system on every run.
 
 **Output:**
 
@@ -2323,7 +2329,7 @@ needs `skip_types = post` ([appendix 17.6](#176-snapper-setup-for-the-reference-
 
 ### 12.1 Safety invariants
 
-The executor must preserve these. Tests should assert them.
+Every run of limen keeps these.
 
 1. limine.conf is only written when its content changes, always atomically, always after copying the old one to
    `limine.conf.old`.
@@ -2380,17 +2386,17 @@ error, which remounts an ESP with `errors=remount-ro` read-only, or a corrupt co
 
 Errors are plain sentences on stderr, prefixed with `limen:`, that name the file involved and state whether
 anything changed, e.g. `limen: the '# END limen kernels' line is missing from /boot/EFI/limine/limine.conf,
-nothing was changed`. Use Zig error unions internally and translate them to messages at the command
-boundary. No stack traces in release builds for expected failures.
+nothing was changed`. Internally limen uses Zig error unions, which it translates to messages at the command
+boundary. An expected failure prints no stack trace in a release build.
 
 ### 12.3 Locking
 
 All mutating commands hold an exclusive lock on `/run/limen.lock` for their whole run (read state, plan,
 execute). The kernel hook and the snapper plugin can fire at the same time (an hourly snapshot during a kernel
 update), and while snapperd runs one plugin call at a time, a `snapper --no-dbus` client runs its plugins
-alongside snapperd and other clients ([appendix 17.7](#177-how-snapper-calls-plugins-verified)). Wait up
-to 60 seconds with `tryLock` polling, then fail. Read-only commands (`list`, `verify` without `--repair`, `scan`,
-`--dry-run`) take no lock.
+alongside snapperd and other clients ([appendix 17.7](#177-how-snapper-calls-plugins-verified)). A run waits up
+to 60 seconds for the lock, polling with `tryLock`, then fails. Read-only commands (`list`, `verify` without
+`--repair`, `scan`, `--dry-run`) take no lock.
 
 Known gap: xbps has no pre-transaction hook, so a snapshot taken while dracut is still writing a new
 initramfs could capture a half-written file. Capture requires both files to exist, and hashing the source
@@ -2424,11 +2430,12 @@ enough to accept.
   docs/superpowers/specs/2026-12-10-fuzzing-design.md.
 - **Hash compatibility:** a test that hashes a fixture file and compares against the digest from `b2sum`
   (recorded in the test).
-- **VM tests** in QEMU with UEFI (OVMF) and KVM. Experiments and reboots happen here, never on the reference
-  machine. limen maintains its own disk images, one per distribution or configuration variant. The first is Void,
-  laid out like the reference machine (FAT ESP at `/boot`, flat btrfs subvolumes, limine), with a second kernel
-  package in a local repository inside the image so kernel installs and removals work offline. The second is Arch, built from Arch's bootstrap tarball with
-  its pacman in a chroot, with a FAT ESP at `/boot`, a btrfs root in `@`, mkinitcpio, limine, snapper and snap-pac.
+- **VM tests** in QEMU with UEFI (OVMF) and KVM. The experiments of development run here, and the reference machine
+  runs only the checks on real hardware that [section 14](#14-status) lists. limen maintains its own disk images,
+  one per distribution or configuration variant. The first is Void, laid out like the reference machine (FAT ESP at
+  `/boot`, flat btrfs subvolumes, limine), with a second kernel package in a local repository inside the image so
+  kernel installs and removals work offline. The second is Arch, built from Arch's bootstrap tarball with its pacman
+  in a chroot, with a FAT ESP at `/boot`, a btrfs root in `@`, mkinitcpio, limine, snapper and snap-pac.
   snapper's config `root` for `/` sits on an `@snapshots` subvolume mounted at `/.snapshots`, and snap-pac takes no
   snapshot until a scenario turns it on. It runs a `linux` from the Arch Linux Archive that is older than the
   mirror's, and its local repository holds the mirror's `linux` for an in-place upgrade, `linux-lts`, `dracut` and

@@ -107,6 +107,8 @@ Snapshot entries are optional, and so are the steps for them. `limen init` adds 
    sudo xbps-reconfigure -f linux6.18
    ```
 
+4. For snapshot entries, check that `limen init` added the snapshots block, which it does only when `/.snapshots` existed. Otherwise add it by hand, as [Snapshots](docs/snapshots.md#what-an-entry-needs) shows.
+
 ### Arch Linux
 
 1. Unpack the [release archive](#install).
@@ -126,7 +128,7 @@ Snapshot entries are optional, and so are the steps for them. `limen init` adds 
    sudo limen sync
    ```
 
-5. For snapshot entries, add limen's overlay hook to mkinitcpio, rebuild the initramfs and copy the snapper plugin:
+5. For snapshot entries, add limen's overlay hook to mkinitcpio, rebuild the initramfs and copy the snapper plugin. The overlay needs mkinitcpio's `systemd` hook in `HOOKS`, see [Snapshots](docs/snapshots.md#what-an-entry-needs):
 
    ```sh
    sudo install -D -m 644 /usr/local/share/limen/arch/initcpio/install/limen-overlay /etc/initcpio/install/limen-overlay
@@ -192,31 +194,9 @@ Once set up, limen runs by itself: the kernel hook updates the menu whenever a k
 
 ### Snapshots
 
-With the snapper plugin in place, every snapshot snapper creates gets an entry, and every snapshot it deletes loses one. The entries sit in a folder of their own in Limine's menu, newest first, and boot the snapshot read-only with its changes kept in RAM. To add or remove an entry by hand:
+With the snapper plugin in place, every snapshot snapper creates gets an entry, and every snapshot it deletes loses one. The entries sit in a folder of their own in Limine's menu, newest first, and boot the snapshot read-only with its changes kept in RAM. `sudo limen capture <N>` and `sudo limen eliminate <N>` add or remove an entry by hand, and `sudo limen list` shows which snapshots have an entry and the kernel each one boots.
 
-```sh
-sudo limen capture 12    # give snapshot 12 an entry
-sudo limen eliminate 12  # remove its entry, the snapshot is kept
-```
-
-`limen list` shows which snapshots have an entry and the kernel each one boots:
-
-```
-$ sudo limen list
-booted   normal (kernel 6.18.67_1)
-esp      /boot: 3.61 GiB free of 4.00 GiB, reserve 262 MiB, store 261 MiB in 4 files
-config   /boot/EFI/limine/limine.conf
-
-kernels
-  6.18.67_1   default
-
-snapshots
-  12  2026-12-08 11:37  single  before driver update   kernel 6.18.67_1
-  11  2026-12-07 18:20  post    system update          no entry (skip_types)
-  10  2026-12-07 18:12  pre     system update          kernel 6.18.60_1
-```
-
-[Snapshots](docs/snapshots.md) covers what an entry needs, how many entries limen keeps, and checking the store with `limen verify`.
+[Snapshots](docs/snapshots.md) covers what an entry needs, how many entries limen keeps, a sample of `limen list`, and checking the store with `limen verify`.
 
 ### Rolling back
 

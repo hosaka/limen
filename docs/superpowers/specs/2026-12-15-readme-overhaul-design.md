@@ -289,8 +289,9 @@ most about 3 MB.
   the prompt is back. So the TianoCore logo and the boot never appear. Long stretches where the screen doesn't change,
   such as dracut building an initramfs, are cut down to about a second.
 - ffmpeg builds the GIF with a generated palette, scaled down if that keeps it under the size target.
-- The script lives in `test/vm/demo/`, and a `just vm demo <snapshots|kernels>` recipe wraps it. It runs by hand when
-  limen's output changes, never in CI. Re-recording replaces the GIFs in `assets/demo/`.
+- The recorder is throwaway code, the user's call: no script, just recipe or test stays in the repository, only the
+  two GIFs in `assets/demo/`. It sources the VM harness without changing it and starts QEMU itself with a monitor
+  socket. Re-recording later means writing it again.
 
 ## Left to the builder
 
@@ -298,7 +299,6 @@ most about 3 MB.
 - The recording mechanics: the `sendkey` character map, how the script knows a command finished (for example a
   prompt hook that touches a file the script polls over SSH), how it knows Limine's menu is up, the frame rate, the
   scale and palette options, and how the camera's stops and starts are implemented.
-- Whether `vm_start` grows a monitor socket for every run or the demo starts QEMU itself.
 - How `rg` gets into the VM. The host's binary needs `libpcre2-8`, so copy the library along if the image lacks it,
   or fall back to building the frames with the image's own tools. Not by changing the image recipe.
 - Which Limine keys open a folder and boot an entry.

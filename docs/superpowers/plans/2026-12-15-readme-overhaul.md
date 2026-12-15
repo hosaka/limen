@@ -4,9 +4,9 @@
 
 **Goal:** Turn the 453-line README into a short introduction with two real demo GIFs, move the details into topic pages under `docs/`, and point limen's messages and the shipped files at the new pages.
 
-**Architecture:** Content moves from README.md into eight `docs/*.md` pages first (tasks 1 to 4), then the code and packaging pointers change (task 5), then a recorder films the Void VM's screen into two GIFs (tasks 6 and 7), then the README is rewritten around them (task 8), and the SPEC and harness pointers follow (task 9). Two throwaway check scripts guard the move: every link resolves, and every `sh` block of the old README survives word for word.
+**Architecture:** Content moves from README.md into eight `docs/*.md` pages first (tasks 1 to 4), then the code and packaging pointers change (task 5), then a throwaway recorder films the Void VM's screen into two GIFs (task 6), then the README is rewritten around them (task 7), and the SPEC and harness pointers follow (task 8). Two throwaway check scripts guard the move: every link resolves, and every `sh` block of the old README survives word for word.
 
-**Tech Stack:** Markdown (rendered by Forgejo and GitHub), shields.io badges, bash, QEMU's HMP monitor (`sendkey`, `screendump`), ffmpeg, Zig golden tests, changie.
+**Tech Stack:** Markdown (rendered by Forgejo and GitHub), shields.io badges, Zig golden tests, changie, and for the throwaway recorder bash, QEMU's HMP monitor (`sendkey`, `screendump`) and ffmpeg.
 
 **Spec:** `docs/superpowers/specs/2026-12-15-readme-overhaul-design.md`
 
@@ -23,7 +23,7 @@
 - limine-entry-tool and limine-snapper-sync are "not compatible with limen and must not be used together". Never "uninstall first" as advice, never a comparison table.
 - No `doas`, no fish, no personal machine details, no migration help, no docs for workflows nobody uses yet.
 - Commands that exist in today's README move word for word (`verbatim.py` checks them).
-- No extra VM work: the setup steps are not re-run in VMs. The only VM use is the demo recording (task 7). CI runs the existing scenarios.
+- No extra VM work: the setup steps are not re-run in VMs. The only VM use is the demo recording (task 6), whose recorder is throwaway and never committed. CI runs the existing scenarios.
 - The Void image recipe must not change: nothing under `test/vm/void/` except `lib.sh` and `scenarios/`.
 - Release notes render Markdown: put commands, paths and settings in backticks.
 - The page paths are fixed, because messages and files name them: `docs/configuration.md`, `docs/snapshots.md`, `docs/rollback.md`, `docs/btrfs-and-snapper.md`, `docs/secure-boot.md`, `docs/dual-boot.md`, `docs/troubleshooting.md`, `docs/development.md`.
@@ -120,10 +120,10 @@ sys.exit(1 if missing else 0)
 
 ## Review Focus
 
-- A reader on GitHub clicks a link or anchor in the README or a docs page and lands nowhere. Task 9 runs `links.py` over every page with no exceptions.
-- A setup command changes wording during the move and no longer matches what the VM harness runs (`arch_move_snapshots_out`, `arch_replace_nested_subvolumes`, `vm_secure_boot_switch_on`). Task 8 and task 9 run `verbatim.py`.
-- A detail of today's README vanishes with no home. Task 9 walks the table above section by section.
-- A GIF is too big to load, doesn't animate, or shows the TianoCore logo or boot messages. Task 7 checks size, frame count, and the first frame after each cut.
+- A reader on GitHub clicks a link or anchor in the README or a docs page and lands nowhere. Task 8 runs `links.py` over every page with no exceptions.
+- A setup command changes wording during the move and no longer matches what the VM harness runs (`arch_move_snapshots_out`, `arch_replace_nested_subvolumes`, `vm_secure_boot_switch_on`). Task 7 and task 8 run `verbatim.py`.
+- A detail of today's README vanishes with no home. Task 8 walks the table above section by section.
+- A GIF is too big to load, doesn't animate, or shows the TianoCore logo or boot messages. Task 6 checks size, length, frame count, and the first frame after each cut.
 - A user on an installed system follows "see limen's docs/rollback.md" and finds nothing. Task 5 lists the release archive and checks the page is in it.
 
 ---
@@ -135,7 +135,7 @@ sys.exit(1 if missing else 0)
 - Create: `docs/configuration.md`
 
 **Interfaces:**
-- Produces: `docs/configuration.md` with the heading `## Kernel file layouts`, linked from the README's Other distributions (task 8).
+- Produces: `docs/configuration.md` with the heading `## Kernel file layouts`, linked from the README's Other distributions (task 7).
 
 - [ ] **Step 1: Write both check scripts** from Global Constraints.
 
@@ -159,7 +159,7 @@ Two parts:
 
 Run the loop from step 2. Expected: no output.
 Run: `python3 /tmp/claude-1000/s/253147504352/scratchpad/checks/links.py docs/configuration.md`
-Expected: exit 0, or failures only for `../README.md#...` anchors from the README heading list in Global Constraints and for docs pages that later tasks create. Note which, task 9 re-checks.
+Expected: exit 0, or failures only for `../README.md#...` anchors from the README heading list in Global Constraints and for docs pages that later tasks create. Note which, task 8 re-checks.
 
 - [ ] **Step 5: Commit**
 
@@ -174,7 +174,7 @@ git commit -m "docs: add a configuration page for limine.conf and limen.conf"
 - Create: `docs/snapshots.md`, `docs/rollback.md`, `docs/troubleshooting.md`
 
 **Interfaces:**
-- Produces: `docs/rollback.md` with `## Moving a nested /.snapshots` and `## Replacing systemd's nested subvolumes` (task 5's message names the page, task 8's Arch and CachyOS steps link the anchors). `docs/snapshots.md` and `docs/troubleshooting.md` as pages.
+- Produces: `docs/rollback.md` with `## Moving a nested /.snapshots` and `## Replacing systemd's nested subvolumes` (task 5's message names the page, task 7's Arch and CachyOS steps link the anchors). `docs/snapshots.md` and `docs/troubleshooting.md` as pages.
 
 - [ ] **Step 1: See verbatim.py report the blocks these pages take over**
 
@@ -309,7 +309,7 @@ changie new --kind Added --body "The release archive has limen's documentation p
 - [ ] **Step 8: Check nothing else still says the old text**
 
 Run: `grep -rn "limen's README" src testdata test dist`
-Expected: only the overlay refusal (`src/snapshot_commands.zig`, its three `testdata/sync/*overlay*.case` files, `test/vm/arch/scenarios/snapshot-without-overlay.sh`) and the comment in `test/vm/lib.sh` that task 9 updates.
+Expected: only the overlay refusal (`src/snapshot_commands.zig`, its three `testdata/sync/*overlay*.case` files, `test/vm/arch/scenarios/snapshot-without-overlay.sh`) and the comment in `test/vm/lib.sh` that task 8 updates.
 
 - [ ] **Step 9: Lint and commit**
 
@@ -319,123 +319,41 @@ git add src testdata test/vm dist .forgejo/scripts/package.sh .changes/unrelease
 git commit -m "fix: point the nested snapshots refusal at docs/rollback.md and ship the docs"
 ```
 
-### Task 6: The demo recorder
-
-**Files:**
-- Create: `test/vm/demo/lib.sh`, `test/vm/demo/record.sh`, `test/vm/demo/stories/kernels.sh`, `test/vm/demo/stories/snapshots.sh`
-- Create: `test/vm/tests/demo_test.sh`
-- Modify: `test/vm/lib.sh` (`vm_start`), `test/vm/vm.just`, `test/vm/README.md` (a short "Demo GIFs" section)
-
-**Interfaces:**
-- Consumes: `vm_start`, `vm_wait_ssh`, `vm_ok`, `vm_run`, `vm_copy_in`, `vm_reboot`, `vm_stop`, `console_tail` (test/vm/lib.sh), `void_install_snapshot_support`, `void_kernel_version`, `void_local_repo` (test/vm/void/lib.sh), `info`/`fail`/`error` (test/vm/log.sh).
-- Produces, in `test/vm/demo/lib.sh`:
-  - `demo_keys <text>`: prints one QEMU qcode per character, one per line. Lowercase letters and digits as themselves, uppercase as `shift-<lower>`, space `spc`, newline `ret`, and `-` `minus`, `_` `shift-minus`, `=` `equal`, `.` `dot`, `/` `slash`, `|` `shift-backslash`, `"` `shift-apostrophe`, `'` `apostrophe`, `:` `shift-semicolon`, `~` `shift-grave_accent`, `$` `shift-4`. Any other character: fails with `no key for '<char>'`.
-  - `demo_type <text>`: sends `demo_keys` through the monitor at typing pace, about 80 ms per key with a little jitter.
-  - `demo_key <qcode>...`: sends keys with about 400 ms between them (for Limine's menu).
-  - `demo_camera_on`, `demo_camera_off`: start and stop a background loop that runs `screendump <file> -f png` about 10 times a second, appending `<file> <b2sum> <seconds since start>` to `$RUN_DIR/frames.txt`. `demo_camera_off` appends a line `cut`.
-  - `demo_frame_plan <max hold> <final hold>`: pure, reads `frames.txt` on stdin, prints an ffconcat file (rules below).
-  - `demo_wait_prompt`: waits until tty1's shell shows a new prompt.
-  - `demo_wait_menu`: waits until Limine's menu is on screen after a reboot.
-  - `demo_encode <ffconcat> <gif>`: ffmpeg with a generated palette.
-  - `demo_setup`: the unfilmed setup over SSH that both stories share (step 6).
-- Produces: `just vm demo <story>`, which writes `assets/demo/<story>.gif`.
-
-`demo_frame_plan` rules: a frame lasts until the next frame of the same camera session. The last frame of a session lasts 0.1 s. Consecutive frames with the same checksum, across a `cut` too, merge into the first of them, with their durations summed and capped at `<max hold>`. The last frame of all lasts `<final hold>`, and is written twice, as ffconcat needs, the second time without a duration.
-
-- [ ] **Step 1: Write the failing tests** in `test/vm/tests/demo_test.sh`, sourcing `testlib.sh` and `test/vm/demo/lib.sh`:
-
-```bash
-t_eq $'l\ns\nspc\nminus\na' "$(demo_keys 'ls -a')" "lowercase, space and minus"
-t_eq $'shift-a\nshift-backslash\nshift-apostrophe\nshift-minus' "$(demo_keys 'A|"_')" "shifted characters"
-t_eq $'x\nret' "$(demo_keys $'x\n')" "a newline is ret"
-t_fails "a character without a key" demo_keys 'é'
-
-plan() { demo_frame_plan 1 3 | grep -v '^ffconcat'; }
-t_eq $'file \'a\'\nduration 0.1\nfile \'b\'\nduration 0.1\nfile \'c\'\nduration 3\nfile \'c\'' \
-  "$(printf 'a A 0.0\nb B 0.1\nc C 0.2\n' | plan)" "distinct frames keep their intervals, the last holds"
-t_eq $'file \'a\'\nduration 0.1\nfile \'b\'\nduration 1\nfile \'c\'\nduration 3\nfile \'c\'' \
-  "$(printf 'a A 0.0\nb B 0.1\nb2 B 0.2\nb3 B 5.0\nc C 5.1\n' | plan)" "a still screen is cut to the max hold"
-t_eq $'file \'a\'\nduration 0.1\nfile \'b\'\nduration 0.1\nfile \'c\'\nduration 0.1\nfile \'d\'\nduration 3\nfile \'d\'' \
-  "$(printf 'a A 0.0\nb B 0.1\ncut\nc C 20.0\nd D 20.1\n' | plan)" "a cut drops the time the camera was off"
-```
-
-Durations print without trailing zeros (`0.1`, `1`, `3`).
-
-- [ ] **Step 2: Run them and see them fail**
-
-Run: `bash test/vm/tests/demo_test.sh`
-Expected: FAIL, `test/vm/demo/lib.sh` does not exist.
-
-- [ ] **Step 3: Write test/vm/demo/lib.sh**
-
-`demo_keys` with a `case` per character, `demo_frame_plan` in awk. The monitor helpers talk to `$RUN_DIR/monitor.sock` with `socat`. `demo_wait_prompt` reads `/dev/shm/demo-prompt` over SSH (the prompt hook of task 6's setup writes a counter there) and waits for it to change, up to 300 s. `demo_wait_menu` watches the bytes of `$RUN_DIR/serial.log` written after the reboot for Limine's menu (Limine has `serial: yes` in the image), up to 120 s. `demo_encode`: `ffmpeg -f concat -safe 0 -i <ffconcat>` with `fps=10`, `split`, `palettegen` and `paletteuse=dither=none:diff_mode=rectangle`, `-loop 0`.
-
-- [ ] **Step 4: Run the tests**
-
-Run: `bash test/vm/tests/demo_test.sh`. Expected: PASS.
-Run: `just test`. Expected: PASS, the self-test picks up `demo_test.sh`.
-
-- [ ] **Step 5: Give vm_start a monitor socket**
-
-In `test/vm/lib.sh` `vm_start`, add `-monitor "unix:$RUN_DIR/monitor.sock,server,nowait"` to QEMU's arguments, for every run.
-
-- [ ] **Step 6: Write record.sh and the two stories**
-
-`test/vm/demo/record.sh <story>`, modeled on `test/vm/shell.sh` and `run.sh`'s `boot_guest`: checks `test/vm/demo/stories/<story>.sh` exists, builds limen with `zig build -Doptimize=ReleaseSafe`, makes a `RUN_DIR` under `out/vm/runs/void-demo-<story>-...`, starts the Void image with `vm_start` (default `-display none`, the std VGA is there for `screendump`), copies `zig-out/bin/limen` and `dist/` in, runs `demo_setup`, then the story's `story_setup`, reboots with `vm_reboot`, sets `timeout: no` in `/boot/EFI/limine/limine.conf`, runs `story_film`, then `demo_frame_plan 1 3 <frames.txt >plan.ffconcat`, `demo_encode`, writes `assets/demo/<story>.gif`, stops the VM, and removes `RUN_DIR` on success (keeps it on failure, like `run.sh`).
-
-`demo_setup` (in lib.sh, unfilmed, over SSH as root), in this order:
-1. `limen init --cmdline "<the macro init would use> fbcon=font:TER16x32 quiet"`: today's `/proc/cmdline` without `BOOT_IMAGE=` and `initrd=`, plus the two parameters. `console=ttyS0,115200` stays, so boot messages go to the serial log.
-2. `void_install_snapshot_support` (dracut snippet, plugin, kernel hook, initramfs rebuild).
-3. In limine.conf: delete the image's `/Void Linux (hand-written)` entry, add `term_font_scale: 2x2` to the global options, then `limen sync`.
-4. `tester`: login shell `/bin/bash`, `/etc/sudoers.d/demo` with `tester ALL=(ALL) NOPASSWD: ALL`, a `~/.bash_profile` that sources `~/.bashrc` and runs `clear`, a `~/.bashrc` with `PS1='\[\e[1;32m\]tester@void\[\e[0m\]:\w\$ '` and a `PROMPT_COMMAND` that increments the counter in `/dev/shm/demo-prompt`.
-5. Autologin: `GETTY_ARGS="--autologin tester --noclear"` in `/etc/sv/agetty-tty1/conf`.
-6. `rg`: copy the host's `/usr/bin/rg` to `/usr/local/bin/rg`, and the host's `libpcre2-8.so.0` to `/usr/local/lib/` with `ldconfig` if the guest lacks it. `rg --version` must run as `tester`.
-7. `/etc/xbps.d/90-demo.conf` with `repository=/opt/limen-test/repo`, so `xbps-install -y linux6.12` works without `-R` and without warnings.
-
-`stories/kernels.sh`: `story_setup` does nothing more. `story_film`: camera on, type `cat /etc/os-release | rg NAME`, `limen list` (`sudo limen list` if the unprivileged one prints the snapshots permission line), `sudo xbps-install -y linux6.12`, `limen list` again, `sudo reboot`, each followed by `demo_wait_prompt` except the reboot. Camera off, `demo_wait_menu`, camera on, open the "Void Linux (other kernels)" folder so 6.12 shows, hold 3 s, camera off.
-
-`stories/snapshots.sh`: `story_setup` does nothing more. `story_film`: camera on, type `cat /etc/os-release | rg NAME`, `sudo snapper create -d "before update"`, `sudo limen list`, `sudo reboot`. Camera off, `demo_wait_menu`, camera on, open "Void Linux snapshots", select the snapshot, Enter. Camera off, `demo_wait_prompt`, camera on, type `sudo limen list`, `sudo limen rollback`, wait until the screen stops changing for 1 s (the `[y/N]` question), type `y` and Enter, `demo_wait_prompt`, hold 3 s, camera off.
-
-Which Limine keys open a folder and boot an entry: find out on the first recording.
-
-- [ ] **Step 7: Add the recipe** in `test/vm/vm.just`:
-
-```just
-[arg('story', help='Story to film: kernels or snapshots')]
-[doc('film a demo GIF in the Void image into assets/demo')]
-[no-cd]
-demo story:
-    {{ quote(source_directory()) }}/demo/record.sh {{ story }}
-```
-
-And in `test/vm/README.md`, a short section: what `just vm demo <story>` does, that it needs the Void image, `ffmpeg` and `socat`, and that it runs by hand, never in CI.
-
-- [ ] **Step 8: Lint and commit**
-
-Run: `just lint`. Expected: passes (shellcheck, shfmt, recipe lint).
-```bash
-git add test/vm/demo test/vm/tests/demo_test.sh test/vm/lib.sh test/vm/vm.just test/vm/README.md
-git commit -m "test: film demo GIFs of the Void image"
-```
-
-### Task 7: Record the two GIFs
+### Task 6: Record the two GIFs
 
 **Files:**
 - Create: `assets/demo/kernels.gif`, `assets/demo/snapshots.gif`
-- Modify: `test/vm/demo/` (only what the first recordings show is needed)
+- Throwaway, never committed: the recorder, in `/tmp/claude-1000/s/253147504352/scratchpad/demo/`
 
 **Interfaces:**
-- Consumes: `just vm demo <story>` (task 6).
-- Produces: the two GIFs, which the README embeds (task 8).
+- Consumes, read-only: `vm_image_dir`, `vm_image_ready`, `vm_free_port`, `vm_wait_ssh`, `vm_ok`, `vm_run`, `vm_copy_in`, `vm_reboot`, `vm_stop`, `console_tail` (test/vm/lib.sh), `void_install_snapshot_support`, `void_kernel_version` (test/vm/void/lib.sh).
+- Produces: the two GIFs, which the README embeds (task 7).
 
-- [ ] **Step 1: Record the kernels story**
+The recorder is throwaway code (the user: "we don't need to keep any code/just recipe/script for capturing the GIFs"). No tests, no just recipe, no change to the repository but the two GIFs. It sources the harness libraries without changing them and starts QEMU itself, with `vm_start`'s arguments plus `-monitor unix:$RUN_DIR/monitor.sock,server,nowait`, the default `-display none` (the std VGA is there for `screendump`). The Void image `out/vm/void-80fc17253d0c` is built.
 
-Run: `just vm demo kernels` (the Void image `out/vm/void-80fc17253d0c` is built). On failure, read the kept `RUN_DIR`'s frames and `serial.log`, fix the recorder, and run again.
+- [ ] **Step 1: Write the recorder**
 
-- [ ] **Step 2: Look at it**
+What it needs to do, the how is yours:
+- **Boot and setup, unfilmed, over SSH as root:** build limen with `zig build -Doptimize=ReleaseSafe`, copy `zig-out/bin/limen` to `/usr/local/bin/limen` and `dist/` to `/root/limen-dist` (as `run.sh`'s `boot_guest` does), then:
+  1. `limen init --cmdline "<today's /proc/cmdline without BOOT_IMAGE= and initrd=> fbcon=font:TER16x32 quiet"`. `console=ttyS0,115200` stays, so boot messages go to the serial log, not the screen.
+  2. `void_install_snapshot_support` (dracut snippet, plugin, kernel hook, initramfs rebuild).
+  3. In `/boot/EFI/limine/limine.conf`: delete the image's `/Void Linux (hand-written)` entry, add `term_font_scale: 2x2` to the global options, `limen sync`.
+  4. `tester`: login shell `/bin/bash`, `/etc/sudoers.d/demo` with `tester ALL=(ALL) NOPASSWD: ALL`, a `~/.bash_profile` that sources `~/.bashrc` and runs `clear`, a `~/.bashrc` with `PS1='\[\e[1;32m\]tester@void\[\e[0m\]:\w\$ '` and a `PROMPT_COMMAND` that bumps a counter in `/dev/shm/demo-prompt`, so the recorder can tell a command finished.
+  5. Autologin: `GETTY_ARGS="--autologin tester --noclear"` in `/etc/sv/agetty-tty1/conf`.
+  6. `rg`: the host's `/usr/bin/rg` to `/usr/local/bin/rg`, and the host's `libpcre2-8.so.0` to `/usr/local/lib/` with `ldconfig` if the guest lacks it. `rg --version` must run as `tester`.
+  7. `/etc/xbps.d/90-demo.conf` with `repository=/opt/limen-test/repo`, so `xbps-install -y linux6.12` works without `-R` and without warnings.
+  8. Reboot (`vm_reboot`), then set `timeout: no` in limine.conf, so the filmed menus show no countdown.
+- **Typing:** QEMU `sendkey` through the monitor, one key per character at about 80 ms with a little jitter, `ret` for Enter. Limine's keys about 400 ms apart. Which keys open a folder and boot an entry: find out on the first recording.
+- **Camera:** `screendump <file> -f png` about 10 times a second while it runs. It stops after the Enter of `sudo reboot` and starts again once Limine's menu is up (watch the serial log written after the reboot, Limine has `serial: yes`), and stops after the Enter that boots an entry until the prompt counter moves. So the TianoCore logo and the boot never appear.
+- **Timing in the GIF:** a frame lasts until the next one of the same camera run, the time the camera was off is dropped, a stretch of identical frames (dracut building an initramfs, for one) is held at most 1 s, and the last frame is held 3 s.
+- **Encoding:** ffmpeg from the frames with their durations, `palettegen` and `paletteuse=dither=none:diff_mode=rectangle`, `-loop 0`, written to `assets/demo/<story>.gif`.
+- **Kernels story:** type `cat /etc/os-release | rg NAME`, `limen list` (`sudo limen list` if the unprivileged one prints the snapshots permission line), `sudo xbps-install -y linux6.12`, `limen list` again, `sudo reboot`. In Limine's menu, open the "Void Linux (other kernels)" folder so 6.12 shows, hold 3 s.
+- **Snapshots story:** type `cat /etc/os-release | rg NAME`, `sudo snapper create -d "before update"`, `sudo limen list`, `sudo reboot`. In Limine's menu, open "Void Linux snapshots", select the snapshot, Enter. After the boot, type `sudo limen list`, `sudo limen rollback`, wait until the screen stops changing for 1 s (the `[y/N]` question), type `y` and Enter, wait for the prompt, hold 3 s.
+- QEMU never outlives the recorder, also on failure or Ctrl-C.
 
-Extract the frames and open a few with the Read tool: the os-release line, the `xbps-install` output, the first frame after the cut (Limine's menu, no TianoCore logo, no boot messages), the opened folder with 6.12, and the last frame.
-Run:
+- [ ] **Step 2: Record the kernels story and look at it**
+
+Run the recorder for `kernels`. On failure, read its frames and serial log, fix it, run again. Then extract the frames and open a few with the Read tool: the os-release line, the `xbps-install` output, the first frame after the cut (Limine's menu, no TianoCore logo, no boot messages), the opened folder with 6.12, and the last frame.
 ```bash
 d=/tmp/claude-1000/s/253147504352/scratchpad/frames-kernels; rm -rf "$d"; mkdir -p "$d"
 ffmpeg -v error -i assets/demo/kernels.gif "$d/%04d.png"
@@ -443,25 +361,25 @@ magick identify assets/demo/kernels.gif | wc -l
 stat -c %s assets/demo/kernels.gif
 ffprobe -v error -show_entries format=duration -of csv=p=0 assets/demo/kernels.gif
 ```
-Expected: more than 1 frame, at most 3145728 bytes, 20 to 35 seconds. If bigger, add `scale=960:-1:flags=lanczos` to `demo_encode`'s filter and record again. If longer, lower the max hold or the typing pause.
+Expected: more than 1 frame, at most 3145728 bytes, 20 to 35 seconds. If bigger, scale to 960 wide with `scale=960:-1:flags=lanczos` and record again. If longer, lower the hold or the typing pause.
 
-- [ ] **Step 3: Record and check the snapshots story** the same way, into `frames-snapshots`: `just vm demo snapshots`. The frames to look at: the snapshot line in `sudo limen list`, the menu with the snapshot folder open, the first frame after the snapshot boot (a clean prompt), `booted   snapshot 1` in `sudo limen list`, the rollback plan and its closing message.
+- [ ] **Step 3: Record the snapshots story and look at it** the same way, into `frames-snapshots`. The frames to look at: the snapshot line in `sudo limen list`, the menu with the snapshot folder open, the first frame after the snapshot boot (a clean prompt), `booted   snapshot 1` in `sudo limen list`, the rollback plan and its closing message.
 
-- [ ] **Step 4: Lint and commit**
+- [ ] **Step 4: Commit the GIFs only**
 
-Run: `just lint`.
+Run: `git status --short`. Expected: only `assets/demo/` is new, nothing else changed.
 ```bash
-git add assets/demo test/vm/demo
+git add assets/demo
 git commit -m "docs: record the kernels and snapshots demo GIFs"
 ```
 
-### Task 8: Rewrite README.md
+### Task 7: Rewrite README.md
 
 **Files:**
 - Modify: `README.md` (rewrite)
 
 **Interfaces:**
-- Consumes: the eight docs pages (tasks 1 to 4), `assets/demo/*.gif` (task 7), the anchors in Global Constraints.
+- Consumes: the eight docs pages (tasks 1 to 4), `assets/demo/*.gif` (task 6), the anchors in Global Constraints.
 
 - [ ] **Step 1: Write the header**, exactly this, replacing lines 1 to 8 of today's README (the AI:W badge moves into the row):
 
@@ -523,7 +441,7 @@ git add README.md
 git commit -m "docs: rewrite the README as an introduction with demo GIFs"
 ```
 
-### Task 9: SPEC and harness pointers, and the final check
+### Task 8: SPEC and harness pointers, and the final check
 
 **Files:**
 - Modify: `docs/SPEC.md` (lines 14, 198, 225, 244, 261, 270, 276, 1003, 1151, 1315, 1627, 1642, 1889, 2463, 2475, 2561, 2632, 2775 as of `main`)

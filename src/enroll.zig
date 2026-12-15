@@ -362,6 +362,7 @@ test "switch on: a signed package leaves a current binary alone and lands unsign
     const current = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v2", .{ .enrolled = "final\n" }, true), test_conf);
     const current_updates = [_]plan_types.EfiBinary{testUpdate(current, package)};
     try testing.expectEqualDeep(Planned{}, (try plan(arena, testInput(true, &.{current}, &current_updates))).ok);
+    try testing.expect(try pairing(arena, true, &.{current}, current_updates[0]) == .current);
 
     const old = try testBinary(arena, "EFI/BOOT/BOOTX64.EFI", try image(arena, "v1", .{ .enrolled = "final\n" }, true), test_conf);
     const old_updates = [_]plan_types.EfiBinary{testUpdate(old, package)};
@@ -640,7 +641,8 @@ fn expectPairingFollowsPlan(arena: Allocator, input_value: Input, planned: Plann
     }
 }
 
-/// Invariant 8: a run after this plan landed, with its binaries signed where they were, writes no binary.
+/// Invariant 8: a run after this plan landed, with its binaries signed where they were, writes no binary, and verify
+/// then finds each of them current.
 fn expectNothingLeftToWrite(arena: Allocator, input_value: Input, planned: Planned) !void {
     var landed: std.ArrayList(plan_types.LimineBinary) = .empty;
     for (input_value.limine) |binary| {
@@ -660,6 +662,7 @@ fn expectNothingLeftToWrite(arena: Allocator, input_value: Input, planned: Plann
     again.final_conf = null;
     const replanned = (try plan(arena, again)).ok;
     try testing.expectEqual(@as(usize, 0), replanned.interim.len + replanned.final.len);
+    try expectPairingFollowsPlan(arena, again, replanned);
 }
 
 fn expectEnrolledForText(input_value: Input, planned: Planned) !void {

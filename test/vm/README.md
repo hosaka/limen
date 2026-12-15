@@ -209,6 +209,13 @@ The Void scenarios are in `test/vm/void/scenarios/`:
 - `secure-boot-off`: with the binary enrolled and `secure_boot` off, the kernel hook refuses the entry of a new
   kernel, which would break the enrolled hash, and leaves `limine.conf` and the binary as they were, so the VM still
   boots.
+- `secure-boot-turn-off`: after the Secure Boot setup, Secure Boot goes off through `sbctl reset`, which stands in for
+  the firmware's setting. The binary is replaced with a plain copy of the packaged one through a new file and a rename
+  and taken out of sbctl's database, and with `secure_boot` off, `limen sync` names the kernels' own files without a
+  hash and deletes their store copies. The VM boots, `limen verify` finds no problems, and the next limine update
+  reaches the binary. After a second setup, the binary is replaced with a signed copy of the packaged one instead, and
+  the VM boots the same entries with Secure Boot enforced, while a limine update leaves the signed binary as it was,
+  with a warning.
 
 The Arch scenarios are in `test/vm/arch/scenarios/`:
 

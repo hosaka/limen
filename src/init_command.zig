@@ -107,7 +107,7 @@ fn initLocked(ctx: *const Context, target: state.Target, conf: state.Conf, env: 
     execute_mod.execute(ctx.io, ctx.arena, target, conf, written, &staged, &failure) catch {
         report.printBinaryWrites(ctx, target, .done, binaries.final[0..failure.binaries_published]);
         // A sync refuses a limine.conf without the kernels block, so only init enrolls the binaries again.
-        return report.failWrite(ctx, outcome, conf, failure, .{ .again = ", run limen init again" });
+        return report.failWrite(ctx, outcome, conf, failure, .{ .again = "limen init" });
     };
     report.printBinaryWrites(ctx, target, .done, binaries.final);
 

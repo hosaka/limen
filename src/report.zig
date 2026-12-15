@@ -131,11 +131,24 @@ pub fn failRead(ctx: *const Context, outcome: *Outcome, err: anyerror, failure: 
     return outcome.fail(ctx, "{s}", .{readFailureMessage(ctx, err, failure)});
 }
 
+/// Says why Limine stops at the next boot when a binary enrolled for the new limine.conf landed without it.
+pub const binaries_ahead_text = "a Limine binary is enrolled for the limine.conf that was not written, which stops Limine at the next boot";
+
+/// What the message of a failed run ends with: `failure_suffix`, then the run again it asks for, if any.
+fn failureEnd(arena: Allocator, preface: Preface, binaries_ahead: bool) []const u8 {
+    if (binaries_ahead) {
+        const before_rebooting = ", and " ++ binaries_ahead_text ++ ", run ";
+        return std.mem.concat(arena, u8, &.{ preface.failure_suffix, before_rebooting, preface.again, " again before rebooting" }) catch
+            preface.failure_suffix;
+    }
+    if (preface.always_again) {
+        return std.mem.concat(arena, u8, &.{ preface.failure_suffix, ", run ", preface.again, " again" }) catch preface.failure_suffix;
+    }
+    return preface.failure_suffix;
+}
+
 pub fn failWrite(ctx: *const Context, outcome: *Outcome, conf: state.Conf, failure: execute_mod.Failure, preface: Preface) Exit {
-    const suffix = if (failure.binaries_ahead)
-        std.mem.concat(ctx.arena, u8, &.{ preface.failure_suffix, preface.again }) catch preface.failure_suffix
-    else
-        preface.failure_suffix;
+    const suffix = failureEnd(ctx.arena, preface, failure.binaries_ahead);
     if (failure.deleting) {
         const conf_state = if (failure.interim)
             std.fmt.allocPrint(ctx.arena, "was updated without {s}", .{preface.withheld}) catch "was updated"
@@ -363,9 +376,11 @@ pub const Preface = struct {
     failure_suffix: []const u8 = "",
     /// What a conf updated between the two phases lacks.
     withheld: []const u8 = "the new entries",
-    /// Put after `failure_suffix` when a failure leaves a Limine binary enrolled for a limine.conf text that did not
-    /// land, which stops the next boot, for the run that enrolls it again.
-    again: []const u8 = ", run limen sync again",
+    /// The command that enrolls the Limine binaries again, which the message asks to run before rebooting when a
+    /// failure leaves one enrolled for a limine.conf text that did not land.
+    again: []const u8 = "limen sync",
+    /// The message asks to run `again` after any failure, not only one that leaves a binary ahead of limine.conf.
+    always_again: bool = false,
 };
 
 /// The verbose lines, before anything is printed or changed.
@@ -1267,7 +1282,7 @@ test "a binary that could not be prepared says why and that nothing was changed"
     }
 }
 
-test "a binary enrolled ahead of limine.conf asks for the run that enrolls it again" {
+test "a binary enrolled ahead of limine.conf says that Limine stops and asks for the run that enrolls it again" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1277,14 +1292,35 @@ test "a binary enrolled ahead of limine.conf asks for the run that enrolls it ag
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const conf: state.Conf = .{ .dir = tmp.dir, .name = "limine.conf", .display = "/boot/limine.conf", .esp_path = "limine.conf" };
-    var failure = std.mem.zeroInit(execute_mod.Failure, .{ .path = "/boot/limine.conf", .err = error.NoSpaceLeft });
-    failure.binaries_ahead = true;
-    var outcome: Outcome = .{};
-    _ = failWrite(&ctx, &outcome, conf, failure, .{});
-    try testing.expectEqualStrings(
-        "limen: could not write /boot/limine.conf: no space left on the device, /boot/limine.conf is unchanged, run limen sync again\n",
-        err.written(),
-    );
+    const cause = "limen: could not write /boot/limine.conf: no space left on the device, /boot/limine.conf is unchanged";
+    const ahead = ", and a Limine binary is enrolled for the limine.conf that was not written, which stops Limine at the next boot";
+    const restored = ", restored /boot/vmlinuz-6.18.60_1 already";
+    const Case = struct { preface: Preface, ahead: []const u8, behind: []const u8 };
+    const cases = [_]Case{
+        .{ .preface = .{}, .ahead = ahead ++ ", run limen sync again before rebooting", .behind = "" },
+        .{ .preface = .{ .again = "limen init" }, .ahead = ahead ++ ", run limen init again before rebooting", .behind = "" },
+        .{
+            .preface = .{ .failure_suffix = restored, .again = "limen restore-kernels 4" },
+            .ahead = restored ++ ahead ++ ", run limen restore-kernels 4 again before rebooting",
+            .behind = restored,
+        },
+        .{
+            .preface = .{ .again = "limen verify --repair", .always_again = true },
+            .ahead = ahead ++ ", run limen verify --repair again before rebooting",
+            .behind = ", run limen verify --repair again",
+        },
+    };
+    for (cases) |case| {
+        for ([_]bool{ true, false }) |binaries_ahead| {
+            err.clearRetainingCapacity();
+            var failure = std.mem.zeroInit(execute_mod.Failure, .{ .path = "/boot/limine.conf", .err = error.NoSpaceLeft });
+            failure.binaries_ahead = binaries_ahead;
+            var outcome: Outcome = .{};
+            _ = failWrite(&ctx, &outcome, conf, failure, case.preface);
+            const end = if (binaries_ahead) case.ahead else case.behind;
+            try testing.expectEqualStrings(try std.mem.concat(arena, u8, &.{ cause, end, "\n" }), err.written());
+        }
+    }
 }
 
 test "an enrolled binary that reads another limine.conf is warned about" {

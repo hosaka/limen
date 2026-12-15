@@ -179,7 +179,7 @@ fn restorePreface(arena: Allocator, target: state.Target, num: u32, planned: res
         }),
         .log = log,
         .failure_suffix = try restoredAlready(arena, restored),
-        .again = try std.fmt.allocPrint(arena, ", run limen restore-kernels {d} again", .{num}),
+        .again = try std.fmt.allocPrint(arena, "limen restore-kernels {d}", .{num}),
     };
 }
 

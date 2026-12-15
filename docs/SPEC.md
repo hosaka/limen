@@ -559,11 +559,12 @@ Unlike the leftovers in `<esp>/limen/` ([invariant 10](#121-safety-invariants)),
 not end in `.efi`, so no run takes it for a Limine binary ([section 6.4](#64-efi-binaries)), and it only holds the
 space of its file until it is deleted by hand.
 
-A failure between a binary's rename and limine.conf's leaves a binary Limine stops at. The message then ends with the
-command that enrolls the binary for the text on the ESP. That is `run limen sync again` for `sync`, `capture`,
-`eliminate`, the kernel hook and the snapper plugin. `init`, `restore-kernels` and `verify --repair` name themselves
-instead, as in `run limen restore-kernels 4 again`, and the rollback commands name theirs
-([section 8.11](#811-rolling-back)).
+A failure between a binary's rename and limine.conf's leaves a binary Limine stops at. The message then says so and
+ends with the command that enrolls the binary for the text on the ESP, to run before rebooting:
+`could not sync /boot/EFI/limine/limine_x64.efi after writing it: input/output error, /boot/EFI/limine/limine.conf is unchanged, and a Limine binary is enrolled for the limine.conf that was not written, which stops Limine at the next boot, run limen sync again before rebooting`.
+That command is `limen sync` for `sync`, `capture`, `eliminate`, the kernel hook and the snapper plugin. `init`,
+`restore-kernels` and `verify --repair` name themselves instead, as in `run limen restore-kernels 4 again before
+rebooting`, and the rollback commands name theirs ([section 8.11](#811-rolling-back)).
 
 **After a power cut between the renames.** A power cut in that moment leaves the binaries enrolled for the new text
 and limine.conf at the old one. Limine stops at the next boot with `!!! CHECKSUM MISMATCH FOR CONFIG FILE !!!`, so the
@@ -1330,9 +1331,9 @@ names is deleted, unless the new limine.conf, a record or the rollback marker na
 writes in the same run as well. The Limine binaries are enrolled for the new text, and signed where they are signed
 ([section 6.4](#64-efi-binaries)). They are prepared before the first copy, with limine.conf's new text and its
 backup ([section 6.3](#63-writing)), so a failure there, signing included, stops the run with nothing changed. A
-failure after an enrolled binary landed and before limine.conf did ends with `run limen restore-kernels N again`, which
-enrolls it for the text on the ESP. The restored files match the record by then, so that run needs no `--force`. sync
-would not do, as it refuses in a snapshot boot.
+failure after an enrolled binary landed and before limine.conf did says that Limine stops at the next boot and ends
+with `run limen restore-kernels N again before rebooting`, which enrolls it for the text on the ESP. The restored files
+match the record by then, so that run needs no `--force`. sync would not do, as it refuses in a snapshot boot.
 
 Each copy is staged in `<esp>/limen/store/` and verified like a store copy
 ([section 8.4](#84-capture-and-eliminate)): it is written under a temporary name while it is hashed, synced, read

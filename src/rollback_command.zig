@@ -384,9 +384,6 @@ fn standing(arena: Allocator, num: u32, conf_display: []const u8, binaries_ahead
     return text.written();
 }
 
-/// Says why Limine stops at the next boot when a binary enrolled for the new limine.conf landed without it.
-const binaries_ahead_text = "a Limine binary is enrolled for the limine.conf that was not written, which stops Limine at the next boot";
-
 /// The step a failed rollback leaves to a command, in snapshot `num`'s boot, or before the reboot when Limine would stop
 /// at it.
 fn writeNextStep(w: *Io.Writer, num: u32, binaries_ahead: bool, comptime command_fmt: []const u8, command_args: anytype) Io.Writer.Error!void {
@@ -395,7 +392,7 @@ fn writeNextStep(w: *Io.Writer, num: u32, binaries_ahead: bool, comptime command
 }
 
 fn writeBeforeReboot(w: *Io.Writer, comptime command_fmt: []const u8, command_args: anytype) Io.Writer.Error!void {
-    try w.print(", and " ++ binaries_ahead_text ++ ", run " ++ command_fmt ++ " before rebooting", command_args);
+    try w.print(", and " ++ report.binaries_ahead_text ++ ", run " ++ command_fmt ++ " before rebooting", command_args);
 }
 
 /// How a failed run left the roots and the Limine binaries after the exchange.
@@ -635,7 +632,7 @@ fn finishPrefaces(
         try done.print(arena, "limen: deleted the old root {s}\n", .{root_names.old});
         try deleted.append(arena, try std.fmt.allocPrint(arena, "the old root {s}", .{root_names.old}));
     }
-    const again = ", run 'limen rollback --finish' again";
+    const again = "'limen rollback --finish'";
     if (deleted.items.len == 0) {
         const nothing = "limen: nothing to finish\n";
         return .{ .preface = .{ .planned = nothing, .done = nothing, .log = "nothing to finish", .again = again }, .old_root_kept = old_root_kept };
@@ -2124,7 +2121,7 @@ test "finishing names every deleted file and the old root" {
     );
     try testing.expectEqualStrings(kernel_lines ++ "limen: deleted the old root /@.old\n", all.preface.done);
     try testing.expectEqualStrings("deleted vmlinuz-6.18.67_1, initramfs-6.18.67_1.img, vmlinuz-6.18.66_1 and the old root /@.old", all.preface.log);
-    try testing.expectEqualStrings(", run 'limen rollback --finish' again", all.preface.again);
+    try testing.expectEqualStrings("'limen rollback --finish'", all.preface.again);
     try testing.expectEqualStrings(kernel_lines, all.old_root_kept.done);
     try testing.expectEqualStrings("deleted vmlinuz-6.18.67_1, initramfs-6.18.67_1.img and vmlinuz-6.18.66_1", all.old_root_kept.log);
     try testing.expectEqualStrings("deleted vmlinuz-6.18.66_1", (try finishPrefaces(arena, target, names, kernels[1..], false)).preface.log);
@@ -2138,7 +2135,7 @@ test "finishing names every deleted file and the old root" {
     try testing.expectEqualStrings("limen: nothing to finish\n", nothing.planned);
     try testing.expectEqualStrings("limen: nothing to finish\n", nothing.done);
     try testing.expectEqualStrings("nothing to finish", nothing.log);
-    try testing.expectEqualStrings(", run 'limen rollback --finish' again", nothing.again);
+    try testing.expectEqualStrings("'limen rollback --finish'", nothing.again);
 }
 
 test "an old root that cannot be deleted leaves the changes on the ESP reported" {

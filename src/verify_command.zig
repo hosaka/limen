@@ -341,9 +341,8 @@ fn restorePreface(arena: Allocator, target: state.Target, restores: []const plan
         .done = done.written(),
         .log = log.written(),
         .withheld = "the entries it was repairing",
-        .failure_suffix = ", run limen verify --repair again",
-        // The repair run enrolls them again too.
-        .again = "",
+        .again = "limen verify --repair",
+        .always_again = true,
         .log_suffix = if (left == 0) "" else try std.fmt.allocPrint(arena, ", {d} {s} left", .{ left, if (left == 1) "problem" else "problems" }),
     };
 }

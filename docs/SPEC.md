@@ -56,8 +56,7 @@ conventions in [`AGENTS.md`](../AGENTS.md).
    booted into a snapshot except by an explicit recovery command.
 4. **Small and auditable.** One static binary, Zig standard library only, no runtime dependencies (no JVM,
    no shelling out to `snapper`, `b2sum`, `btrfs` or `rsync`). The one exception is sbctl, run only with
-   `secure_boot = yes` to sign a Limine binary limen rewrites ([section 6.4](#64-efi-binaries)). The whole tool
-   should stay in the low thousands of lines.
+   `secure_boot = yes` to sign a Limine binary limen rewrites ([section 6.4](#64-efi-binaries)).
 5. **Idempotent.** Every mutating command rebuilds its output from on-disk state, so running it twice changes
    nothing the second time, and a missed trigger is repaired by the next `limen sync`.
 6. **Distribution-neutral.** No names, paths or defaults of a distribution in the binary. What differs between
@@ -98,7 +97,7 @@ intentionally different.
 | Upstream | Size | What limen takes from it |
 |---|---|---|
 | [limine-entry-tool](https://gitlab.com/Zesko/limine-entry-tool) (commit `5e6be0c`, 2026-11-15) | ~3,600 lines Java, ~2,100 lines shell | Kernel entries, BLAKE2 verification hashes on paths, limine.conf backup before writes, copying the EFI binary from the limine package, the firmware entry scan (`limine-scan`), config enrollment with signing by sbctl. |
-| [limine-snapper-sync](https://gitlab.com/Zesko/limine-snapper-sync) (commit `f9fc658`, 2026-11-28) | ~6,060 lines Java, ~1,000 lines shell | Snapshot entries, kernel/initramfs store on the ESP with deduplication by hash, space limit, the snapper plugin actions, booting snapshots with an overlay, restoring kernels. |
+| [limine-snapper-sync](https://gitlab.com/Zesko/limine-snapper-sync) (commit `f9fc658`, 2026-11-28) | ~6,060 lines Java, ~1,000 lines shell | Snapshot entries, kernel/initramfs store on the ESP with deduplication by hash, space limit, the snapper plugin actions, booting snapshots with an overlay, restoring kernels, rolling back with the replace method of `limine-snapper-restore`. |
 
 Files worth reading, relative to each repository root:
 
@@ -171,6 +170,10 @@ into it and what it needs from the user. The facts marked **verified** were read
 
 Every system needs:
 
+- x86_64. limen is built, released and tested for x86_64 Linux only (`.forgejo/scripts/package.sh` builds with
+  `-Dtarget=x86_64-linux`), the free-space check declares the x86_64 `struct statfs`
+  ([section 4.1](#41-standard-library-pointers-verified-against-the-0171-source)), and the `pkgbase` layout reads a
+  kernel's version from the x86 boot header ([section 7](#7-kernel-entries)).
 - UEFI, with Limine as the boot loader. limen updates the Limine binaries on the ESP, but never installs Limine or
   writes an EFI variable ([non-goals](#non-goals)).
 - A FAT ESP that holds the kernels, their initramfs images and limine.conf, mounted at `/boot` unless `esp` names
@@ -184,9 +187,11 @@ Each of these features needs more:
 
 - **Snapshot entries:** `/` on btrfs, and snapper with its snapshots in a btrfs subvolume at `snapshots_dir`, by
   default `/.snapshots`, on the same file system ([section 8.1](#81-when-snapshot-support-is-active)). The initramfs
-  sets up the overlay for the read-only root ([section 8.6](#86-snapshot-command-line)), with dracut's snippet or
-  limen's mkinitcpio hook ([section 9.4](#94-installation)). The snapper plugin ([section 9.2](#92-snapper-plugin))
-  and the snapshots block in limine.conf complete it.
+  sets up the overlay for the read-only root ([section 8.6](#86-snapshot-command-line)), so it comes from dracut
+  with its `overlayfs` module, or from mkinitcpio with its `systemd` hook and limen's `limen-overlay` hook
+  ([section 9.4](#94-installation)). Other initramfs generators have no overlay variant
+  ([section 5.5](#55-distribution-specific-parts)). The snapper plugin ([section 9.2](#92-snapper-plugin)) and the
+  snapshots block in limine.conf complete it.
 - **Rollback:** the snapshots in a subvolume of their own, outside the root subvolume, and `${CMDLINE}` naming the root
   subvolume by path with `rootflags=subvol=` ([section 8.11](#811-rolling-back)).
 - **Secure Boot:** sbctl, with its keys enrolled in the firmware, the Limine binaries enrolled and signed as the
@@ -257,11 +262,13 @@ CachyOS is Arch with its own repositories, and limen works on it as on Arch, wit
   drop-in and the two packages removed, the kernels installed again so that mkinitcpio's own hook writes them to the
   ESP root, `/.snapshots` moved into a top-level `@snapshots`, then Arch's steps, and the installer's `default_entry`
   and `remember_last_entry` deleted, which `limen init` warns about. A Secure Boot setup from limine-entry-tool has an
-  enrolled binary, so `secure_boot = yes` comes before limen's first write to limine.conf
-  ([section 6.4](#64-efi-binaries)).
+  enrolled binary, so `secure_boot = yes` comes before limen's first write to limine.conf, and a `limen sync` after
+  the deletion enrolls the edited limine.conf ([section 6.4](#64-efi-binaries)).
 - **Tested** in the Arch VM image, whose scenarios `limine-binaries` and `rollback-nested-snapshots` cover the Limine
-  binaries and the move of `/.snapshots`. The README's CachyOS steps passed once on a local image built from
-  CachyOS's installer defaults ([section 13](#13-testing)).
+  binaries and the move of `/.snapshots`. CachyOS was checked once, on 2026-12-14, on a local image built from
+  CachyOS's installer defaults, where the scenarios `readme-setup` and `readme-rollback` passed without Secure Boot
+  ([section 13](#13-testing)). The README's CachyOS steps changed after that run: the snapshots move stops at the
+  first failing command, and the paragraph for a Secure Boot setup from limine-entry-tool came in.
 
 ### 3.5 Other distributions
 
@@ -2499,8 +2506,8 @@ sit next to the code of every feature. The golden cases are in
   ([section 8.1](#81-when-snapshot-support-is-active)): the golden cases `efi-cachyos-layout`,
   `verify-efi-cachyos-layout`, `capture-plain-snapshots-dir`, `sync-plain-snapshots-dir` and
   `rollback-snapshots-inside`, and a fuzz test of recognising a Limine binary. `limine-binaries` and
-  `rollback-nested-snapshots` in the Arch VM. The README's CachyOS steps passed once on a local CachyOS image
-  ([section 13](#13-testing)).
+  `rollback-nested-snapshots` in the Arch VM. `readme-setup` and `readme-rollback` passed once, on 2026-12-14, on a
+  local CachyOS image without Secure Boot ([section 3.4](#34-cachyos)).
 - **Secure Boot** (sections [6.3](#63-writing), [6.4](#64-efi-binaries), [7](#7-kernel-entries),
   [8.5](#85-space-guard-and-pruning) and [8.9](#89-restoring-kernels) to [8.11](#811-rolling-back)): the golden cases
   `secure-boot-*` and `verify-secure-boot-*`. Fuzz tests of the hash slot and the signature of a binary, the comparison

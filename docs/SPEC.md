@@ -307,7 +307,7 @@ Never use <https://ziglang.org/documentation/master/>, and don't trust snippets 
 | Syslog socket | `std.os.linux.socket`, `connect`, `sendto` | Raw `usize`, check with `std.os.linux.errno`. `SOCK.NONBLOCK` and `MSG.DONTWAIT` make a stalled receiver fail the send instead of blocking it. For `log = syslog` ([section 9.3](#93-logging)), isolated in `src/syslog.zig`. |
 | Sync a file system | `std.os.linux.syncfs(fd)` | Raw `usize`, refuses an `O_PATH` fd. |
 | btrfs ioctls | `std.os.linux.ioctl(fd, request, @intFromPtr(&args))`, `std.os.linux.IOCTL.IOW` and `IOWR` | Local `extern struct`s matching `include/uapi/linux/btrfs.h`, all in `src/btrfs.zig`. Not on an `O_PATH` fd: `Dir.openDir` with `.iterate = true` gives a real one. |
-| XML | none | Write the small extractor described in [section 8.3](#83-snapshot-metadata). |
+| XML | none | limen has a small extractor of its own, described in [section 8.3](#83-snapshot-metadata). |
 | Tests | `test "…" { … }` blocks, `std.testing` | `zig build test`. |
 
 ### 4.2 Dependency policy
@@ -498,8 +498,8 @@ Integration files in `dist/` are grouped the same way: by distribution or tool, 
 ### 6.1 Finding it
 
 Relative to the ESP (default `/boot`), the first existing file of `EFI/limine/limine.conf`,
-`EFI/BOOT/limine.conf`, `limine/limine.conf`, `limine.conf` (the same order as the current hook; Limine's own
-search order is in CONFIG.md, "Location of the config file"). The `limine_conf` config key overrides the
+`EFI/BOOT/limine.conf`, `limine/limine.conf`, `limine.conf` (Limine's own search order is in CONFIG.md,
+"Location of the config file"). The `limine_conf` config key overrides the
 search. If none exists the system does not boot with limine: hook entry points exit 0 silently, interactive
 commands fail.
 
@@ -870,13 +870,10 @@ running machine, not to a system mounted somewhere.
 
 ## 7. Kernel entries
 
-This is the behavior of today's `60-limine` hook, which the kernels block must reproduce.
-
 - **Discovery** (the kernel layout seam, [section 5.5](#55-distribution-specific-parts)), per layout:
   - `versioned`: every `<esp>/vmlinuz-<ver>` file whose version also has
-    `<root>/usr/lib/modules/<ver>/modules.builtin` (a vmlinuz without modules is skipped with a warning; this
-    is stricter than `60-limine`, which lists every vmlinuz). The initramfs `<esp>/initramfs-<ver>.img` is
-    optional, without it the entry has no `module_path`.
+    `<root>/usr/lib/modules/<ver>/modules.builtin` (a vmlinuz without modules is skipped with a warning). The
+    initramfs `<esp>/initramfs-<ver>.img` is optional, without it the entry has no `module_path`.
   - `pkgbase`, used when a modules directory with `modules.builtin` has a `pkgbase` file with a non-empty first line: every `<esp>/vmlinuz-<pkgbase>` file
     for which a modules directory with `modules.builtin` has that package in the first line of its `pkgbase`
     file. The kernel's version is read from the file's x86 boot header, because a modules directory of an older
@@ -892,7 +889,7 @@ This is the behavior of today's `60-limine` hook, which the kernels block must r
     `initramfs-<pkgbase>-fallback.img`, the `*-ucode.img` microcode images and every other file
     on the ESP are not kernels.
 - **Order:** newest first by version comparison equivalent to `sort -V`: split into runs of digits and
-  non-digits, compare digit runs numerically and the rest bytewise. Test at least `6.18.9_1 < 6.18.10_1`,
+  non-digits, compare digit runs numerically and the rest bytewise. The tests cover `6.18.9_1 < 6.18.10_1`,
   `6.18.67_1 < 6.18.67_2`, `6.12.60_1 < 6.18.1_1`.
 - **No kernels:** error, leave limine.conf unchanged (an empty block would leave nothing to boot).
 - **Rendering:** the newest kernel is a top-level entry titled with `title` (default: `PRETTY_NAME` from
@@ -1036,11 +1033,12 @@ Derive the btrfs path of snapshot N from `/proc/self/mountinfo` instead of hardc
 mount whose mount point is the longest prefix of `snapshots_dir`, take its root field (field 4) and append the
 rest of the path:
 
-- flat layout (this system): `/.snapshots` is its own mount with root `/@snapshots`, so snapshot N is
+- flat layout (the reference machine's): `/.snapshots` is its own mount with root `/@snapshots`, so snapshot N is
   `/@snapshots/N/snapshot`;
 - nested layout: `/.snapshots` sits inside the `/` mount with root `/@`, so it is `/@/.snapshots/N/snapshot`.
 
-Real lines from the target system (normal boot) for fixtures:
+Real lines from the reference machine ([appendix 17.9](#179-the-reference-machine)) in a normal boot, which the unit
+tests use, shortened, as fixtures:
 
 ```
 28 1 0:26 /@ / rw,noatime - btrfs /dev/nvme1n1p3 rw,compress=zstd:3,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/@
@@ -1067,7 +1065,7 @@ snapper writes `<snapshots_dir>/N/info.xml`, world-readable, for example:
 ```
 
 `type` is `single`, `pre` or `post` (`post` snapshots also have `<pre_num>`), `description`, `cleanup` and
-`userdata` are optional. `date` is UTC. There is no XML parser in std. Write a small extractor for the
+`userdata` are optional. `date` is UTC. There is no XML parser in std, so limen has a small extractor for the
 top-level elements `num`, `type`, `date`, `description` and `pre_num`, which decodes the five predefined
 entities and numeric character references, and ignores `userdata`. Invalid or missing `num`/`date` makes the
 snapshot invalid (warn, no entry), and so does a `num` that differs from the directory's name. Only a
@@ -1097,8 +1095,8 @@ For each N:
    only here: records of a type added to `skip_types` later stay until they are pruned or eliminated.
 2. Pick the kernel: the newest version that has `<esp>/vmlinuz-<ver>`, `<esp>/initramfs-<ver>.img` **and**
    `<snapshots_dir>/N/snapshot/usr/lib/modules/<ver>/modules.builtin`. The modules check runs against the
-   snapshot, not the live root, which also makes capturing an older existing snapshot by hand safe. Snapshot 2
-   on the target system, for example, only has modules for 6.12.68_1 and must be refused
+   snapshot, not the live root, which also makes capturing an older existing snapshot by hand safe. A snapshot 2
+   that only has modules for a kernel no longer on the ESP is refused
    (`snapshot 2 has no modules for a kernel on the ESP that has an initramfs`).
 3. Hash both source files with BLAKE2b-512, reading only. If `store/<prefix>` already exists with the same
    size, nothing is written to the store. This is the common case (an hourly timeline snapshot with an
@@ -1161,7 +1159,7 @@ pair plus dracut's temporary output), so limen reserves an absolute amount:
 
 - `reserve = auto` (default): 2 × (largest `vmlinuz-*` + largest `initramfs-*.img` in the ESP root). Every
   such file counts, an initramfs without a vmlinuz too. This matches linux-base's `50-bootsize` warning
-  threshold, so the warning stays quiet. With today's files that is ~262 MiB of 4 GiB.
+  threshold, so the warning stays quiet. On the reference machine it was ~262 MiB of 4 GiB on 2026-12-08.
 - `reserve = <MiB>` sets it explicitly.
 
 Planning, in this order:
@@ -1231,7 +1229,7 @@ literally. Start from the value of the `${CMDLINE}` macro and:
    empty), skipping tokens that are already present. `snapshot_cmdline_append` may not set `rootflags`: dracut
    reads the last one, which would replace the snapshot's.
 
-For this system: `root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rootflags=subvol=/@snapshots/4/snapshot rw loglevel=4 rd.overlay=1`.
+On the reference machine: `root=UUID=c3045f5e-0676-408b-a5f5-293f7803b1d8 rootflags=subvol=/@snapshots/4/snapshot rw loglevel=4 rd.overlay=1`.
 
 Why a full `rootflags=` is mandatory (**verified** in dracut 112): the host-only initramfs contains
 `rootflags=…,subvolid=256,subvol=/@,subvol=@` in `etc/cmdline.d/20-root-dev.conf`. dracut's `getarg`
@@ -1862,8 +1860,8 @@ snapshot boot end where the interrupted one would have: the first exchanges back
 second exchanges again without one. `--dry-run` behaves as for `rollback`.
 
 The README's [Rolling back to a snapshot](../README.md#rolling-back-to-a-snapshot) describes `limen rollback` and
-`--finish`, with their requirements and caveats. The commands of the manual procedure leave the README, and
-appendix 17.5 keeps them as the verified reference. One caveat: limen lives in the root subvolume, so after the
+`--finish`, with their requirements and caveats. Appendix 17.5 keeps the commands of the manual procedure as the
+verified reference. One caveat: limen lives in the root subvolume, so after the
 reboot the limen that runs, the kernel hook and the snapper plugin included, is the one snapshot N had. When N is
 older than `rollback`, update limen in the rolled-back system before running `--finish`.
 
@@ -2065,7 +2063,7 @@ it to `/var/log/snapper.log`. Every mutating run that takes the lock appends one
 (timestamp, command, outcome, e.g. "captured 4 (kernel 6.18.67_1, 0 new bytes)", "dropped 1, 2",
 "limine.conf unchanged"), also a plugin call that does not apply once it has the lock, with the reason (e.g.
 "snapshot 6 is a post snapshot, which skip_types leaves out, nothing was changed"). Warnings and errors also go
-to stderr. `/var/log` is its own subvolume here, so the log also survives a snapshot boot.
+to stderr. On the reference machine `/var/log` is its own subvolume, so the log also survives a snapshot boot.
 
 With `log = syslog` the line goes to `/dev/log` instead, as `<PRI>limen[PID]: <command>: <outcome>`. The facility
 is user, and the severity is info for a run that exits 0 and err for any other. There is no timestamp, because the
@@ -2114,7 +2112,7 @@ marker lines and macro to.
 
 ## 10. Command line interface
 
-A sketch to start from; refine names and output while implementing, but keep the shape.
+The commands and options in outline. `limen --help` prints the exact text.
 
 ```
 limen [options] <command> [arguments]
@@ -2181,7 +2179,7 @@ something exit 2 when stdin is not a terminal and `--yes` is not given ([section
 exits 0 also when it has nothing to print, and 1 when it cannot read the EFI variables
 ([section 6.5](#65-entries-for-other-systems)).
 
-Example `list` output on the target system after M2:
+Example `list` output:
 
 ```
 $ limen list
@@ -2310,8 +2308,8 @@ line, surrounding whitespace is trimmed, an unknown key is an error (exit 2), so
 # snapshot_cmdline_append =           # extra parameters for snapshot entries, after the overlay ones, no rootflags
 ```
 
-No default names a distribution. The target system names its macro `CMDLINE`, so its `/etc/limen.conf` only
-needs `skip_types = post`.
+No default names a distribution. The reference machine names its macro `CMDLINE`, so its `/etc/limen.conf` only
+needs `skip_types = post` ([appendix 17.6](#176-snapper-setup-for-the-reference-machine)).
 
 ## 12. Safety invariants, errors and locking
 
@@ -2389,7 +2387,7 @@ to 60 seconds with `tryLock` polling, then fail. Read-only commands (`list`, `ve
 Known gap: xbps has no pre-transaction hook, so a snapshot taken while dracut is still writing a new
 initramfs could capture a half-written file. Capture requires both files to exist, and hashing the source
 twice only catches a file that changes between the two reads, not one that is already truncated. This is rare
-enough to accept for now.
+enough to accept.
 
 ## 13. Testing
 
@@ -2418,11 +2416,10 @@ enough to accept for now.
   docs/superpowers/specs/2026-12-10-fuzzing-design.md.
 - **Hash compatibility:** a test that hashes a fixture file and compares against the digest from `b2sum`
   (recorded in the test).
-- **VM tests** in QEMU with UEFI (OVMF) and KVM. Each milestone's acceptance runs here, so experiments and reboots
-  never happen on the target machine, which switches to limen only after the acceptance passes. limen maintains its
-  own disk images, one per distribution or configuration variant. The first is Void, laid out like the target system
-  (FAT ESP at `/boot`, flat btrfs subvolumes, limine), with a second kernel package in a local repository inside the
-  image so kernel installs and removals work offline. The second is Arch, built from Arch's bootstrap tarball with
+- **VM tests** in QEMU with UEFI (OVMF) and KVM. Experiments and reboots happen here, never on the reference
+  machine. limen maintains its own disk images, one per distribution or configuration variant. The first is Void,
+  laid out like the reference machine (FAT ESP at `/boot`, flat btrfs subvolumes, limine), with a second kernel
+  package in a local repository inside the image so kernel installs and removals work offline. The second is Arch, built from Arch's bootstrap tarball with
   its pacman in a chroot, with a FAT ESP at `/boot`, a btrfs root in `@`, mkinitcpio, limine, snapper and snap-pac.
   snapper's config `root` for `/` sits on an `@snapshots` subvolume mounted at `/.snapshots`, and snap-pac takes no
   snapshot until a scenario turns it on. It runs a `linux` from the Arch Linux Archive that is older than the

@@ -939,7 +939,9 @@ root, with `EFI/limine/BOOTX64.EFI` as the example (**verified** in the test VM,
 
 A binary that stays signed is not updated with the switch off: a limine update leaves it as it is, with the warning of
 [section 6.4](#64-efi-binaries). Turning Secure Boot off later and putting a plain copy in its place, as above, ends
-that.
+that. Turning the switch on again takes the README's setup, which puts a fresh copy of the packaged binary in place
+before enrolling it, since enrolling the signed copy that step 1 leaves would break its signature, which sbctl does not
+sign over (**verified** in the same scenario).
 
 **Warning check:** while `/` is btrfs, the macro value must name the root subvolume by path, a `rootflags=` with a non-empty `subvol=` and no `subvolid=`. A `subvolid=` goes stale after a rollback just as the host-only initramfs's baked-in `subvolid=256` does (see [appendix 17.5](#175-manual-rollback-replace-method)), and only a `rootflags=` on the command line overrides it. The warning shows in `sync`, `kernel-hook` and `init`, on stderr only. It does not reach the log, `list` or the snapper plugin, and it is not given under `--root`.
 
@@ -2388,8 +2390,9 @@ enough to accept for now.
     sbctl was not found and changes no file on the ESP. With sbctl back, the sync signs and the VM boots.
   - `test/vm/void/scenarios/secure-boot-turn-off.sh`: the steps of turning `secure_boot` off
     ([section 7](#7-kernel-entries)). With Secure Boot staying on, the VM boots the kernel entries' plain paths from a
-    signed copy of the packaged Limine, which a limine update then leaves as it is, with the warning. With Secure Boot
-    off, which `sbctl reset` stands in for, a plain copy boots, and limen updates it again.
+    signed copy of the packaged Limine, which a limine update then leaves as it is, with the warning. The README's
+    setup then turns the switch on again from that signed copy, and the VM boots with the binary enrolled and signed.
+    With Secure Boot off, which `sbctl reset` stands in for, a plain copy boots, and limen updates it again.
   - `test/vm/arch/scenarios/secure-boot-pacman.sh`: with sbctl's pacman hook and snap-pac, reinstalling `limine`
     updates the binary, enrolls limine.conf and signs it. Reinstalling `mkinitcpio` rebuilds the initramfs through
     mkinitcpio's hook alone, and snap-pac's post snapshot has the kernels block name the rebuilt one before the

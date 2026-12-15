@@ -414,14 +414,16 @@ With Secure Boot on, the firmware starts Limine only when its binary is signed w
 To set it up:
 
 1. Make your own Secure Boot keys and enroll them in the firmware with sbctl, as [sbctl's README](https://github.com/Foxboron/sbctl) describes. Keep Microsoft's certificates (`sbctl enroll-keys -m`), which firmware such as a graphics card's option ROM may need. Windows with BitLocker may ask for its recovery key once the firmware's keys change, so have it at hand.
-2. Enroll the hash of limine.conf in each Limine binary that should boot with Secure Boot, then sign it. Enrolling changes the binary, so it comes first. For Limine at `EFI/limine/BOOTX64.EFI` with limine.conf next to it:
+2. For each Limine binary that should boot with Secure Boot, put a fresh copy of the packaged binary in its place, enroll the hash of limine.conf in it, then sign it. Enrolling changes bytes that a signature covers, so it needs a binary that is not signed yet and comes before signing. The copy goes through a new file and a rename, so that a power cut never leaves half a boot loader. For Limine at `EFI/limine/BOOTX64.EFI` with limine.conf next to it:
 
    ```sh
+   sudo cp /usr/share/limine/BOOTX64.EFI /boot/EFI/limine/BOOTX64.EFI.new
+   sudo mv /boot/EFI/limine/BOOTX64.EFI.new /boot/EFI/limine/BOOTX64.EFI
    sudo limine enroll-config /boot/EFI/limine/BOOTX64.EFI "$(sudo b2sum /boot/EFI/limine/limine.conf | cut -d ' ' -f 1)"
    sudo sbctl sign -s /boot/EFI/limine/BOOTX64.EFI
    ```
 
-   With CachyOS's layout, the binary is `/boot/EFI/limine/limine_x64.efi` and limine.conf is `/boot/limine.conf`.
+   With CachyOS's layout, the binary is `/boot/EFI/limine/limine_x64.efi` and limine.conf is `/boot/limine.conf`. The packaged binary is the same.
 3. Set `secure_boot = yes` in `/etc/limen.conf` and run `sudo limen sync`. It moves the kernel entries to the store copies, enrolls the new limine.conf and signs the binaries again.
 4. Reboot with Secure Boot turned on in the firmware.
 

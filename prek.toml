@@ -21,6 +21,20 @@ entry = "mise exec -- shfmt -d -i 2 -ci"
 types = ["shell"]
 
 [[repos.hooks]]
+id = "shellcheck-install"
+name = "shellcheck install scripts"
+language = "system"
+entry = "mise exec -- shellcheck -s bash"
+files = '\.install$'
+
+[[repos.hooks]]
+id = "shfmt-install"
+name = "shfmt install scripts"
+language = "system"
+entry = "mise exec -- shfmt -d -i 2 -ci -ln bash"
+files = '\.install$'
+
+[[repos.hooks]]
 id = "arbitre"
 name = "arbitre"
 language = "system"

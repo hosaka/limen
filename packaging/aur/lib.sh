@@ -1,0 +1,52 @@
+#!/bin/bash
+# Sourced; the helpers of the AUR packaging scripts.
+# shellcheck source=test/vm/log.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../test/vm/log.sh"
+tag=aur
+
+aur_version() {
+  local version
+  version=$(sed -n 's/^    \.version = "\(.*\)",$/\1/p' "$1")
+  [ -n "$version" ] || fail "no version in $1" || return
+  printf '%s\n' "$version"
+}
+
+# The result is built before anything is printed, so a failure leaves no half-filled file behind.
+aur_fill() {
+  local template=$1 pkgver=$2 pkgrel=$3 sha256=$4 placeholder content count
+  content=$(<"$template")
+  for placeholder in @PKGVER@ @PKGREL@ @SHA256@; do
+    count=$(grep -oF "$placeholder" <<<"$content" | wc -l)
+    [ "$count" -eq 1 ] || fail "$template has $count of $placeholder, expected 1" || return
+  done
+  content=${content//@PKGVER@/$pkgver}
+  content=${content//@PKGREL@/$pkgrel}
+  content=${content//@SHA256@/$sha256}
+  printf '%s\n' "$content"
+}
+
+# Reads the line and never sources the file, since it also reads the AUR clone's PKGBUILD.
+aur_field() {
+  local lines
+  lines=$(grep "^$2=" "$1" || :)
+  [ "$(grep -c . <<<"$lines")" -eq 1 ] || fail "$1 does not have exactly one $2= line" || return
+  printf '%s\n' "${lines#"$2"=}"
+}
+
+aur_source_url() {
+  (
+    # shellcheck disable=SC1090
+    . "$1"
+    # shellcheck disable=SC2154
+    printf '%s\n' "${source[0]#*::}"
+  )
+}
+
+aur_prepare() {
+  if [ -n "${ARCH_MIRROR_URL:-}" ]; then
+    # shellcheck disable=SC2016
+    printf 'Server = %s/$repo/os/$arch\n' "${ARCH_MIRROR_URL%/}" >/etc/pacman.d/mirrorlist
+  fi
+  pacman -Syu --noconfirm --needed git namcap zig
+  id builder >/dev/null 2>&1 || useradd -m builder
+}

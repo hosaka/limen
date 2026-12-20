@@ -111,10 +111,10 @@ generator=mkinitcpio
 has_overlay() {
   local listing
   if [ "$generator" = mkinitcpio ]; then
-    listing=$(lsinitcpio "$img")
+    listing=$(lsinitcpio "$img") || error "lsinitcpio could not read $img"
     grep -qx usr/lib/systemd/systemd-volatile-root <<<"$listing"
   else
-    listing=$(lsinitrd -m "$img")
+    listing=$(lsinitrd -m "$img") || error "lsinitrd could not read $img"
     grep -qx overlayfs <<<"$listing"
   fi
 }
@@ -164,12 +164,12 @@ pacman -S --noconfirm --needed dracut
 pacman -R --noconfirm mkinitcpio
 
 # Arch's dracut hook script rebuilds only for a kernel's pkgbase line, which is what a kernel upgrade gives it.
-rebuild_with_dracut_hook() {
+run_arch_dracut_script() {
   rm -f "$img"
   printf '%s\n' /usr/lib/modules/*/pkgbase | sed 's|^/||' | /usr/share/libalpm/scripts/dracut-install
 }
 
-rebuild_with_dracut_hook
+run_arch_dracut_script
 assert_no_overlay "after dracut built it without limen-dracut"
 rm -f "$img"
 

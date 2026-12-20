@@ -1,8 +1,12 @@
+[tool_alias]
+# not in the mise registry yet
+arbitre = "github:jdx/arbitre"
+
 [tools]
+arbitre = "3.0.0"
+changie = "1.27.0"
+jq = "1.8.2"
+just = "1.59.0"
 prek = "0.6.1"
-jactionlint = "2.7.1"
 shellcheck = "0.12.0"
 shfmt = "3.15.0"
-just = "1.59.0"
-jq = "1.8.2"
-changie = "1.27.0"

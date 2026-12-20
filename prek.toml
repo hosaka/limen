@@ -21,10 +21,10 @@ entry = "mise exec -- shfmt -d -i 2 -ci"
 types = ["shell"]
 
 [[repos.hooks]]
-id = "jactionlint"
-name = "jactionlint"
+id = "arbitre"
+name = "arbitre"
 language = "system"
-entry = "mise exec -- jactionlint -c .forgejo/jactionlint.yaml"
+entry = "mise exec -- arbitre -c .forgejo/arbitre.yaml"
 files = '^\.forgejo/workflows/.*\.ya?ml$'
 
 [[repos.hooks]]

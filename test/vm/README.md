@@ -288,7 +288,7 @@ A scenario is a bash file sourced after `test/vm/lib.sh` and `test/vm/<image>/li
 | Recipe | Runs |
 | --- | --- |
 | `just test` | `zig build test` and `test/vm/selftest.sh` |
-| `just lint` | every check: shellcheck, shfmt, jactionlint, `zig fmt`, the distro-name check and the recipe lint |
+| `just lint` | shellcheck, shfmt, arbitre, `zig fmt`, the distro-name check and the recipe lint |
 | `just vm build [image]` | `test/vm/<image>/build.sh`, which asks for root itself |
 | `just vm fetch [image]` | `test/vm/fetch.sh` |
 | `just vm test [image] [scenario...]` | `test/vm/run.sh` |

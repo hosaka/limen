@@ -49,8 +49,8 @@ feeds it the release's tarball before committing into the AUR clone. `container.
 
 ## Review Focus
 
-1. Removing `limen-mkinitcpio` or `limen-dracut` must leave an initramfs without the overlay, since the generator's hook
-   also fires on removal. Task 3 checks the image after each removal.
+1. Removing `limen-mkinitcpio` must leave an initramfs without the overlay, since mkinitcpio's hook also fires on
+   removal. Task 3 checks the image after the removal. (`limen-dracut` can't do the same, see the ruling in Task 3.)
 2. When Forgejo regenerates a release tarball with a new checksum at the same version, `update.sh` must bump `pkgrel`
    and never reuse the old checksum. Task 4 tests this with `test "update bumps pkgrel when the tarball changes"`.
 3. A check that fails in the container must leave the AUR clone exactly as it was, so a rerun starts clean. Task 4
@@ -430,7 +430,8 @@ feeds it the release's tarball before committing into the AUR clone. `container.
   - Export `GIT_CONFIG_GLOBAL="$tmp/gitconfig"` and `GIT_CONFIG_NOSYSTEM=1`, so the user's signing and identity never
     apply. That file holds a global `user.name` and `user.email`.
   - Build a fake repository in `$tmp/repo`:
-    - copies of `packaging/aur/{update.sh,lib.sh,PKGBUILD,limen.install,LICENSE}` and `test/vm/log.sh`
+    - copies of `packaging/aur/{update.sh,lib.sh,PKGBUILD,limen.install,limen-dracut.hook,LICENSE}` and
+      `test/vm/log.sh`
     - a `build.zig.zon` with `    .version = "1.2.3",`
     - a stub `packaging/aur/container.sh` that appends its arguments to `$tmp/container.log`, exits 1 when
       `$tmp/check-fails` exists, and otherwise writes `pkgbase = limen` to `$2/.SRCINFO`
@@ -448,7 +449,7 @@ feeds it the release's tarball before committing into the AUR clone. `container.
   - `update refuses a clone with uncommitted changes`
   - `update commits a first version as pkgrel 1`:
     - The clone's HEAD message is `limen 1.2.3-1`.
-    - `git show --name-only` lists exactly `.SRCINFO`, `LICENSE`, `PKGBUILD` and `limen.install`.
+    - `git show --name-only` lists exactly `.SRCINFO`, `LICENSE`, `PKGBUILD`, `limen-dracut.hook` and `limen.install`.
     - `aur_field` reads `1.2.3` and `1` from the clone's PKGBUILD.
     - The PKGBUILD's `sha256sums` is `$tmp/tarball`'s.
     - `curl.log` holds `https://code.hosaka.cc/hosaka/limen/archive/v1.2.3.tar.gz`.
@@ -485,10 +486,10 @@ feeds it the release's tarball before committing into the AUR clone. `container.
      - Download it with `curl -fsSL -o "$work/limen-$version.tar.gz"`, and take its `sha256sum`.
   6. The pkgrel:
      - When the clone's PKGBUILD exists and its `pkgver` is `$version`, fill with the clone's `pkgrel`, which must be a
-       number. If that PKGBUILD, `limen.install` and `LICENSE` all equal the clone's (`cmp -s`), print
+       number. If that PKGBUILD, `limen.install`, `limen-dracut.hook` and `LICENSE` all equal the clone's (`cmp -s`), print
        `success "<clone> already has limen <version>-<pkgrel>"` and exit 0. Otherwise use the clone's `pkgrel` plus one.
      - Else use `1`.
-  7. Write the filled PKGBUILD, `limen.install` and `LICENSE` to the work dir. Run `"$here/container.sh" check.sh "$work"`,
+  7. Write the filled PKGBUILD, `limen.install`, `limen-dracut.hook` and `LICENSE` to the work dir. Run `"$here/container.sh" check.sh "$work"`,
      then require a non-empty `$work/.SRCINFO`.
   8. Copy the four files into the clone and `git add` them. Run a plain `git commit -q -m "limen <version>-<pkgrel>"`,
      which signs when the user's git signs.
@@ -601,15 +602,18 @@ feeds it the release's tarball before committing into the AUR clone. `container.
     - One paragraph:
       - `limen` conflicts with `limine-entry-tool`, which `limine-mkinitcpio-hook` and `limine-dracut-support` provide,
         and with limine-snapper-sync and its variants.
-      - Installing `limen-mkinitcpio` or `limen-dracut` rebuilds the initramfs through the generator's own pacman hook,
-        and removing it rebuilds the initramfs without the overlay.
+      - Installing `limen-mkinitcpio` rebuilds the initramfs through mkinitcpio's own pacman hook, and removing it
+        rebuilds the initramfs without the overlay.
+      - `limen-dracut` ships `90-limen-dracut.hook`, since Arch's dracut hook rebuilds only for kernel changes. It hands
+        every installed kernel to Arch's dracut script when the snippet is installed or upgraded. After a removal, the
+        `overlayfs` module stays in the initramfs until its next rebuild, and does nothing without `rd.overlay`.
   - **§13**, a new bullet "**AUR packages**", before the VM tests:
     - `packaging/aur/test.sh` builds the three packages from the checkout with makepkg, which runs the unit tests as an
       unprivileged user.
     - It checks them with namcap, and checks that every Arch, snapper and dracut file of `dist/` is in one package, at
       its path and mode.
     - It installs `limen` alone, which leaves the initramfs as it was, then `limen-mkinitcpio` and `limen-dracut`, whose
-      installs rebuild the initramfs with the overlay and whose removals rebuild it without.
+      installs rebuild the initramfs with the overlay. Removing `limen-mkinitcpio` rebuilds it without.
     - CI's `aur` job runs it on every push and PR, and `just aur test` runs it in Podman.
     - The shell self-test covers `update.sh`, which prepares the AUR commit of a release.
   - **§16:** delete the bullet "The AUR package, built from source and never as a `-bin` package."
@@ -622,8 +626,8 @@ feeds it the release's tarball before committing into the AUR clone. `container.
   - **The `ci.yml` row:** add that the job builds and checks the AUR packages alongside.
   - **A paragraph `**The AUR:**`:**
     - `packaging/aur/` holds the PKGBUILD of `limen`, `limen-mkinitcpio` and `limen-dracut`.
-    - After a release, `just aur update <clone>` writes the release's `PKGBUILD`, `.SRCINFO`, `limen.install` and
-      `LICENSE` into the AUR clone, builds and checks them against the release's tarball in Podman, and commits them as
+    - After a release, `just aur update <clone>` writes the release's `PKGBUILD`, `.SRCINFO`, `limen.install`,
+      `limen-dracut.hook` and `LICENSE` into the AUR clone, builds and checks them against the release's tarball in Podman, and commits them as
       `limen <version>-<pkgrel>`.
     - It never pushes. Review the commit, then `git -C <clone> push origin master`.
     - A packaging fix between releases goes the same way, after it is on `main`, and bumps `pkgrel`. A fix that needs a

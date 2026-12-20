@@ -150,7 +150,15 @@ The ways considered for where the PKGBUILD lives and how a release reaches the A
 |---|---|---|
 | `dist/dracut/limen.conf` | `/usr/lib/dracut/dracut.conf.d/limen.conf` | 644, package-owned like on Void |
 
-- `depends=('limen' 'dracut')`. Installing it fires dracut's own hook.
+- `depends=('limen' 'dracut')`.
+- Its own pacman hook, `packaging/aur/limen-dracut.hook` → `/usr/share/libalpm/hooks/90-limen-dracut.hook` (644), a
+  local source of the PKGBUILD. Arch's `90-dracut-install.hook` fires on `usr/lib/dracut/*`, but its script rebuilds
+  only for the `usr/lib/modules/*/pkgbase` lines among its targets, so a snippet alone rebuilds nothing (found while
+  building, 2026-12-21). limen's hook fires when the snippet is installed or upgraded and feeds every installed kernel's
+  `pkgbase` path to Arch's `/usr/share/libalpm/scripts/dracut-install`, which builds `/boot/initramfs-<pkgbase>.img`
+  as Arch names it. Removing the package removes its hook before pacman runs post-transaction hooks, so the initramfs
+  keeps dracut's `overlayfs` module until its next rebuild. The module does nothing without `rd.overlay` on the
+  command line, which only limen's snapshot entries pass.
 
 All three are `arch=('x86_64')`. The two small ones carry no binary, but they are no use without `limen`. (My call.)
 

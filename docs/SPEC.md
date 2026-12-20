@@ -2146,7 +2146,8 @@ limen
   dist/arch/hooks/95-limen.hook                → /usr/share/libalpm/hooks/95-limen.hook
   dist/snapper/plugins/50-limen                → /usr/lib/snapper/plugins/50-limen
   dist/limen.conf                              → /etc/limen.conf (kept on upgrade)
-  README.md, docs/*.md                         → /usr/share/doc/limen/
+  README.md                                    → /usr/share/doc/limen/README.md
+  docs/*.md                                    → /usr/share/doc/limen/docs/
 limen-mkinitcpio
   dist/arch/initcpio/install/limen-overlay     → /usr/lib/initcpio/install/limen-overlay
   dist/arch/mkinitcpio.conf.d/limen.conf       → /etc/mkinitcpio.conf.d/limen.conf (kept on upgrade)
@@ -2446,12 +2447,6 @@ enough to accept.
 
 ## 13. Testing
 
-- **AUR packages:** `packaging/aur/test.sh` builds the three packages from the checkout with makepkg, which runs the
-  unit tests as an unprivileged user. It checks them with namcap, and checks that every Arch, snapper and dracut file
-  of `dist/` is in one package, at its path and mode. It installs `limen` alone, which leaves the initramfs as it was,
-  then `limen-mkinitcpio` and `limen-dracut`, whose installs rebuild the initramfs with the overlay. Removing
-  `limen-mkinitcpio` rebuilds it without. CI's `aur` job runs it on every push and PR, and `just aur test` runs it in
-  Podman. The shell self-test covers `update.sh`, which prepares the AUR commit of a release.
 - **Unit tests** in each pure module (`test` blocks next to the code): version ordering, cmdline tokenizing
   and rewriting (quoted values, no `rootflags`, `rootflags` with `subvolid`, duplicate `rootflags`), mountinfo
   parsing (flat, nested, octal escapes, snapshot boot with overlay), info.xml extraction (entities, missing
@@ -2477,6 +2472,12 @@ enough to accept.
   docs/superpowers/specs/2026-12-10-fuzzing-design.md.
 - **Hash compatibility:** a test that hashes a fixture file and compares against the digest from `b2sum`
   (recorded in the test).
+- **AUR packages:** `packaging/aur/test.sh` builds the three packages from the checkout with makepkg, which runs the
+  unit tests as an unprivileged user. It checks them with namcap, and checks that every Arch, snapper and dracut file
+  of `dist/` is in one package, at its path and mode. It installs `limen` alone, which leaves the initramfs as it was,
+  then `limen-mkinitcpio` and `limen-dracut`, whose installs rebuild the initramfs with the overlay. Removing
+  `limen-mkinitcpio` rebuilds it without. CI's `aur` job runs it on every push and PR, and `just aur test` runs it in
+  Podman. The shell self-test covers `update.sh`, which prepares the AUR commit of a release.
 - **VM tests** in QEMU with UEFI (OVMF) and KVM. The experiments of development run here, and the reference machine
   runs only the checks on real hardware that [section 14](#14-status) lists. limen maintains its own disk images,
   one per distribution or configuration variant. The first is Void, laid out like the reference machine (FAT ESP at

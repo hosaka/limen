@@ -64,8 +64,9 @@ package.
   mkinitcpio reads drop-ins only from `/etc/mkinitcpio.conf.d/`. dracut reads `*.conf` from
   `/usr/lib/dracut/dracut.conf.d/` as well as `/etc/dracut.conf.d/`.
 - Checked in an Arch container: mkinitcpio's `90-mkinitcpio-install.hook` fires on `usr/lib/initcpio/*`, and dracut's
-  `90-dracut-install.hook` fires on `usr/lib/dracut/*` (install, upgrade and remove). That is what rebuilds the
-  initramfs when a sub-package is installed.
+  `90-dracut-install.hook` fires on `usr/lib/dracut/*` (install, upgrade and remove). For mkinitcpio, that is what
+  rebuilds the initramfs when `limen-mkinitcpio` is installed or removed. dracut's hook does not rebuild for
+  `limen-dracut`, see the `limen-dracut` section.
 - The hooks and the snapper plugin in `dist/` already look for `/usr/bin/limen` after `/usr/local/bin/limen`, so they
   work unchanged from the package.
 - A release tarball's checksum exists only after `release.yml` has tagged the release, so the AUR copy of the PKGBUILD

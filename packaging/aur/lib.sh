@@ -47,6 +47,6 @@ aur_prepare() {
     # shellcheck disable=SC2016
     printf 'Server = %s/$repo/os/$arch\n' "${ARCH_MIRROR_URL%/}" >/etc/pacman.d/mirrorlist
   fi
-  pacman -Syu --noconfirm --needed git namcap zig
+  pacman -Syu --noconfirm --needed git namcap zig linux mkinitcpio
   id builder >/dev/null 2>&1 || useradd -m builder
 }

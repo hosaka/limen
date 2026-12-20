@@ -19,13 +19,6 @@ namcap_clean() {
   [ -z "$errors" ] || fail "namcap found errors in $*" || return
 }
 
-# The W: lines that stay, none of them is a defect of the packages:
-# - lacks FULL RELRO, lacks PIE and is unstripped: Zig builds limen with its own flags, and
-#   the debug info stays on purpose
-# - 'sh' and 'bash' are uninstalled dependencies: they are in base, which every Arch install has
-# - dependency included but may not be needed: namcap does not see that the hooks, the plugin and the configuration
-#   files use limen, limine, mkinitcpio and dracut
-# - no ELF files and not an "any" package: limen-mkinitcpio and limen-dracut hold only configuration
 aur_prepare
 
 pkgver=$(aur_field "$dir/PKGBUILD" pkgver)
@@ -35,6 +28,14 @@ cp "$dir/PKGBUILD" "$dir/limen.install" "$dir/LICENSE" "$dir/limen-$pkgver.tar.g
 chown -R builder: "$work"
 cd "$work"
 
+# The W: lines that stay, none of them is a defect of the packages:
+# - lacks FULL RELRO and lacks PIE: Zig links limen as a static non-PIE executable
+# - is unstripped: namcap looks for a .symtab, and makepkg strips a static executable with STRIP_STATIC, which removes
+#   the .debug_* sections into limen-debug but keeps the symbol table. The packaged binary is stripped as usual.
+# - 'sh' and 'bash' are uninstalled dependencies: they are in base, which every Arch install has
+# - dependency included but may not be needed: namcap does not see that the hooks, the plugin and the configuration
+#   files use limen, limine, mkinitcpio and dracut
+# - no ELF files and not an "any" package: limen-mkinitcpio and limen-dracut hold only configuration
 info "checking the PKGBUILD"
 namcap_clean PKGBUILD
 

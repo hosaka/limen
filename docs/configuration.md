@@ -89,7 +89,7 @@ A kernel gets an entry only while `/usr/lib/modules/<version>/modules.builtin` e
 
 ## /etc/limen.conf
 
-The file is optional, and a missing file means the defaults. Every key is optional. An unknown key is an error, so typos don't go unnoticed. The example `limen.conf` (`/usr/local/share/limen/limen.conf` from the release archive, `/etc/limen.conf` from the Void package) lists every setting below, commented out with its default.
+The file is optional, and a missing file means the defaults. Every key is optional. An unknown key is an error, so typos don't go unnoticed. The example `limen.conf` (`/usr/local/share/limen/limen.conf` from the release archive, `/etc/limen.conf` from the Void and AUR packages) lists every setting below, commented out with its default.
 
 | Config | Default | Description | Docs |
 | --- | --- | --- | --- |

@@ -61,7 +61,7 @@ sudo install -m 755 zig-out/bin/limen /usr/local/bin/limen
 
 The build installs only the binary. The files the setup steps copy are in the repository's `dist/`, under the same paths as in `/usr/local/share/limen/`.
 
-On Void Linux, limen is also a package, see [Void Linux](#void-linux).
+On Void Linux, limen is also a package, see [Void Linux](#void-linux). On Arch Linux and CachyOS it is in the AUR, see [Arch Linux](#arch-linux).
 
 ## Setup
 
@@ -111,24 +111,18 @@ Snapshot entries are optional, and so are the steps for them. `limen init` adds 
 
 ### Arch Linux
 
-1. Unpack the [release archive](#install).
-2. Copy the two pacman hooks:
+1. Install limen from the AUR with an AUR helper, for example `paru -S limen`. For snapshot entries, also install `limen-mkinitcpio`, or `limen-dracut` if dracut builds the initramfs.
+
+   `limen` installs the binary, the two pacman hooks, the snapper plugin and `/etc/limen.conf`. `limen-mkinitcpio` adds limen's overlay hook to mkinitcpio, and `limen-dracut` adds dracut's `overlayfs` module. Either one rebuilds the initramfs as it installs. The overlay needs mkinitcpio's `systemd` hook in `HOOKS`, see [Snapshots](docs/snapshots.md#what-an-entry-needs).
+
+   Or unpack the [release archive](#install) and copy the two pacman hooks:
 
    ```sh
    sudo install -D -m 644 /usr/local/share/limen/arch/hooks/00-limen-guard.hook /etc/pacman.d/hooks/00-limen-guard.hook
    sudo install -D -m 644 /usr/local/share/limen/arch/hooks/95-limen.hook /etc/pacman.d/hooks/95-limen.hook
    ```
 
-3. Mount the ESP at `/boot`. Limine reads only FAT, so the kernels must be on it. A kernel installed before the ESP was at `/boot` needs installing again (`sudo pacman -S linux`), so that its hook writes `vmlinuz-linux` and `initramfs-linux.img` to the ESP.
-4. Add limen's blocks to limine.conf, look at the entries, then write them:
-
-   ```sh
-   sudo limen init
-   limen sync --dry-run
-   sudo limen sync
-   ```
-
-5. For snapshot entries, add limen's overlay hook to mkinitcpio, rebuild the initramfs and copy the snapper plugin. The overlay needs mkinitcpio's `systemd` hook in `HOOKS`, see [Snapshots](docs/snapshots.md#what-an-entry-needs):
+   For snapshot entries, copy the snapper plugin and limen's overlay hook for mkinitcpio, then rebuild the initramfs. The overlay needs mkinitcpio's `systemd` hook in `HOOKS`, see [Snapshots](docs/snapshots.md#what-an-entry-needs):
 
    ```sh
    sudo install -D -m 644 /usr/local/share/limen/arch/initcpio/install/limen-overlay /etc/initcpio/install/limen-overlay
@@ -139,12 +133,21 @@ Snapshot entries are optional, and so are the steps for them. `limen init` adds 
 
    With dracut, copy `/usr/local/share/limen/dracut/limen.conf` to `/etc/dracut.conf.d/` instead of the two mkinitcpio files, and rebuild the initramfs.
 
-   Then check that `limen init` added the snapshots block, which it does only when `/.snapshots` existed. Otherwise add it by hand, as [Snapshots](docs/snapshots.md#what-an-entry-needs) shows.
-6. Before the first rollback, replace the two subvolumes systemd makes in `/var/lib` with plain directories, as [Replacing systemd's nested subvolumes](docs/rollback.md#replacing-systemds-nested-subvolumes) shows.
+2. Mount the ESP at `/boot`. Limine reads only FAT, so the kernels must be on it. A kernel installed before the ESP was at `/boot` needs installing again (`sudo pacman -S linux`), so that its hook writes `vmlinuz-linux` and `initramfs-linux.img` to the ESP.
+3. Add limen's blocks to limine.conf, look at the entries, then write them:
+
+   ```sh
+   sudo limen init
+   limen sync --dry-run
+   sudo limen sync
+   ```
+
+4. For snapshot entries, check that `limen init` added the snapshots block, which it does only when `/.snapshots` existed. Otherwise add it by hand, as [Snapshots](docs/snapshots.md#what-an-entry-needs) shows.
+5. Before the first rollback, replace the two subvolumes systemd makes in `/var/lib` with plain directories, as [Replacing systemd's nested subvolumes](docs/rollback.md#replacing-systemds-nested-subvolumes) shows.
 
 Microcode comes from the initramfs (mkinitcpio's `microcode` hook, dracut's default), so limen adds no microcode lines.
 
-limine-entry-tool and limine-snapper-sync are not compatible with limen and must not be used together.
+limine-entry-tool and limine-snapper-sync are not compatible with limen and must not be used together, and the `limen` package conflicts with them.
 
 ### CachyOS
 
@@ -156,17 +159,21 @@ sudo rm /etc/mkinitcpio.conf.d/10-limine-snapper-sync.conf
 sudo pacman -R limine-snapper-sync limine-mkinitcpio-hook
 ```
 
+The `limen` package conflicts with both, so pacman does not install it next to them.
+
 Removing limine-mkinitcpio-hook unmasks mkinitcpio's own pacman hook, and installing both kernels again makes that hook write them to the ESP root:
 
 ```sh
 sudo pacman -S linux-cachyos linux-cachyos-lts
 ```
 
+In Arch's step 1, install `limen-mkinitcpio` along with `limen`, since CachyOS builds its initramfs with mkinitcpio.
+
 Then move snapper's `/.snapshots`, which CachyOS nests in `@`, into a top-level `@snapshots`, as [Moving a nested /.snapshots](docs/rollback.md#moving-a-nested-snapshots) shows.
 
-A Secure Boot setup from limine-entry-tool needs `secure_boot = yes` in `/etc/limen.conf` before Arch's step 4, see [Secure Boot](docs/secure-boot.md), and a `sudo limen sync` after the `sed` below, which enrolls the edited limine.conf.
+A Secure Boot setup from limine-entry-tool needs `secure_boot = yes` in `/etc/limen.conf` before Arch's step 3, see [Secure Boot](docs/secure-boot.md), and a `sudo limen sync` after the `sed` below, which enrolls the edited limine.conf.
 
-The ESP is already at `/boot`, as Arch's step 3 needs. After Arch's step 4, delete the installer's `default_entry: 2` and `remember_last_entry: yes`, which `limen init` warns about, so that Limine boots limen's entry, the first in the menu:
+The ESP is already at `/boot`, as Arch's step 2 needs. After Arch's step 3, delete the installer's `default_entry: 2` and `remember_last_entry: yes`, which `limen init` warns about, so that Limine boots limen's entry, the first in the menu:
 
 ```sh
 sudo sed -i -e '/^default_entry:/d' -e '/^remember_last_entry:/d' /boot/limine.conf

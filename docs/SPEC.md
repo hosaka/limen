@@ -242,12 +242,13 @@ Each of these features needs more:
   changes ([section 9.1](#91-kernel-hook)). With snap-pac, snapper takes a pre and a post snapshot around each pacman
   transaction, and the plugin gives them entries. mkinitcpio's own pacman hook also rebuilds the initramfs on changes
   where limen's hook does not fire ([section 9](#9-integration-kernel-hook-and-snapper-plugin)).
-- **From the user:** the README's Arch Linux setup: the two pacman hooks, the ESP at `/boot`, where a kernel installed
-  before needs installing again, and limine.conf set up with `limen init`. For snapshot entries, limen's mkinitcpio hook
-  and drop-in with `mkinitcpio -P`, or dracut's snippet, and the snapper plugin. Before the first rollback, plain
+- **From the user:** the README's Arch Linux setup: the AUR package `limen` or the two pacman hooks from the release
+  archive, the ESP at `/boot`, where a kernel installed before needs installing again, and limine.conf set up with
+  `limen init`. For snapshot entries, `limen-mkinitcpio` or `limen-dracut`, or with the archive limen's mkinitcpio hook
+  and drop-in with `mkinitcpio -P` or dracut's snippet, and the snapper plugin. Before the first rollback, plain
   directories in place of the subvolumes `/var/lib/machines` and `/var/lib/portables`, which systemd makes at its first
   boot ([section 8.11](#811-rolling-back)).
-- **Tested** in the Arch VM image ([section 13](#13-testing)).
+- **Tested** in the Arch VM image, and the AUR packages in an Arch container ([section 13](#13-testing)).
 
 ### 3.4 CachyOS
 
@@ -2135,6 +2136,32 @@ snapper's package on Void does not create `/usr/lib/snapper/plugins/`, so instal
 
 limen's build does not install into `/etc` or `/usr/lib`.
 
+The packages for the AUR, built from the release's source tarball with `packaging/aur/PKGBUILD`, install these files under
+package-owned paths:
+
+```
+limen
+  zig-out/bin/limen                            → /usr/bin/limen
+  dist/arch/hooks/00-limen-guard.hook          → /usr/share/libalpm/hooks/00-limen-guard.hook
+  dist/arch/hooks/95-limen.hook                → /usr/share/libalpm/hooks/95-limen.hook
+  dist/snapper/plugins/50-limen                → /usr/lib/snapper/plugins/50-limen
+  dist/limen.conf                              → /etc/limen.conf (kept on upgrade)
+  README.md, docs/*.md                         → /usr/share/doc/limen/
+limen-mkinitcpio
+  dist/arch/initcpio/install/limen-overlay     → /usr/lib/initcpio/install/limen-overlay
+  dist/arch/mkinitcpio.conf.d/limen.conf       → /etc/mkinitcpio.conf.d/limen.conf (kept on upgrade)
+limen-dracut
+  dist/dracut/limen.conf                       → /usr/lib/dracut/dracut.conf.d/limen.conf
+  packaging/aur/limen-dracut.hook              → /usr/share/libalpm/hooks/90-limen-dracut.hook
+```
+
+`limen` conflicts with `limine-entry-tool`, which `limine-mkinitcpio-hook` and `limine-dracut-support` provide, and
+with limine-snapper-sync and its variants. Installing `limen-mkinitcpio` rebuilds the initramfs through mkinitcpio's
+own pacman hook, and removing it rebuilds the initramfs without the overlay. `limen-dracut` ships
+`90-limen-dracut.hook`, since Arch's dracut hook rebuilds only for kernel changes. It hands every installed kernel to
+Arch's dracut script when the snippet is installed or upgraded. After a removal, the `overlayfs` module stays in the
+initramfs until its next rebuild, and does nothing without `rd.overlay`.
+
 limen does not migrate from other tools: it expects a limine.conf the user maintains by hand and adds its
 marker lines and macro to.
 
@@ -2419,6 +2446,12 @@ enough to accept.
 
 ## 13. Testing
 
+- **AUR packages:** `packaging/aur/test.sh` builds the three packages from the checkout with makepkg, which runs the
+  unit tests as an unprivileged user. It checks them with namcap, and checks that every Arch, snapper and dracut file
+  of `dist/` is in one package, at its path and mode. It installs `limen` alone, which leaves the initramfs as it was,
+  then `limen-mkinitcpio` and `limen-dracut`, whose installs rebuild the initramfs with the overlay. Removing
+  `limen-mkinitcpio` rebuilds it without. CI's `aur` job runs it on every push and PR, and `just aur test` runs it in
+  Podman. The shell self-test covers `update.sh`, which prepares the AUR commit of a release.
 - **Unit tests** in each pure module (`test` blocks next to the code): version ordering, cmdline tokenizing
   and rewriting (quoted values, no `rootflags`, `rootflags` with `subvolid`, duplicate `rootflags`), mountinfo
   parsing (flat, nested, octal escapes, snapshot boot with overlay), info.xml extraction (entities, missing
@@ -2645,7 +2678,6 @@ The gaps a user can meet today, each explained in the section it links to. What 
 Ideas that fit the design. None is planned.
 
 - Test VM images for other distributions and configuration variants (section 13 has Void and Arch).
-- The AUR package, built from source and never as a `-bin` package.
 - The fallback image (`initramfs-<pkgbase>-fallback.img`) on Arch.
 - Unified kernel images and `kernel-install`.
 - Excluding snapshots by description (types are covered by `skip_types`), for timeline snapshots, which are

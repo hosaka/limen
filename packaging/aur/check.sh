@@ -24,7 +24,7 @@ aur_prepare
 pkgver=$(aur_field "$dir/PKGBUILD" pkgver)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp "$dir/PKGBUILD" "$dir/limen.install" "$dir/LICENSE" "$dir/limen-$pkgver.tar.gz" "$work"
+cp "$dir/PKGBUILD" "$dir/limen.install" "$dir/limen-dracut.hook" "$dir/LICENSE" "$dir/limen-$pkgver.tar.gz" "$work"
 chown -R builder: "$work"
 cd "$work"
 
@@ -72,7 +72,8 @@ limen etc/limen.conf 644 dist/limen.conf
 limen usr/share/doc/limen/README.md 644 README.md
 limen-mkinitcpio usr/lib/initcpio/install/limen-overlay 644 dist/arch/initcpio/install/limen-overlay
 limen-mkinitcpio etc/mkinitcpio.conf.d/limen.conf 644 dist/arch/mkinitcpio.conf.d/limen.conf
-limen-dracut usr/lib/dracut/dracut.conf.d/limen.conf 644 dist/dracut/limen.conf"
+limen-dracut usr/lib/dracut/dracut.conf.d/limen.conf 644 dist/dracut/limen.conf
+limen-dracut usr/share/libalpm/hooks/90-limen-dracut.hook 644 ../../limen-dracut.hook"
 for doc in "$source_tree"/docs/*.md; do
   name=${doc##*/}
   table+=$'\n'"limen usr/share/doc/limen/docs/$name 644 docs/$name"
@@ -161,25 +162,26 @@ info "switching to dracut"
 generator=dracut
 pacman -S --noconfirm --needed dracut
 pacman -R --noconfirm mkinitcpio
-assert_no_overlay "after dracut replaced mkinitcpio"
 
-# Arch's dracut hook fires on usr/lib/dracut/* but rebuilds only for a kernel's pkgbase line, so installing or removing
-# limen-dracut leaves the initramfs as it was. This feeds the hook script the line that a kernel upgrade gives it.
+# Arch's dracut hook script rebuilds only for a kernel's pkgbase line, which is what a kernel upgrade gives it.
 rebuild_with_dracut_hook() {
   rm -f "$img"
   printf '%s\n' /usr/lib/modules/*/pkgbase | sed 's|^/||' | /usr/share/libalpm/scripts/dracut-install
 }
 
+rebuild_with_dracut_hook
+assert_no_overlay "after dracut built it without limen-dracut"
+rm -f "$img"
+
 info "installing limen-dracut"
-rebuild_with_dracut_hook
-assert_no_overlay "before limen-dracut is installed"
 pacman -U --noconfirm "${archive["limen-dracut"]}"
-rebuild_with_dracut_hook
 assert_overlay "after limen-dracut is installed"
 
 info "removing limen-dracut"
+before=$(sha256sum "$img")
 pacman -R --noconfirm limen-dracut
-rebuild_with_dracut_hook
-assert_no_overlay "after limen-dracut is removed"
+# The hook leaves with the package, and the leftover overlayfs module does nothing without rd.overlay. If Arch's
+# script ever rebuilds for a changed snippet, this fails and the docs need updating.
+[ "$(sha256sum "$img")" = "$before" ] || error "removing limen-dracut rebuilt $img"
 
 success "the packages install and rebuild the initramfs"

@@ -16,7 +16,7 @@ t_fails "aur_version fails without a version line" aur_version "$tmp/no-version.
 aur_fill "$template" 1.2.3 4 "$sha" >"$tmp/PKGBUILD"
 t_eq 1.2.3 "$(aur_field "$tmp/PKGBUILD" pkgver)" "aur_fill sets pkgver"
 t_eq 4 "$(aur_field "$tmp/PKGBUILD" pkgrel)" "aur_fill sets pkgrel"
-t_eq "sha256sums=('$sha')" "$(grep '^sha256sums=' "$tmp/PKGBUILD")" "aur_fill sets the checksum"
+t_eq "$sha" "$(bash -c '. "$1"; echo "${sha256sums[0]}"' _ "$tmp/PKGBUILD")" "aur_fill sets the checksum"
 t_fails "aur_fill leaves no placeholder" grep -q '@[A-Z0-9]*@' "$tmp/PKGBUILD"
 t_eq https://code.hosaka.cc/hosaka/limen/archive/v1.2.3.tar.gz "$(aur_source_url "$tmp/PKGBUILD")" \
   "aur_source_url prints the download address"

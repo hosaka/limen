@@ -22,7 +22,7 @@ done < <(git -c safe.directory="$repo" -C "$repo" ls-files -z)
 printf '%s\0' "${files[@]}" | tar -C "$repo" --null -T - --transform 's,^,limen/,S' -czf "$tarball"
 
 aur_fill "$here/PKGBUILD" "$version" 1 "$(sha256sum "$tarball" | cut -d' ' -f1)" >"$dir/PKGBUILD"
-cp "$here/limen.install" "$here/LICENSE" "$dir"
+cp "$here/limen.install" "$here/limen-dracut.hook" "$here/LICENSE" "$dir"
 
 "$here/check.sh" "$dir"
 

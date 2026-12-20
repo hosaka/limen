@@ -15,7 +15,8 @@ namcap_clean() {
   # makepkg checks only the top-level depends and the package functions need none of the split packages' depends.
   # Naming the generators as makedepends would install both on every build and rebuild the user's initramfs.
   local errors
-  errors=$(grep ' E: ' <<<"$output" | grep -v 'Split PKGBUILD needs additional makedepends' || :)
+  errors=$(grep ' E: ' <<<"$output" |
+    grep -vF "Split PKGBUILD needs additional makedepends ['dracut', 'limine', 'mkinitcpio']" || :)
   [ -z "$errors" ] || error "namcap found errors in $*:"$'\n'"$errors"
 }
 
@@ -74,7 +75,7 @@ limen usr/share/doc/limen/README.md 644 README.md
 limen-mkinitcpio usr/lib/initcpio/install/limen-overlay 644 dist/arch/initcpio/install/limen-overlay
 limen-mkinitcpio etc/mkinitcpio.conf.d/limen.conf 644 dist/arch/mkinitcpio.conf.d/limen.conf
 limen-dracut usr/lib/dracut/dracut.conf.d/limen.conf 644 dist/dracut/limen.conf
-limen-dracut usr/share/libalpm/hooks/90-limen-dracut.hook 644 ../../limen-dracut.hook"
+limen-dracut usr/share/libalpm/hooks/90-limen-dracut.hook 644 -"
 for doc in "$source_tree"/docs/*.md; do
   name=${doc##*/}
   table+=$'\n'"limen usr/share/doc/limen/docs/$name 644 docs/$name"
@@ -84,7 +85,7 @@ for package in limen limen-mkinitcpio limen-dracut; do
   mkdir "$work/extract-$package"
   bsdtar -xpf "${archive[$package]}" -C "$work/extract-$package"
   expected=$(awk -v p="$package" '$1 == p { print $2, $3 }' <<<"$table" | sort)
-  found=$(cd "$work/extract-$package" && find . -type f -printf '%P %m\n' |
+  found=$(cd "$work/extract-$package" && find . ! -type d -printf '%P %m\n' |
     grep -vE '^\.(PKGINFO|BUILDINFO|MTREE|INSTALL) ' | sort)
   if ! diff=$(diff <(printf '%s\n' "$expected") <(printf '%s\n' "$found")); then
     printf '%s\n' "$diff" >&2
@@ -98,10 +99,13 @@ while read -r package path _ source; do
     error "$package: $path differs from $source"
 done <<<"$table"
 
+cmp -s "$work/limen-dracut.hook" "$work/extract-limen-dracut/usr/share/libalpm/hooks/90-limen-dracut.hook" ||
+  error "limen-dracut: the hook differs from limen-dracut.hook"
+
 shipped=$(awk '$4 != "-" { print $4 }' <<<"$table")
 while IFS= read -r file; do
   grep -qxF "$file" <<<"$shipped" || error "$file is in no package"
-done < <(cd "$source_tree" && find dist/arch dist/snapper dist/dracut dist/limen.conf -type f | sort)
+done < <(cd "$source_tree" && find dist/arch dist/snapper dist/dracut dist/limen.conf ! -type d | sort)
 
 success "the packages build and hold the right files"
 

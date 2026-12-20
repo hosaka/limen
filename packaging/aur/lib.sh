@@ -11,7 +11,7 @@ aur_version() {
   printf '%s\n' "$version"
 }
 
-# The result is built before anything is printed, so a failure leaves no half-filled file behind.
+# The result is built before anything is printed, so a failure prints nothing.
 aur_fill() {
   local template=$1 pkgver=$2 pkgrel=$3 sha256=$4 placeholder content count
   content=$(<"$template")
@@ -40,6 +40,12 @@ aur_source_url() {
     # shellcheck disable=SC2154
     printf '%s\n' "${source[0]#*::}"
   )
+}
+
+aur_require_container() {
+  [ -e /.dockerenv ] || [ -e /run/.containerenv ] ||
+    { command -v systemd-detect-virt >/dev/null && systemd-detect-virt --container --quiet; } ||
+    error "this replaces the system's initramfs generator, run it in a container: just aur test"
 }
 
 aur_prepare() {

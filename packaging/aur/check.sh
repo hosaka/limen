@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs as root on Arch, builds the packages from the filled PKGBUILD in <dir> and checks them.
+# Runs as root in an Arch container, builds the packages from the filled PKGBUILD in <dir> and checks them.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=packaging/aur/lib.sh
@@ -19,6 +19,7 @@ namcap_clean() {
   [ -z "$errors" ] || error "namcap found errors in $*:"$'\n'"$errors"
 }
 
+aur_require_container
 aur_prepare
 
 pkgver=$(aur_field "$dir/PKGBUILD" pkgver)

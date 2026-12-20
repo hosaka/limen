@@ -1,11 +1,12 @@
 #!/bin/bash
-# Runs as root on Arch, from any checkout, and leaves the checkout untouched.
+# Runs as root in an Arch container, from any checkout, and leaves the checkout untouched.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 # shellcheck source=packaging/aur/lib.sh
 . "$here/lib.sh"
 
+aur_require_container
 aur_prepare
 version=$(aur_version "$repo/build.zig.zon")
 

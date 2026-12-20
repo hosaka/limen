@@ -24,6 +24,16 @@ done
   error "the clone is not on master, which is the only branch the AUR takes"
 [ -z "$(git -C "$clone" status --porcelain)" ] || error "the clone has uncommitted changes"
 
+if [ -f "$clone/PKGBUILD" ]; then
+  [ "$(aur_field "$clone/PKGBUILD" pkgbase)" = limen ] || error "the clone's PKGBUILD is not for limen"
+  clone_version=$(aur_field "$clone/PKGBUILD" pkgver)
+  [ "$(printf '%s\n' "$clone_version" "$version" | sort -V | tail -n1)" = "$version" ] ||
+    error "the clone has limen $clone_version, newer than $version"
+fi
+
+[ -z "$(git -C "$repo" status --porcelain -- packaging/aur)" ] ||
+  warning "packaging/aur has uncommitted changes, which the commit takes from the working tree"
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -49,7 +59,7 @@ if [ -f "$clone/PKGBUILD" ] && [ "$(aur_field "$clone/PKGBUILD" pkgver)" = "$ver
     success "$clone already has limen $version-$current"
     exit 0
   fi
-  pkgrel=$((current + 1))
+  pkgrel=$((10#$current + 1))
 fi
 
 aur_fill "$here/PKGBUILD" "$version" "$pkgrel" "$sha256" >"$work/PKGBUILD"
@@ -62,7 +72,12 @@ done
 # The clone is touched only from here on, after the check passed.
 cp "$work/PKGBUILD" "$work/.SRCINFO" "${files[@]/#/$work/}" "$clone"
 git -C "$clone" add PKGBUILD .SRCINFO "${files[@]}"
-git -C "$clone" commit -q -m "limen $version-$pkgrel"
+message="limen $version-$pkgrel"
+# The clone's own identity must apply, so the environment's override is dropped.
+env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+  git -C "$clone" commit -q -m "$message" ||
+  error "the commit failed and the files are staged in $clone: once signing works, run" \
+    "git -C $clone commit -m '$message', or git -C $clone reset --hard to start over"
 
-git -C "$clone" show --stat >&2
+git -C "$clone" show --stat --format=fuller >&2
 info "review the commit, then push it: git -C $clone push origin master"

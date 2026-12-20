@@ -80,14 +80,32 @@ git -C "$tmp/wrongbranch" checkout -q -b main
 t_fails "update refuses a clone that is not on master" "$update" "$tmp/wrongbranch"
 t_eq 0 "$(commits "$tmp/wrongbranch")" "a clone on main has no commit"
 
+sha=$(printf "ab%.0s" {1..32})
+mkclone newer
+aur_fill packaging/aur/PKGBUILD 2.0.0 1 "$sha" >"$tmp/newer/PKGBUILD"
+git -C "$tmp/newer" add PKGBUILD
+git -C "$tmp/newer" commit -q -m "newer"
+t_fails "update refuses a clone with a newer version" "$update" "$tmp/newer"
+t_eq 1 "$(commits "$tmp/newer")" "a clone with a newer version has no new commit"
+
+mkclone foreign
+sed 's/^pkgbase=.*/pkgbase=other/' packaging/aur/PKGBUILD >"$tmp/foreign/PKGBUILD"
+git -C "$tmp/foreign" add PKGBUILD
+git -C "$tmp/foreign" commit -q -m "other"
+t_fails "update refuses a clone of another package" "$update" "$tmp/foreign"
+t_eq 1 "$(commits "$tmp/foreign")" "a clone of another package has no new commit"
+
 mkclone dirty
 touch "$tmp/dirty/stray"
 t_fails "update refuses a clone with uncommitted changes" "$update" "$tmp/dirty"
 t_eq 0 "$(commits "$tmp/dirty")" "a dirty clone has no commit"
 t_eq 0 "$([ -e "$tmp/curl.log" ] && echo 1 || echo 0)" "refusals download nothing"
 
-t_ok "update commits a first version" "$update" "$clone"
+t_ok "update commits a first version" env GIT_AUTHOR_NAME=Env GIT_AUTHOR_EMAIL=env@example.invalid \
+  GIT_COMMITTER_NAME=Env GIT_COMMITTER_EMAIL=env@example.invalid "$update" "$clone"
 t_eq "limen 1.2.3-1" "$(head_subject "$clone")" "the first version is pkgrel 1"
+t_eq "Clone Name <clone@example.invalid> Clone Name <clone@example.invalid>" \
+  "$(git -C "$clone" log -1 --format='%an <%ae> %cn <%ce>')" "the clone's identity wins over the environment"
 t_eq ".SRCINFO
 LICENSE
 PKGBUILD
@@ -121,6 +139,13 @@ t_fails "a failed check leaves the clone as it was" "$update" "$clone"
 t_eq "$head" "$(git -C "$clone" rev-parse HEAD)" "the failed check adds no commit"
 t_eq "" "$(git -C "$clone" status --porcelain)" "the failed check leaves the work tree clean"
 rm "$tmp/check-fails"
+
+mkclone nocommit
+printf '#!/bin/sh\nexit 1\n' >"$tmp/nocommit/.git/hooks/pre-commit"
+chmod +x "$tmp/nocommit/.git/hooks/pre-commit"
+t_fails "update fails when the commit fails" "$update" "$tmp/nocommit"
+t_eq 0 "$(commits "$tmp/nocommit")" "the failed commit adds none"
+t_eq 5 "$(git -C "$tmp/nocommit" diff --cached --name-only | grep -c .)" "the failed commit leaves the files staged"
 
 printf '    .version = "1.2.4",\n' >"$repo/build.zig.zon"
 git -C "$repo" commit -q -am "next"

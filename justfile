@@ -75,3 +75,6 @@ mod vm 'test/vm/vm.just'
 
 # the fuzz tests: Zig's built-in fuzzer and the saved inputs
 mod fuzz 'test/fuzz/fuzz.just'
+
+# the AUR packages: build and check them, prepare the AUR commit of a release
+mod aur 'packaging/aur/aur.just'

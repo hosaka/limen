@@ -9,19 +9,20 @@ pkgdesc='Boot entry and snapshot automation for the Limine bootloader'
 arch=('x86_64')
 url='https://code.hosaka.cc/hosaka/limen'
 license=('GPL-3.0-or-later')
-makedepends=('zig>=0.17.1' 'zig<0.18')
+makedepends=('zig>=0.17.1' 'zig<0.18' 'limine' 'mkinitcpio' 'dracut')
 source=("$pkgbase-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
 sha256sums=('@SHA256@')
 
 build() {
   cd "$pkgbase"
-  zig build -Doptimize=ReleaseSafe -Dtarget="$CARCH-linux" --build-id=sha1 --summary all \
-    --global-cache-dir "$srcdir/zig-global-cache"
+  export ZIG_GLOBAL_CACHE_DIR="$srcdir/zig-global-cache"
+  zig build -Doptimize=ReleaseSafe -Dtarget="$CARCH-linux" --build-id=sha1 --summary all
 }
 
 check() {
   cd "$pkgbase"
-  zig build test --summary all --global-cache-dir "$srcdir/zig-global-cache"
+  export ZIG_GLOBAL_CACHE_DIR="$srcdir/zig-global-cache"
+  zig build test --summary all
 }
 
 package_limen() {

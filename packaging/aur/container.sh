@@ -10,7 +10,8 @@ repo=$(cd "$here/../.." && pwd)
 command -v podman >/dev/null || error "podman is required"
 
 script=$1
-lines=$(grep -E '^ +image: docker\.io/library/archlinux:base-devel@sha256:[0-9a-f]+( |$)' "$repo/.forgejo/workflows/ci.yml" || :)
+pattern='^ +image: docker\.io/library/archlinux:base-devel@sha256:[0-9a-f]+( |$)'
+lines=$(grep -E "$pattern" "$repo/.forgejo/workflows/ci.yml" || :)
 [ "$(grep -c . <<<"$lines")" -eq 1 ] || error "ci.yml does not have exactly one pinned Arch image line"
 image=${lines#*image: }
 image=${image%% *}
@@ -24,4 +25,5 @@ fi
 
 # A tmpfs for /tmp, because rootless Podman's fuse-overlayfs answers a name that is too long with ENOENT where the
 # kernel's overlayfs, in CI, answers ENAMETOOLONG, which a unit test expects.
-exec podman run --rm -e ARCH_MIRROR_URL --tmpfs /tmp:rw,exec,mode=1777 "${mounts[@]}" "$image" bash "/src/packaging/aur/$script" "${args[@]}"
+exec podman run --rm -e ARCH_MIRROR_URL --tmpfs /tmp:rw,exec,mode=1777 "${mounts[@]}" "$image" \
+  bash "/src/packaging/aur/$script" "${args[@]}"

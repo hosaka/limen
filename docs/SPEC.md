@@ -2528,8 +2528,8 @@ sit next to the code of every feature. The golden cases are in
 - **Kernel entries** (sections [6](#6-limineconf-handling), [7](#7-kernel-entries) and
   [9.1](#91-kernel-hook)): the golden cases `several-kernels`, `kernel-without-initramfs`, `rewrites-stale-block`,
   `error-*`, `efi-*`, `sync-*` and `list-all*`. Fuzz tests of the block rewrite, `init`, the menu of `list --all`, the
-  kernel layout, os-release, the config file and the arguments. In the Void VM, `first-use`, `kernel-hook`,
-  `kernel-install-remove`, `esp-permissions`, `esp-shortname-lower`, `lock`, `power-cut` and `version`.
+  kernel layout, the version order, os-release, the config file and the arguments. In the Void VM, `first-use`,
+  `kernel-hook`, `kernel-install-remove`, `esp-permissions`, `esp-shortname-lower`, `lock`, `power-cut` and `version`.
 - **Snapshot entries** (sections [8.1](#81-when-snapshot-support-is-active) to [8.8](#88-booted-into-a-snapshot) and
   [9.2](#92-snapper-plugin)): the golden cases `capture-*`, `eliminate-*`, `snapshots-*`, `plugin-*` and
   `list-snapshots`. Fuzz tests of mountinfo, info.xml, records, local time, the snapshot command line and the sync

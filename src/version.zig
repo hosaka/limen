@@ -1,5 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
+const fuzz_support = @import("fuzz_support.zig");
 
 const Run = struct { text: []const u8, is_digits: bool };
 
@@ -44,4 +45,47 @@ test "order matches sort -V" {
     try testing.expectEqual(std.math.Order.eq, order("6.18.67_1", "6.18.67_1"));
     try testing.expectEqual(std.math.Order.lt, order("1.99999999999999999999999", "1.100000000000000000000000"));
     try testing.expectEqual(std.math.Order.lt, order("6.018_1", "6.18_1"));
+}
+
+test "fuzz: the version order is a total order" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.fuzz({}, fuzzOrder, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
+}
+
+const fragments = [_][]const u8{
+    "0", "00", "01", "1", "9", "10", "018", "18", "6", "67", ".", "-", "_", "rc", "arch", "lts", "zen", "a", "~",
+};
+
+fn drawVersion(smith: *testing.Smith, buf: []u8) []const u8 {
+    var len: usize = 0;
+    const pieces = smith.valueRangeAtMost(u8, 0, 6);
+    for (0..pieces) |_| {
+        var random: [4]u8 = undefined;
+        const piece: []const u8 = if (smith.valueRangeAtMost(u8, 0, fragments.len) < fragments.len)
+            fragments[smith.valueRangeAtMost(u8, 0, fragments.len - 1)]
+        else blk: {
+            const random_piece = random[0..smith.valueRangeAtMost(u8, 1, 4)];
+            smith.bytes(random_piece);
+            break :blk random_piece;
+        };
+        if (len + piece.len > buf.len) break;
+        @memcpy(buf[len..][0..piece.len], piece);
+        len += piece.len;
+    }
+    return buf[0..len];
+}
+
+fn fuzzOrder(_: void, smith: *testing.Smith) anyerror!void {
+    var bufs: [3][32]u8 = undefined;
+    var versions: [3][]const u8 = undefined;
+    for (&versions, &bufs) |*version, *buf| version.* = drawVersion(smith, buf);
+
+    for (versions) |x| for (versions) |y| {
+        try testing.expectEqual(order(x, y), order(y, x).invert());
+        try testing.expectEqual(std.mem.eql(u8, x, y), order(x, y) == .eq);
+        for (versions) |z| {
+            if (order(x, y) != .gt and order(y, z) != .gt) try testing.expect(order(x, z) != .gt);
+        }
+    };
 }

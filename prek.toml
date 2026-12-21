@@ -12,6 +12,7 @@ name = "shellcheck"
 language = "system"
 entry = "mise exec -- shellcheck -x"
 types = ["shell"]
+exclude = "(^|/)PKGBUILD$"
 
 [[repos.hooks]]
 id = "shfmt"
@@ -26,6 +27,14 @@ name = "shellcheck install scripts"
 language = "system"
 entry = "mise exec -- shellcheck -s bash"
 files = '\.install$'
+
+# The exceptions live here so the PKGBUILD the AUR gets carries no `shellcheck disable` lines.
+[[repos.hooks]]
+id = "shellcheck-pkgbuild"
+name = "shellcheck PKGBUILD"
+language = "system"
+entry = "mise exec -- shellcheck -s bash -e SC2034,SC2154,SC2164"
+files = "(^|/)PKGBUILD$"
 
 [[repos.hooks]]
 id = "shfmt-install"
@@ -47,14 +56,14 @@ name = "zig fmt"
 language = "system"
 entry = "bash -c '\"${ZIG:-zig}\" fmt --check \"$@\"' --"
 files = '\.(zig|zon)$'
-exclude = '^testdata/'
+exclude = "^testdata/"
 
 [[repos.hooks]]
 id = "no-distro-names"
 name = "no distribution names in the binary"
 language = "system"
 entry = "bash -c '! grep -HnE \"Void|VOID|xbps|\\bArch\\b|pacman|CachyOS\" \"$@\"' --"
-files = '^src/'
+files = "^src/"
 
 [[repos.hooks]]
 id = "lint-just"

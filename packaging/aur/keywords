@@ -1,0 +1,11 @@
+boot
+dracut
+entry
+hook
+initramfs
+limine
+mkinitcpio
+restore
+rollback
+snapper
+snapshot

@@ -29,4 +29,7 @@ cat "$template" "$template" >"$tmp/twice"
 t_fails "aur_fill fails on a repeated placeholder" aur_fill "$tmp/twice" 1.2.3 4 "$sha"
 t_eq "" "$(aur_fill "$tmp/twice" 1.2.3 4 "$sha" 2>/dev/null || true)" "aur_fill prints nothing on failure"
 t_fails "aur_field fails on a missing name" aur_field "$tmp/PKGBUILD" nothing
+t_eq aur@aur.archlinux.org "$(aur_ssh_destination ssh://aur@aur.archlinux.org/limen.git)" \
+  "aur_ssh_destination of the default remote"
+t_fails "aur_ssh_destination refuses a path" aur_ssh_destination /srv/limen.git
 t_done

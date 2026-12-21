@@ -41,6 +41,13 @@ aur_source_url() {
   )
 }
 
+aur_ssh_destination() {
+  local rest
+  [[ $1 =~ ^ssh://[^/@]+@[^/]+/ ]] || fail "$1 is not an ssh://user@host/path URL" || return
+  rest=${1#ssh://}
+  printf '%s\n' "${rest%%/*}"
+}
+
 aur_require_container() {
   [ -e /.dockerenv ] || [ -e /run/.containerenv ] ||
     { command -v systemd-detect-virt >/dev/null && systemd-detect-virt --container --quiet; } ||

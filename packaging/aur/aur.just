@@ -10,9 +10,3 @@ import '../../common.just'
 [no-cd]
 test:
     {{ quote(source_directory()) }}/container.sh test.sh
-
-[arg('clone', help='The clone of the AUR repository limen.git')]
-[doc('prepare the AUR commit of the release in build.zig.zon, never pushes')]
-[no-cd]
-update clone:
-    {{ quote(source_directory()) }}/update.sh {{ quote(clone) }}

@@ -1,0 +1,40 @@
+name: AUR
+
+on: workflow_dispatch
+
+concurrency:
+  group: aur
+  cancel-in-progress: false
+
+jobs:
+  aur:
+    name: Publish to the AUR
+    runs-on: linux-amd64
+    timeout-minutes: 45
+    if: github.ref == 'refs/heads/main'
+
+    container:
+      image: docker.io/library/archlinux:base-devel@sha256:3dde0fca7dc76d464db92f9efeeb5a2d0559719c94b7dbb646b52f73fc1bff5e # base-devel
+      options: --platform linux/amd64
+      env:
+        FORGEJO_URL: ${{ github.server_url }}
+        ARCH_MIRROR_URL: ${{ vars.ARCH_MIRROR_URL }}
+
+    steps:
+      - name: Prepare container
+        run: |
+          if [ -n "$ARCH_MIRROR_URL" ]; then
+            echo "Server = ${ARCH_MIRROR_URL%/}/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
+          fi
+          pacman -Syu --noconfirm git openssh
+
+      # The whole history and the tags: publish.sh reads the release tag.
+      - name: Checkout repository
+        run: |
+          git clone --branch main "$FORGEJO_URL/$FORGEJO_REPOSITORY.git" .
+          git config --global --add safe.directory "$PWD"
+
+      - name: Publish the AUR release
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+        run: packaging/aur/publish.sh

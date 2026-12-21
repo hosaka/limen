@@ -48,6 +48,14 @@ aur_ssh_destination() {
   printf '%s\n' "${rest%%/*}"
 }
 
+aur_image() {
+  local pattern='^ +image: docker\.io/library/archlinux:base-devel@sha256:[0-9a-f]+( |$)' lines image
+  lines=$(grep -E "$pattern" "$1" || :)
+  [ "$(grep -c . <<<"$lines")" -eq 1 ] || fail "$1 does not have exactly one pinned Arch image line" || return
+  image=${lines#*image: }
+  printf '%s\n' "${image%% *}"
+}
+
 aur_require_container() {
   [ -e /.dockerenv ] || [ -e /run/.containerenv ] ||
     { command -v systemd-detect-virt >/dev/null && systemd-detect-virt --container --quiet; } ||

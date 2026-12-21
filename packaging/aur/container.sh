@@ -10,11 +10,7 @@ repo=$(cd "$here/../.." && pwd)
 command -v podman >/dev/null || error "podman is required"
 
 script=$1
-pattern='^ +image: docker\.io/library/archlinux:base-devel@sha256:[0-9a-f]+( |$)'
-lines=$(grep -E "$pattern" "$repo/.forgejo/workflows/ci.yml" || :)
-[ "$(grep -c . <<<"$lines")" -eq 1 ] || error "ci.yml does not have exactly one pinned Arch image line"
-image=${lines#*image: }
-image=${image%% *}
+image=$(aur_image "$repo/.forgejo/workflows/ci.yml")
 
 mounts=(-v "$repo:/src:ro")
 args=()

@@ -32,4 +32,9 @@ t_fails "aur_field fails on a missing name" aur_field "$tmp/PKGBUILD" nothing
 t_eq aur@aur.archlinux.org "$(aur_ssh_destination ssh://aur@aur.archlinux.org/limen.git)" \
   "aur_ssh_destination of the default remote"
 t_fails "aur_ssh_destination refuses a path" aur_ssh_destination /srv/limen.git
+
+ci=$(aur_image .forgejo/workflows/ci.yml)
+t_eq "$ci" "$(aur_image .forgejo/workflows/release.yml)" "release.yml pins CI's Arch image"
+t_eq "$ci" "$(aur_image .forgejo/workflows/aur.yml)" "aur.yml pins CI's Arch image"
+t_fails "aur_image fails without an Arch image line" aur_image "$tmp/no-version.zon"
 t_done

@@ -53,6 +53,7 @@ while [ \$# -gt 0 ]; do
   case \$1 in
     -i) cp "\$2" "$tmp/seen-key"; shift 2 ;;
     -o | -p) shift 2 ;;
+    --) shift; break ;;
     -*) shift ;;
     *) break ;;
   esac

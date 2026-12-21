@@ -61,8 +61,7 @@ set_keywords() {
   local keywords
   mapfile -t keywords <"$here/keywords"
   info "setting the keywords on the AUR"
-  # shellcheck disable=SC2029 # the keywords are meant to expand here, they are plain words
-  ssh "${ssh_options[@]}" "$destination" set-keywords limen "${keywords[@]}"
+  ssh "${ssh_options[@]}" -- "$destination" set-keywords limen "${keywords[@]}"
 }
 
 pkgrel=1

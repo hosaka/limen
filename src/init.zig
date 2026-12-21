@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const cli = @import("cli.zig");
 const limine_conf = @import("limine_conf.zig");
 const fuzz_support = @import("fuzz_support.zig");
 
@@ -282,7 +283,7 @@ test "kernelCmdline with nothing left" {
     try testing.expectEqual(null, try kernelCmdline(arena, "BOOT_IMAGE=/x\n"));
 }
 
-test "fuzz: init adds its lines with blank lines around them and keeps the rest" {
+test "fuzz: the running command line becomes one line without loader parameters, and init adds its lines with blank lines around them and keeps the rest" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     try testing.fuzz({}, fuzzPrepare, .{ .corpus = try fuzz_support.corpus(arena_state.allocator(), @src()) });
@@ -321,8 +322,66 @@ fn fuzzPrepare(_: void, smith: *testing.Smith) anyerror!void {
         " ",
         "\r",
     });
-    const cmdlines = [_][]const u8{ "root=UUID=x rw", "quiet", "a  b" };
-    const cmdline = cmdlines[smith.index(cmdlines.len)];
+    const words = [_][]const u8{
+        "BOOT_IMAGE=/vmlinuz-linux", "initrd=\\initramfs-linux.img", "BOOT_IMAGE",         "initrd", "root=UUID=x", "rw", "quiet",
+        "foo=\"a  b\"",              "\"BOOT_IMAGE=x\"",             "rootflags=subvol=@", "-x",     "${CMDLINE}",  "#",
+    };
+    const separators = [_][]const u8{ " ", "  ", "\t", " \t", "\r", "\n", "\r\n" };
+    const endings = [_][]const u8{ "\n", "\r\n", "", " \n" };
+    var proc_buf: [512]u8 = undefined;
+    var proc_len: usize = 0;
+    var expected_buf: [512]u8 = undefined;
+    var expected_len: usize = 0;
+    const built = smith.value(bool);
+    if (built) {
+        var cut = false;
+        for (0..smith.valueRangeAtMost(u8, 0, 8)) |i| {
+            var random_word: [16]u8 = undefined;
+            const word = if (smith.value(bool)) words[smith.index(words.len)] else blk: {
+                const len = smith.valueRangeAtMost(u8, 1, random_word.len);
+                smith.bytes(random_word[0..len]);
+                for (random_word[0..len]) |*c| {
+                    if (std.mem.findScalar(u8, " \t\"\r\n", c.*) != null) c.* = 'x';
+                }
+                break :blk random_word[0..len];
+            };
+            if (i != 0) {
+                const separator = separators[smith.index(separators.len)];
+                @memcpy(proc_buf[proc_len..][0..separator.len], separator);
+                proc_len += separator.len;
+                if (std.mem.findAny(u8, separator, "\r\n") != null) cut = true;
+            }
+            @memcpy(proc_buf[proc_len..][0..word.len], word);
+            proc_len += word.len;
+            const loader_parameter = std.mem.startsWith(u8, word, "BOOT_IMAGE=") or std.mem.startsWith(u8, word, "initrd=");
+            if (!cut and !loader_parameter) {
+                if (expected_len != 0) {
+                    expected_buf[expected_len] = ' ';
+                    expected_len += 1;
+                }
+                @memcpy(expected_buf[expected_len..][0..word.len], word);
+                expected_len += word.len;
+            }
+        }
+        const ending = endings[smith.index(endings.len)];
+        @memcpy(proc_buf[proc_len..][0..ending.len], ending);
+        proc_len += ending.len;
+    } else {
+        proc_len = smith.slice(&proc_buf);
+    }
+    const proc_text = proc_buf[0..proc_len];
+    const expected_cmdline = expected_buf[0..expected_len];
+
+    const cmdline = try kernelCmdline(arena, proc_text);
+    if (built) {
+        if (expected_cmdline.len == 0) try testing.expectEqual(null, cmdline) else try testing.expectEqualStrings(expected_cmdline, cmdline.?);
+    }
+    if (cmdline) |value| {
+        const option = try std.mem.concat(arena, u8, &.{ "--cmdline=", value });
+        const parsed = try cli.parse(arena, &.{ "init", option });
+        try testing.expect(parsed == .run);
+        try testing.expectEqualStrings(value, parsed.run.options.cmdline.?);
+    }
     const add_snapshots = smith.value(bool);
 
     const change = switch (try prepare(arena, text, "CMDLINE", cmdline, add_snapshots)) {
@@ -343,7 +402,7 @@ fn fuzzPrepare(_: void, smith: *testing.Smith) anyerror!void {
     var expected: std.ArrayList(u8) = .empty;
     var part_count: usize = 0;
     if (change.added_macro) {
-        try expected.appendSlice(arena, try setupLines(arena, "CMDLINE", cmdline, false, false));
+        try expected.appendSlice(arena, try setupLines(arena, "CMDLINE", cmdline.?, false, false));
         part_count += 1;
     }
     if (change.added_block) {

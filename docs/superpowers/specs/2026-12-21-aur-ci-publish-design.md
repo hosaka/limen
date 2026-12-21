@@ -126,17 +126,17 @@ Both jobs are the same apart from how they start:
 - `runs-on: linux-amd64`, the Arch container with the image pinned in `ci.yml`, `ARCH_MIRROR_URL` and `FORGEJO_URL` in
   the environment, and a timeout like CI's `aur` job.
 - Steps:
-  - "Prepare container": the mirror line, then `pacman -Syu --noconfirm git openssh`
+  - "Prepare container": the mirror line, then `pacman -Syu --noconfirm git openssh diffutils`
   - "Checkout repository": a clone of `main` with its tags
   - "Publish the AUR release": `packaging/aur/publish.sh`, with `AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}` only on this
     step
 
 How each starts:
 
-- **In `release.yml`:** job `aur`, `needs: release`. It runs unless the run was cancelled, and only on `main`, like the
-  release job. Without the `main` check, "unless cancelled" would start it even when the release job was skipped on
-  another branch. A failed mirror publish after the tag must not stop it. A release that failed before its push leaves
-  `build.zig.zon` at the old version, so the script finds the AUR up to date and exits 0.
+- **In `release.yml`:** job `aur`, `needs: release`. It runs when the release job pushed its commit and tag, which the
+  step "Commit and tag" reports as the job output `pushed`, and unless the run was cancelled. A release that failed
+  before its push, or was skipped on another branch, starts nothing. A failed mirror publish after the push must not
+  stop it.
 - **`.forgejo/workflows/aur.yml`:** `workflow_dispatch` with no inputs, and only on `main`, like `release.yml`.
 
 Both check out `main`, not the tag. The release commit is on `main` by then. A commit pushed to `main` between the
@@ -205,8 +205,7 @@ The real run against the AUR happens at the next release. If it fails, `aur.yml`
 
 ## Left to the builder
 
-- The name of the job and step outputs, if any, and the exact `if:` of the AUR job in `release.yml` for "unless
-  cancelled".
+- The exact `if:` of the AUR job in `release.yml`.
 - Whether job-level `concurrency` works on Forgejo for the two AUR jobs. Without it, two pushes at once end in a
   rejected non-fast-forward push, which fails loudly and is retried.
 - Where the image-pin check lives.

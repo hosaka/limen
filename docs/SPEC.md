@@ -2477,8 +2477,7 @@ enough to accept.
   of `dist/` is in one package, at its path and mode. It installs `limen` alone, which leaves the initramfs as it was,
   then `limen-mkinitcpio` and `limen-dracut`, whose installs rebuild the initramfs with the overlay. Removing
   `limen-mkinitcpio` rebuilds it without. CI's `aur` job runs it on every push and PR, and `just aur test` runs it in
-  Podman. The shell self-test covers `publish.sh`, which publishes a release to the AUR
-  from CI.
+  Podman. The shell self-test covers `publish.sh`, which publishes a release to the AUR from CI.
 - **VM tests** in QEMU with UEFI (OVMF) and KVM. The experiments of development run here, and the reference machine
   runs only the checks on real hardware that [section 14](#14-status) lists. limen maintains its own disk images,
   one per distribution or configuration variant. The first is Void, laid out like the reference machine (FAT ESP at

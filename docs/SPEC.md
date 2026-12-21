@@ -2468,7 +2468,7 @@ enough to accept.
   rollback marker, command lines, arguments, time zones, firmware boot entries and vmlinuz boot headers, and to the
   walk through an initramfs. Each fuzz test checks rules that hold for every input. The chief one: nothing outside
   limen's blocks changes. New pure code comes with its fuzz test. `zig build test` replays the saved inputs,
-  `just fuzz run [limit]` fuzzes locally, and CI never fuzzes. The setup is described in test/fuzz/README.md and
+  `just fuzz run [limit]` fuzzes, locally and in a weekly CI run. The setup is described in test/fuzz/README.md and
   docs/superpowers/specs/2026-12-10-fuzzing-design.md.
 - **Hash compatibility:** a test that hashes a fixture file and compares against the digest from `b2sum`
   (recorded in the test).

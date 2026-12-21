@@ -7,6 +7,7 @@
 | `ci.yml` | push to `main`, every PR | lints, runs the unit tests, builds the release archive and runs the shell self-test, then the VM scenarios, and publishes the VM image on `main`. Alongside, the `aur` job builds and checks the AUR packages |
 | `release.yml` | manual dispatch on `main` | bumps the version from the release notes, lints and tests, packages and publishes releases, then publishes to the AUR once the release is pushed |
 | `aur.yml` | manual dispatch on `main` | publishes the version in `build.zig.zon` to the AUR, for a packaging fix or a retry |
+| `fuzz.yml` | weekly, Sundays 18:00 UTC, and manual dispatch | fuzzes main with `just fuzz run 500K`, and uploads the input of a crash |
 
 **Release notes:** run `changie new` and commit the fragment it writes to `.changes/unreleased/` with the change it describes. `Added`, `Changed`, `Deprecated` and `Removed` bump the minor version, `Fixed` and `Security` bump the patch. Nothing bumps major; 1.0 is a deliberate `major` dispatch. `release.yml` turns the fragments into `.changes/vX.Y.Z.md` and `CHANGELOG.md`, sets the version in `build.zig.zon`, commits it as `chore(release): vX.Y.Z` and tags it.
 

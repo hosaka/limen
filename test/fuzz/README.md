@@ -2,7 +2,7 @@
 
 ## What it is
 
-limen reads text it does not control, so the pure readers and rewriters in `src/` have fuzz tests on Zig's built-in fuzzer. They sit at the end of the files they test. `zig build test` replays the inputs saved in `test/fuzz/corpus/`, and CI never fuzzes.
+limen reads text it does not control, so the pure readers and rewriters in `src/` have fuzz tests on Zig's built-in fuzzer. They sit at the end of the files they test. `zig build test` replays the inputs saved in `test/fuzz/corpus/`. CI fuzzes main once a week with `just fuzz run 500K` (`.forgejo/workflows/fuzz.yml`), and a run that crashes uploads the input as the artifact `fuzz-crashes`.
 
 ## Running
 
@@ -36,7 +36,7 @@ The fuzz build is Debug with LLVM. The default x86_64 backend records no coverag
 
 ## When a fuzz test crashes
 
-1. `run.sh` moves the input to `out/fuzz/crashes/<file>/<time>` and prints the command that keeps it.
+1. `run.sh` moves the input to `out/fuzz/crashes/<file>/<time>` and prints the command that keeps it. An input from CI comes from the artifact `fuzz-crashes`, under `crashes/`.
 2. Copy it to `test/fuzz/corpus/<file>/<what it tests>`. `zig build test` now fails: this is the regression test.
 3. Find the case. A temporary print in the fuzz test shows it when `zig build test` replays the input.
 4. Write a unit test for the case, named by behaviour. It must fail.

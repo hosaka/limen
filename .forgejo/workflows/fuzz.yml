@@ -1,0 +1,67 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: '0 18 * * 0'
+  workflow_dispatch:
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    runs-on: linux-amd64
+    timeout-minutes: 45
+
+    container:
+      image: ghcr.io/void-linux/void-glibc-full@sha256:7e81d4d41eb8c5e98faf52cc600f4ccebb51681562898809d8ced34ec572fd5d # latest
+      options: --platform linux/amd64
+      env:
+        FORGEJO_URL: ${{ github.server_url }}
+        XBPS_MIRROR_URL: ${{ vars.XBPS_MIRROR_URL }}
+        ZIG: zig0.17
+
+    steps:
+      - name: Prepare container
+        run: |
+          if [ -n "$XBPS_MIRROR_URL" ]; then
+            mkdir -p /etc/xbps.d
+            echo "repository=${XBPS_MIRROR_URL%/}/current" > /etc/xbps.d/00-repository-main.conf
+          fi
+          xbps-install -Syu xbps && xbps-install -yu
+          xbps-install -y git
+
+      - name: Checkout repository
+        run: |
+          git clone --no-checkout --filter=tree:0 "$FORGEJO_URL/$FORGEJO_REPOSITORY.git" .
+          git config --global --add safe.directory "$PWD"
+          git checkout "$FORGEJO_SHA"
+
+      - name: Install packages
+        run: |
+          # zig0.17 is only in the vast-packages repository, which is public
+          echo "repository=https://hosaka.cc/void/current" > /etc/xbps.d/20-vast-packages.conf
+          mkdir -p /var/db/xbps/keys
+          cp .forgejo/keys/*.plist /var/db/xbps/keys/
+          # util-linux provides flock for run.sh, ncurses provides tput for log.sh
+          xbps-install -Sy bash zig0.17 mise util-linux ncurses
+
+      - name: Fuzz
+        env:
+          MISE_GITHUB_TOKEN: ${{ secrets.MISE_GITHUB_TOKEN }}
+        run: |
+          # the runner exports the Forgejo job token as GITHUB_TOKEN, which mise would otherwise send to api.github.com
+          unset GITHUB_TOKEN GITHUB_API_TOKEN
+          mise trust
+          mise install just
+          MISE_EXEC_AUTO_INSTALL=false mise exec -- just fuzz run 500K
+
+      - name: Upload crashes
+        if: failure()
+        uses: https://code.forgejo.org/actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3
+        with:
+          name: fuzz-crashes
+          path: |
+            out/fuzz/crashes/
+            out/fuzz/runs/

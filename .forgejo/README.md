@@ -1,6 +1,6 @@
 # CI
 
-`ci.yml` and `release.yml` run in a Void Linux container, with the tools from `mise.toml` and Zig from a third-party package repository, as `test/vm/README.md` describes. The `aur` jobs of `ci.yml` and `release.yml`, and `aur.yml`, run in an Arch Linux container instead, with Arch's Zig.
+`ci.yml`, `release.yml` and `fuzz.yml` run in a Void Linux container, with the tools from `mise.toml` (`fuzz.yml` installs only `just`) and Zig from a third-party package repository, as `test/vm/README.md` describes. The `aur` jobs of `ci.yml` and `release.yml`, and `aur.yml`, run in an Arch Linux container instead, with Arch's Zig.
 
 | Workflow | Runs on | Runs what |
 |---|---|---|
@@ -15,7 +15,7 @@
 
 **AUR setup, once:** the repository secret `AUR_SSH_KEY` holds the private key of an SSH key on the AUR account, without a passphrase. Commits are unsigned, by `limen[bot]`. `packaging/aur/known_hosts` pins the AUR's host keys. When the AUR rotates them, the publish fails with "Host key verification failed", and the file gets the new keys from `ssh-keyscan`, checked against the fingerprints on the AUR's home page.
 
-**Secrets and variables:** `VM_IMAGE_TOKEN`, `XBPS_MIRROR_URL` and `ARCH_MIRROR_URL` are described in `test/vm/README.md`. `AUR_SSH_KEY` is described under the AUR setup, and the AUR jobs fail without it. `ci.yml` and `release.yml` install their tools with mise, which downloads them from GitHub with the read-only `MISE_GITHUB_TOKEN` secret, so the runner is not held to GitHub's anonymous rate limit. `release.yml` publishes with the job's own `FORGEJO_TOKEN` secret. It also publishes to Codeberg and GitHub with the `CODEBERG_RELEASE_TOKEN` and `GH_RELEASE_TOKEN` secrets, and skips each with a warning while its secret is unset. The mirror repository has the same path as this one unless the repository variable `MIRROR_REPOSITORY` names another.
+**Secrets and variables:** `VM_IMAGE_TOKEN`, `XBPS_MIRROR_URL` and `ARCH_MIRROR_URL` are described in `test/vm/README.md`. `AUR_SSH_KEY` is described under the AUR setup, and the AUR jobs fail without it. `ci.yml`, `release.yml` and `fuzz.yml` (only `just`) install their tools with mise, which downloads them from GitHub with the read-only `MISE_GITHUB_TOKEN` secret, so the runner is not held to GitHub's anonymous rate limit. `release.yml` publishes with the job's own `FORGEJO_TOKEN` secret. It also publishes to Codeberg and GitHub with the `CODEBERG_RELEASE_TOKEN` and `GH_RELEASE_TOKEN` secrets, and skips each with a warning while its secret is unset. The mirror repository has the same path as this one unless the repository variable `MIRROR_REPOSITORY` names another.
 
 **Backfilling a mirror:** put that release's archive in an empty directory and run `TOKEN=... GITHUB_REPOSITORY=owner/name .forgejo/scripts/publish-release.sh github vX.Y.Z <dir>` from a checkout that has the tag, with `codeberg` for Codeberg.
 

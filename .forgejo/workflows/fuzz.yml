@@ -44,8 +44,8 @@ jobs:
           echo "repository=https://hosaka.cc/void/current" > /etc/xbps.d/20-vast-packages.conf
           mkdir -p /var/db/xbps/keys
           cp .forgejo/keys/*.plist /var/db/xbps/keys/
-          # util-linux provides flock for run.sh, ncurses provides tput for log.sh
-          xbps-install -Sy bash zig0.17 mise util-linux ncurses
+          # util-linux provides flock for run.sh, ncurses provides tput for log.sh, nodejs runs the upload-artifact action
+          xbps-install -Sy bash zig0.17 mise util-linux ncurses nodejs
 
       - name: Fuzz
         env:

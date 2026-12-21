@@ -26,7 +26,7 @@ jobs:
           if [ -n "$ARCH_MIRROR_URL" ]; then
             echo "Server = ${ARCH_MIRROR_URL%/}/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
           fi
-          pacman -Syu --noconfirm git openssh
+          pacman -Syu --noconfirm git openssh diffutils
 
       # The whole history and the tags: publish.sh reads the release tag.
       - name: Checkout repository

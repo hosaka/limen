@@ -23,6 +23,8 @@ jobs:
     runs-on: linux-amd64
     timeout-minutes: 30
     if: github.ref == 'refs/heads/main'
+    outputs:
+      pushed: ${{ steps.push.outputs.pushed }}
 
     container:
       image: ghcr.io/void-linux/void-glibc-full@sha256:7e81d4d41eb8c5e98faf52cc600f4ccebb51681562898809d8ced34ec572fd5d # latest
@@ -129,6 +131,7 @@ jobs:
         run: .forgejo/scripts/package.sh out/release
 
       - name: Commit and tag
+        id: push
         env:
           TAG: ${{ steps.next.outputs.tag }}
           BRANCH: ${{ github.ref_name }}
@@ -147,6 +150,7 @@ jobs:
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader "GIT_CONFIG_VALUE_0=Authorization: Basic $auth"
           # Atomic, so a rejected tag cannot leave the branch bumped without one.
           git push --atomic origin "HEAD:$BRANCH" "$TAG"
+          echo "pushed=true" >> "${FORGEJO_OUTPUT:-$GITHUB_OUTPUT}"
 
       - name: Publish the Forgejo release
         env:
@@ -170,8 +174,8 @@ jobs:
     runs-on: linux-amd64
     timeout-minutes: 45
     needs: release
-    # The main check keeps "not cancelled" from starting this when the release job was skipped on another branch.
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    # Not cancelled, since a mirror publish can fail after the push.
+    if: ${{ !cancelled() && needs.release.outputs.pushed == 'true' }}
 
     container:
       image: docker.io/library/archlinux:base-devel@sha256:3dde0fca7dc76d464db92f9efeeb5a2d0559719c94b7dbb646b52f73fc1bff5e # base-devel
@@ -186,7 +190,7 @@ jobs:
           if [ -n "$ARCH_MIRROR_URL" ]; then
             echo "Server = ${ARCH_MIRROR_URL%/}/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
           fi
-          pacman -Syu --noconfirm git openssh
+          pacman -Syu --noconfirm git openssh diffutils
 
       # The whole history and the tags: publish.sh reads the release tag.
       - name: Checkout repository

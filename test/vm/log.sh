@@ -13,8 +13,8 @@ _log_reset=$(tput sgr0 2>/dev/null || :)
 _log_prefix() {
   if [ -t 2 ]; then _log_on=1; else _log_on=''; fi
   case ${CI:-} in
-  '' | false) printf -v _log_prefix_text '[%s][%(%T)T]' "${tag:-${0##*/}}" -1 ;;
-  *) printf -v _log_prefix_text '[%s]' "${tag:-${0##*/}}" ;;
+    '' | false) printf -v _log_prefix_text '[%s][%(%T)T]' "${tag:-${0##*/}}" -1 ;;
+    *) printf -v _log_prefix_text '[%s]' "${tag:-${0##*/}}" ;;
   esac
 }
 

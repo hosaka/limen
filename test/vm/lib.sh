@@ -1,5 +1,5 @@
 #!/bin/bash
-# Sourced; the caller sets IMAGE_DIR (a built image) and RUN_DIR (this run's directory).
+# The caller sets IMAGE_DIR (a built image) and RUN_DIR (this run's directory).
 # Every function reports failure through its status rather than relying on set -e, which is off inside
 # command substitutions and in callers that test the status.
 set -euo pipefail

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Sourced; the helpers of the AUR packaging scripts.
+# The helpers of the AUR packaging scripts.
 # shellcheck source=test/vm/log.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../test/vm/log.sh"
 tag=aur

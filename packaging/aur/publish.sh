@@ -27,6 +27,8 @@ trap 'rm -rf "$work"' EXIT
   umask 077
   printf '%s\n' "$AUR_SSH_KEY" >"$work/key"
 )
+# check.sh runs makepkg and the package scriptlets, which must not inherit the key.
+unset AUR_SSH_KEY
 ssh_options=(
   -i "$work/key"
   -o IdentitiesOnly=yes
@@ -94,7 +96,7 @@ cp "$build/PKGBUILD" "$build/.SRCINFO" "${files[@]/#/$build/}" "$clone"
 git -C "$clone" config user.name "limen[bot]"
 git -C "$clone" config user.email "noreply@$host"
 git -C "$clone" add PKGBUILD .SRCINFO "${files[@]}"
-# The runner's own identity and signing settings must not apply, the card is not there.
+# CI has no signing key and the commit is always limen[bot]'s, so the runner's own identity and signing settings must not apply.
 env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
   git -C "$clone" -c commit.gpgsign=false commit -q -m "limen $version-$pkgrel"
 git -C "$clone" push -q origin master

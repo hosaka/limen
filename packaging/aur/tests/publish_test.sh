@@ -25,8 +25,9 @@ printf '    .version = "1.2.3",\n' >"$repo/build.zig.zon"
 cat >"$repo/packaging/aur/check.sh" <<STUB
 #!/bin/bash
 echo "\$*" >>"$tmp/check.log"
+echo "\${AUR_SSH_KEY+set}" >>"$tmp/check-key.log"
 [ ! -e "$tmp/check-fails" ] || exit 1
-echo "pkgbase = limen" >"\$1/.SRCINFO"
+if [ -e "$tmp/check-empty" ]; then : >"\$1/.SRCINFO"; else echo "pkgbase = limen" >"\$1/.SRCINFO"; fi
 STUB
 chmod +x "$repo/packaging/aur/publish.sh" "$repo/packaging/aur/check.sh"
 git -C "$repo" init -q
@@ -49,9 +50,10 @@ STUB
 cat >"$tmp/bin/ssh" <<STUB
 #!/bin/bash
 echo "\$*" >>"$tmp/ssh.log"
+echo "\${AUR_SSH_KEY+set}" >>"$tmp/ssh-key.log"
 while [ \$# -gt 0 ]; do
   case \$1 in
-    -i) cp "\$2" "$tmp/seen-key"; shift 2 ;;
+    -i) cp "\$2" "$tmp/seen-key"; stat -c %a "\$2" >>"$tmp/key-mode.log"; shift 2 ;;
     -o | -p) shift 2 ;;
     --) shift; break ;;
     -*) shift ;;
@@ -135,6 +137,15 @@ t_eq "" "$(tail -c1 "$tmp/seen-key")" "the key file ends with a newline"
 t_eq 0 "$(grep -c KEY-TEXT "$tmp/publish.out" || :)" "the output never shows the key"
 t_ok "ssh pins the AUR's host keys" grep -q -- "UserKnownHostsFile=$repo/packaging/aur/known_hosts" "$tmp/ssh.log"
 t_ok "ssh never trusts a new host key" grep -q -- "StrictHostKeyChecking=yes" "$tmp/ssh.log"
+t_eq "" "$(cat "$tmp/check-key.log" "$tmp/ssh-key.log" | tr -d '\n')" "check.sh and ssh never see AUR_SSH_KEY"
+t_ok "check.sh and ssh both ran" test -s "$tmp/check-key.log" -a -s "$tmp/ssh-key.log"
+t_eq 600 "$(sort -u "$tmp/key-mode.log")" "ssh only gets a private key file"
+for option in IdentitiesOnly=yes UpdateHostKeys=no BatchMode=yes; do
+  t_eq 0 "$(grep -vc -- "$option" "$tmp/ssh.log" || :)" "every ssh call sets $option"
+  t_ok "the set-keywords call sets $option" bash -c 'grep -- " set-keywords " "$1" | tail -n1 | grep -q -- "$2"' _ "$tmp/ssh.log" "$option"
+done
+t_eq "$(aur_source_url <(aur_fill packaging/aur/PKGBUILD 1.2.3 1 x))" "$(head -n1 "$tmp/curl.log")" \
+  "the tarball comes from the PKGBUILD's url"
 t_eq "aur@aur.example.invalid set-keywords limen boot dracut entry hook initramfs limine mkinitcpio restore rollback snapper snapshot" \
   "$(keywords_call)" "the keywords are set after the push"
 
@@ -158,21 +169,42 @@ t_eq 3 "$(pushed limen)" "a failed check pushes nothing"
 t_eq "$keywords_before" "$(calls set-keywords)" "a failed check sets no keywords"
 rm "$tmp/check-fails"
 
-mkremote newer <(aur_fill packaging/aur/PKGBUILD 9.9.9 1 "$(printf 'ab%.0s' {1..32})")
-sed 's/^pkgbase=.*/pkgbase=other/' packaging/aur/PKGBUILD >"$tmp/other-pkgbuild"
+touch "$tmp/check-empty"
+t_fails "an empty .SRCINFO stops the publish" "$publish"
+t_ok "the empty .SRCINFO is named" bash -c '"$1" 2>&1 | grep -q "wrote no .SRCINFO"' _ "$publish"
+t_eq 3 "$(pushed limen)" "an empty .SRCINFO pushes nothing"
+t_eq "$keywords_before" "$(calls set-keywords)" "an empty .SRCINFO sets no keywords"
+rm "$tmp/check-empty"
+
+sha=$(printf 'ab%.0s' {1..32})
+mkremote newer <(aur_fill packaging/aur/PKGBUILD 9.9.9 1 "$sha")
+sed 's/^pkgbase=.*/pkgbase=other/' <(aur_fill packaging/aur/PKGBUILD 1.2.3 1 "$sha") >"$tmp/other-pkgbuild"
 mkremote foreign "$tmp/other-pkgbuild"
+mkremote badrel <(aur_fill packaging/aur/PKGBUILD 1.2.3 x "$sha")
+refusal() { env AUR_REMOTE="ssh://aur@aur.example.invalid/$1.git" "$publish" 2>&1 || :; }
 curl_before=$(calls curl)
 t_fails "publish refuses a newer version on the AUR" env AUR_REMOTE=ssh://aur@aur.example.invalid/newer.git "$publish"
 t_fails "publish refuses another package's repository" env AUR_REMOTE=ssh://aur@aur.example.invalid/foreign.git "$publish"
+t_ok "the newer version is named" bash -c 'grep -q "newer than" <<<"$1"' _ "$(refusal newer)"
+t_ok "the other package is named" bash -c 'grep -q "is not for limen" <<<"$1"' _ "$(refusal foreign)"
 t_eq 1 "$(pushed newer)" "a newer version on the AUR gets no commit"
 t_eq 1 "$(pushed foreign)" "another package's repository gets no commit"
 t_eq "$curl_before" "$(calls curl)" "those refusals download nothing"
 t_eq "$keywords_before" "$(calls set-keywords)" "those refusals set no keywords"
 
+t_fails "publish refuses a pkgrel that is not a number" env AUR_REMOTE=ssh://aur@aur.example.invalid/badrel.git "$publish"
+t_ok "the pkgrel is named" bash -c 'grep -q "is not a number" <<<"$1"' _ "$(refusal badrel)"
+t_eq 1 "$(pushed badrel)" "a pkgrel that is not a number gets no commit"
+t_eq "$keywords_before" "$(calls set-keywords)" "a pkgrel that is not a number sets no keywords"
+
 touch "$tmp/keywords-fails"
 t_fails "a failed set-keywords fails the run" "$publish"
 rm "$tmp/keywords-fails"
 t_eq "limen 1.2.3-4" "$(subject limen)" "the push before the failed set-keywords stays"
+t_ok "a retry sets the keywords" "$publish"
+t_eq 4 "$(pushed limen)" "a retry pushes nothing new"
+t_eq "aur@aur.example.invalid set-keywords limen boot dracut entry hook initramfs limine mkinitcpio restore rollback snapper snapshot" \
+  "$(keywords_call)" "a retry sets the keywords"
 
 printf '    .version = "1.2.4",\n' >"$repo/build.zig.zon"
 git -C "$repo" -c commit.gpgsign=false commit -q -am "next"

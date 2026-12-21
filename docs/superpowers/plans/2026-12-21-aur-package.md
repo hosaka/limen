@@ -115,7 +115,6 @@ feeds it the release's tarball before committing into the AUR clone. `container.
 
   ```bash
   # Maintainer: Alex March <alex at hosaka dot cc>
-  # shellcheck shell=bash disable=SC2034,SC2154
 
   pkgbase=limen
   pkgname=(limen limen-mkinitcpio limen-dracut)

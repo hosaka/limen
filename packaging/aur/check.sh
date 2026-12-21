@@ -147,9 +147,9 @@ before=$(sha256sum "$img")
 pacman -U --noconfirm "${archive[limen]}"
 version=$(limen --version)
 [ "$version" = "limen $pkgver" ] || error "limen --version printed '$version', expected 'limen $pkgver'"
-conflicts=$(pacman -Qi limen | sed -n 's/^Conflicts With *: *//p' | tr -s ' ')
+installed_conflicts=$(pacman -Qi limen | sed -n 's/^Conflicts With *: *//p' | tr -s ' ')
 expected_conflicts="limine-entry-tool limine-mkinitcpio-hook limine-dracut-support limine-snapper-sync limine-snapper-sync-git limine-snapper-cli"
-[ "$conflicts" = "$expected_conflicts" ] || error "limen conflicts with '$conflicts', expected '$expected_conflicts'"
+[ "$installed_conflicts" = "$expected_conflicts" ] || error "limen conflicts with '$installed_conflicts', expected '$expected_conflicts'"
 assert_backup limen etc/limen.conf
 [ "$(sha256sum "$img")" = "$before" ] || error "limen alone changed $img"
 

@@ -35,9 +35,8 @@ aur_field() {
 
 aur_source_url() {
   (
-    # shellcheck disable=SC1090
+    # shellcheck source=packaging/aur/PKGBUILD
     . "$1"
-    # shellcheck disable=SC2154
     printf '%s\n' "${source[0]#*::}"
   )
 }
@@ -50,8 +49,7 @@ aur_require_container() {
 
 aur_prepare() {
   if [ -n "${ARCH_MIRROR_URL:-}" ]; then
-    # shellcheck disable=SC2016
-    printf 'Server = %s/$repo/os/$arch\n' "${ARCH_MIRROR_URL%/}" >/etc/pacman.d/mirrorlist
+    printf "Server = %s/\$repo/os/\$arch\n" "${ARCH_MIRROR_URL%/}" >/etc/pacman.d/mirrorlist
   fi
   pacman -Syu --noconfirm --needed git namcap zig linux mkinitcpio
   id builder >/dev/null 2>&1 || useradd -m builder

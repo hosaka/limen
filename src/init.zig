@@ -122,7 +122,7 @@ pub fn setupLines(arena: Allocator, macro_name: []const u8, macro_value: ?[]cons
 }
 
 pub fn kernelCmdline(arena: Allocator, proc_text_raw: []const u8) Allocator.Error!?[]const u8 {
-    const proc_text = proc_text_raw[0 .. std.mem.findScalar(u8, proc_text_raw, '\n') orelse proc_text_raw.len];
+    const proc_text = proc_text_raw[0 .. std.mem.findAny(u8, proc_text_raw, "\r\n") orelse proc_text_raw.len];
     var out: std.Io.Writer.Allocating = .init(arena);
     var i: usize = 0;
     while (i < proc_text.len) {
@@ -273,6 +273,15 @@ test "kernelCmdline stops at the first newline" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     try testing.expectEqualStrings("root=x foo=\"a", (try kernelCmdline(arena_state.allocator(), "root=x foo=\"a\nb\" rw\n")).?);
+}
+
+test "kernelCmdline stops at the first carriage return" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("root=x rw", (try kernelCmdline(arena, "root=x rw\r\n")).?);
+    try testing.expectEqualStrings("root=x", (try kernelCmdline(arena, "root=x\rquiet\n")).?);
+    try testing.expectEqual(null, try kernelCmdline(arena, "BOOT_IMAGE=/x\r\n"));
 }
 
 test "kernelCmdline with nothing left" {
